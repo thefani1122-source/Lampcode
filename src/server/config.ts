@@ -165,6 +165,15 @@ const envSchema = z.object({
   // tokens-per-request, and it is not a loss of information — the agent has
   // read_file, search_code and code_intel and can re-read anything it needs.
   AGENTIC_CONTEXT_TOKENS: z.coerce.number().int().min(4_000).default(48_000),
+  // How many recent tool rounds the compactor keeps WHOLE. This is the floor
+  // under AGENTIC_CONTEXT_TOKENS: the target cannot be met below it, because
+  // these rounds are retained verbatim so the agent keeps its working state.
+  //
+  // Measured 2026-11-29: with the target at 24,000 the compactor still logged
+  // `tokensBefore=86754 tokensAfter=82287` — four rounds of tool results are
+  // simply that big, so the target was never reachable and every request cost
+  // ~115,000 tokens. Lower this to actually move the number.
+  AGENTIC_KEEP_RECENT_ROUNDS: z.coerce.number().int().min(1).default(4),
   MODAL_REASONING_EFFORT: z
     .enum(["off", "none", "low", "medium", "high", "max"])
     .default("low"),

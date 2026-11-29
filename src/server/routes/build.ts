@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { WORKSPACE_BASE } from "../workspace-base.js";
 import { buildChecksCard } from "../../verify/checks-card.js";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -142,7 +143,7 @@ Max 4 questions. Min 0 (needsClarification: false).
 Options must be exactly 3 per question.
 allowMultiple: true only for user-type questions.`;
 
-const WORKSPACE_BASE = join(process.cwd(), "workspace");
+
 
 // Hard ceiling on cumulative model spend within one build (main dispatch +
 // missing-files retry + fix loops). Checked BETWEEN dispatches, never mid-stream —

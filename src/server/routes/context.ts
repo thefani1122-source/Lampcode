@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { WORKSPACE_BASE } from "../workspace-base.js";
 import { z } from "zod";
 import { join } from "path";
 import { and, eq } from "drizzle-orm";
@@ -8,7 +9,7 @@ import { requireAuth } from "../../auth/middleware.js";
 import { AppError } from "../middleware/error-handler.js";
 import { getContextManager } from "../../context/manager.js";
 
-const WORKSPACE_BASE = join(process.cwd(), "workspace");
+
 
 const COST_PER_1K_TOKENS_USD = 0.001;
 

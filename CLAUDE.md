@@ -401,6 +401,26 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     cutting it means a build that later grows a backend loses that guidance. Bad trade; the
     contract stays whole.
 
+18. **Build scratch must not assume `cwd` is writable.** Railway runs the app from a read-only
+    `/app`, and both route files hard-coded `join(process.cwd(), "workspace")`. The result was
+    `build_failed reason="EACCES: permission denied, mkdir '/app/workspace'"` — **after** the
+    model had run, called tools and spent real money, so it failed late and expensively.
+    `src/server/workspace-base.ts` now resolves once: `WORKSPACE_BASE` if set, else
+    `<cwd>/workspace` **if the directory is actually writable** (checked, not assumed), else
+    `<tmpdir>/lampcode-workspace`. Nothing is lost by the fallback — this directory was always
+    wiped by a redeploy and project files sync to Supabase Storage.
+
+19. **`AGENTIC_CONTEXT_TOKENS` has a floor, and it is `AGENTIC_KEEP_RECENT_ROUNDS`.** Setting
+    the target to 24,000 did almost nothing: the live log read
+    `tokensBefore=86754 tokensAfter=82287`, because the compactor keeps the last N tool rounds
+    **whole** so the agent retains its working state, and four rounds of tool results are simply
+    that big. Every request therefore still cost ~115,000 tokens and the pacer held it ~55 s,
+    which looks exactly like a hung build. Both numbers are configurable now; moving the target
+    without moving the round count moves nothing.
+
+    The honest next lever is **truncating large tool results inside the kept rounds** — a
+    `read_file` of a big file is carried verbatim four times. Not done yet.
+
 ## What makes this product different — and why it is currently invisible
 
 The build loop is table stakes; every competitor has one, on better models. Three things here

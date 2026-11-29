@@ -734,7 +734,9 @@ export class AgentDispatcher {
     for (let round = 1; round <= maxRounds; round++) {
       if (round > 2 && messages.length > 6) {
         const contextCap = config.AGENTIC_CONTEXT_TOKENS;
-        const compacted = ContextCompactor.compact(messages, contextCap);
+        const compacted = ContextCompactor.compact(
+          messages, contextCap, config.AGENTIC_KEEP_RECENT_ROUNDS,
+        );
         if (compacted.didCompact) {
           logger.info(
             { sessionId, round, tokensBefore: compacted.tokensBefore, tokensAfter: compacted.tokensAfter },
