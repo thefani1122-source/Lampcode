@@ -59,6 +59,27 @@ const FORCE_REASONING_NONE = new Set<string>();
 export function rejectsToolsWithReasoning(body: string): boolean {
   return /reasoning_effort/.test(body) && /\btools?\b/i.test(body) && /not supported/i.test(body);
 }
+
+/**
+ * True when the model rejects `none` itself — the end of the road on this API.
+ *
+ * Azure's two refusals contradict each other: the first says *"set
+ * reasoning_effort to 'none'"*, and on these models the second answers
+ * *"'reasoning_effort' does not support 'none' with this model"*. Microsoft's
+ * reasoning page confirms it is not a bug — for `gpt-6-astra`, `gpt-6.1-sol`,
+ * `gpt-6.2-astra` and `gpt-6.2-sol` the Responses API is the ONLY way to use
+ * function tools, and "the error message suggests `none`, but these models
+ * reject it".
+ *
+ * So this is a capability wall, not something to retry. Detected only to
+ * replace a baffling 400 with a sentence that names the cause and the fix.
+ */
+export function rejectsReasoningNone(body: string): boolean {
+  return /reasoning_effort/.test(body) && /does not support/i.test(body) && /'none'|"none"/.test(body);
+}
+
+/** Models documented to call tools on /chat/completions with effort "none". */
+const TOOLS_ON_CHAT_COMPLETIONS = "gpt-6-sol, gpt-6-luna, gpt-6.1-terra or the gpt-5.6 family";
 import { config } from "../server/config.js";
 import { logger } from "../server/logger.js";
 import {
@@ -479,6 +500,21 @@ export async function* modalStream(req: GatewayRequest, overrideTimeoutMs?: numb
         "Provider rejected max_tokens — resending as max_completion_tokens and remembering it",
       );
       continue;
+    }
+
+    // The wall. Reached only after we already tried "none" at the provider's
+    // own suggestion. Retrying cannot help and the raw 400 reads like a
+    // config mistake, so say what is actually true.
+    if (response.status === 400 && rejectsReasoningNone(text)) {
+      throw new GatewayError(
+        "UNKNOWN",
+        `${modelName} cannot use function tools on /chat/completions: it refuses them while ` +
+          `reasoning is on, and it also rejects reasoning_effort "none". Microsoft documents ` +
+          `this for gpt-6-astra, gpt-6.1-sol, gpt-6.2-astra and gpt-6.2-sol — for those the ` +
+          `Responses API is the only route for tools. This harness is tool-calling throughout, ` +
+          `so switch LLM_MODEL_NAME to ${TOOLS_ON_CHAT_COMPLETIONS}, or port the gateway to ` +
+          `/v1/responses. Provider said: ${text.slice(0, 200)}`,
+      );
     }
 
     // The same deal for reasoning: the provider names the remedy, so take it.

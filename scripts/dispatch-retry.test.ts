@@ -20,6 +20,7 @@ import {
   mapModalError,
   wantsMaxCompletionTokens,
   rejectsToolsWithReasoning,
+  rejectsReasoningNone,
 } from "../src/agents/modal-gateway.js";
 
 let failures = 0;
@@ -252,6 +253,38 @@ check(
   false,
 );
 check("an empty body is not", rejectsToolsWithReasoning(""), false);
+
+// ── the wall: 'none' itself refused ─────────────────────────────────────────
+// Azure's two refusals contradict each other. The first says "set
+// reasoning_effort to 'none'"; on these models the second answers that 'none'
+// is not a supported value. Microsoft's reasoning page confirms it is not a
+// bug: for gpt-6-astra, gpt-6.1-sol, gpt-6.2-astra and gpt-6.2-sol the
+// Responses API is the ONLY route for function tools, and "the error message
+// suggests none, but these models reject it". Captured 2026-11-29.
+const REAL_NONE_REFUSAL =
+  '{ "error": { "message": "Unsupported value: \'reasoning_effort\' does not support ' +
+  '\'none\' with this model. Supported values are: \'low\', \'medium\', \'high\', and ' +
+  '\'xhigh\'.", "type": "invalid_request_error", "param": "reasoning_effort", ' +
+  '"code": "unsupported_value" } }';
+
+ok("the wall is recognised", rejectsReasoningNone(REAL_NONE_REFUSAL));
+
+// It must be told apart from the refusal that PRECEDES it, or the gateway
+// would keep answering "set none" to a model that has just refused none.
+check(
+  "the tools-with-reasoning refusal is not the wall",
+  rejectsReasoningNone(REAL_REASONING_REFUSAL),
+  false,
+);
+check(
+  "and the wall is not read as a retryable tools refusal",
+  // "not supported" never appears in the wall body — it says "does not support".
+  rejectsToolsWithReasoning(REAL_NONE_REFUSAL),
+  false,
+);
+check("a rate limit is not the wall", rejectsReasoningNone(
+  '{"error":{"code":"RateLimitReached","message":"exceeded token rate limit."}}'), false);
+check("an empty body is not", rejectsReasoningNone(""), false);
 
 console.log(failures === 0 ? "\nAll dispatch-retry cases passed." : `\n${failures} case(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);

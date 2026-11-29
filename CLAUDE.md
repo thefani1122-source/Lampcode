@@ -134,14 +134,30 @@ Both `<resource>.openai.azure.com/openai` and `<resource>.services.ai.azure.com/
 accepted — Microsoft's endpoints page says so outright. The **project** endpoint
 (`.../api/projects/<name>`) is NOT this: it serves the Agents SDK, not chat completions.
 
-**Check tool calling before adopting any Foundry model.** Measured 2026-11-29 against
-Microsoft's own capability table: `gpt-6.2-astra`, `gpt-6.2-sol` and `gpt-6.1-sol` carry
-*"Functions, tools, and parallel tool calling **(Responses API only)**"*, and no other model in
-that table does. This harness is tool-calling over `/chat/completions` end to end, so those
-three cannot run a build here however good they are — the model would answer in prose and never
-call `write_files`. `gpt-6.2-astra` also omits Streaming from its row, which the gateway needs.
-`gpt-6-astra` lists Chat Completions, Streaming and unqualified tool calling, which is why it
-is the one in use.
+**Which Azure models can actually call tools here — settled 2026-11-29, the hard way.**
+
+**Do not use the capability table for this.** It marks only `gpt-6.2-astra`, `gpt-6.2-sol` and
+`gpt-6.1-sol` as "(Responses API only)", which reads as though `gpt-6-astra` is fine. It is not.
+Microsoft's *reasoning* page is the authority and says the opposite:
+
+> For the GPT-6 models the request fails **even when you don't send `reasoning_effort`**, because
+> these models don't default to `none`. **Sending `tools` is enough to trigger the error.** […]
+> For `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-astra` and `gpt-6.2-sol` it [the Responses API] is
+> **the only way** to use function tools. The error message suggests `none`, but these models
+> reject it.
+
+| tools work on `/chat/completions` | tools are **Responses-only** |
+|---|---|
+| `gpt-6-sol`, `gpt-6-luna`, `gpt-6.1-terra`, `gpt-5.6-*` | `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-astra`, `gpt-6.2-sol` |
+
+The left column needs **`reasoning_effort: "none"` on every request that carries `tools`** —
+which costs the planning quality reasoning would give, and is the price of this route. This
+harness is tool-calling from end to end, so the right column cannot run a build here at all,
+whatever their benchmarks say.
+
+Getting this wrong costs three deploys, because the model reveals it one refusal at a time:
+first `max_tokens`, then tools-with-reasoning, then `none` itself. The gateway now answers the
+first two and turns the third into a sentence naming the cause and the remedy (bite #16).
 
 Bearer auth is what the gateway already sends, so the provider swap is **config only — no code
 change**. Cognitive Services quota is separate from compute quota, which is why Foundry works on
@@ -336,7 +352,8 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     the drift this file keeps recording, and the provider already says the answer in a
     machine-readable form. Same shape as `noteImageRejection`.
 
-    **(b) Function tools are refused while reasoning is on.** *"Function tools with
+    **(b) Function tools are refused while reasoning is on, and the suggested escape may not
+    exist.** *"Function tools with
     reasoning_effort are not supported for gpt-6-astra in /v1/chat/completions. To function
     tools, use /v1/responses or set reasoning_effort to 'none'."* Of its two remedies only the
     second is ours, so the gateway pins that model to `reasoning_effort: "none"` and resends.
@@ -345,6 +362,13 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     `MODAL_REASONING_EFFORT` value and is what this deployment is set to — note the config
     default is **`low`**, not `off`, so a model that cannot take reasoning with tools fails
     until told otherwise.
+
+    **(c) And on four models `none` is itself rejected** — *"does not support 'none' with this
+    model. Supported values are: 'low', 'medium', 'high', 'xhigh'"*. Azure's two refusals
+    contradict each other, and Microsoft's reasoning page confirms the second one wins: those
+    models cannot call tools on this API at all. That is a wall, not a retry, so the gateway
+    throws a message naming the model, the cause, and which models to switch to — rather than a
+    raw 400 that reads like a config mistake.
 
 ## What makes this product different — and why it is currently invisible
 
