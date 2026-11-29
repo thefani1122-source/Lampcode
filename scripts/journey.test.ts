@@ -143,6 +143,37 @@ console.log("\n— the report —");
   ok("a journey that never ran is not a failed journey", formatJourney(notRun).includes("could not run"));
   ok("and it says why", formatJourney(notRun).includes("no live preview"));
 }
+{
+  // Zero steps is NOT success. Before 2026-11-29 this rendered as
+  // "All 0 step(s) worked." — the most dangerous sentence the formatter could
+  // produce, because it tells an agent its app was exercised when the browser
+  // never reached the first click. Seen for real alongside a build summary
+  // reading "0 of 10 journey step(s) completed" with no cause attached.
+  const zero = parseJourneyReport(JSON.stringify({
+    ran: true, steps: [], consoleErrors: [], finalUrl: "", totalSteps: 10,
+  }));
+  const text = formatJourney(zero);
+  ok("zero steps is never reported as a pass", !text.includes("worked"));
+  ok("it says plainly that nothing was verified", text.includes("NOTHING was verified"));
+  ok("it names how many steps should have run", text.includes("10"));
+  ok("and it warns against treating it as a pass", text.includes("Do not treat this as a pass"));
+
+  // When the runner knows why, the formatter must carry that too — the whole
+  // reason the reason field exists.
+  const zeroWithCause = parseJourneyReport(JSON.stringify({
+    ran: true, steps: [], consoleErrors: [], finalUrl: "", totalSteps: 10,
+    reason: "the dev server exited before the first navigation",
+  }));
+  ok("a known cause is carried through", formatJourney(zeroWithCause).includes("dev server exited"));
+}
+{
+  // The opposite direction must still hold: a real pass still reads as one.
+  const onePass = parseJourneyReport(JSON.stringify({
+    ran: true, steps: [{ step: 1, did: "opened the app", ok: true }],
+    consoleErrors: [], finalUrl: "http://localhost:5173", totalSteps: 1,
+  }));
+  ok("one passing step still reports success", formatJourney(onePass).includes("worked"));
+}
 ok("garbage parses to not-run", !parseJourneyReport("not json").ran);
 ok("empty parses to not-run", !parseJourneyReport("").ran);
 ok("console errors are capped", parseJourneyReport(JSON.stringify({

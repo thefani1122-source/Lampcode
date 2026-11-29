@@ -192,6 +192,16 @@ export function formatJourney(report: JourneyReport): string {
   const remaining = Math.max(0, totalSteps - report.steps.length);
   const head = failedAt
     ? `The journey failed at step ${failedAt.step}.`
+    // Zero steps is not success. The old branch below rendered it as
+    // "All 0 step(s) worked.", which is the most dangerous sentence this
+    // function could produce: it tells an agent its app was exercised when
+    // the browser never got as far as the first click. Seen for real on
+    // 2026-11-29, alongside a build summary that read "0 of 10 journey
+    // step(s) completed" with no cause attached.
+    : report.steps.length === 0
+      ? `NOTHING was verified: the journey ran but not one of its ${totalSteps} step(s) ` +
+        `executed${report.reason ? ` (${report.reason})` : ""}. Do not treat this as a pass — ` +
+        `the app was never exercised.`
     : report.completed === false
       ? `The journey did not complete${report.reason ? ` (${report.reason})` : ""}: ${report.steps.length} of ${totalSteps} step(s) ran${remaining > 0 ? `; ${remaining} remaining step(s) were not run` : ""}.`
       : `All ${report.steps.length} step(s) worked.`;

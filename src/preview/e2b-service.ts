@@ -1115,7 +1115,12 @@ export async function runJourney(
 ): Promise<JourneyReport> {
   await awaitWarming(projectId);
   const sandbox = sandboxes.get(projectId);
-  if (!sandbox) return { ran: false, steps: [], consoleErrors: [], finalUrl: "", reason: "there is no live preview" };
+  if (!sandbox) {
+    return {
+      ran: false, steps: [], consoleErrors: [], finalUrl: "",
+      reason: "there is no live preview for this project — the sandbox is gone or was never created",
+    };
+  }
   try {
     const framework = sandboxFrameworks.get(projectId) ?? "react";
     const r = await runSandboxScriptWithJsonInput(
@@ -1125,7 +1130,10 @@ export async function runJourney(
     return parseJourneyReport(r.stdout);
   } catch (err) {
     logger.warn({ projectId, err }, "[e2b] journey could not run");
-    return { ran: false, steps: [], consoleErrors: [], finalUrl: "", reason: "the browser could not be started" };
+    return {
+      ran: false, steps: [], consoleErrors: [], finalUrl: "",
+      reason: "the browser could not be started in the sandbox" + previewEvidence(projectId),
+    };
   }
 }
 
@@ -1561,6 +1569,44 @@ export interface GateResult {
   reason?: string;
 }
 
+/**
+ * What the servers actually said, for a gate that could not run.
+ *
+ * WHY THIS EXISTS — from a real build, 2026-11-29. `check_page` was
+ * unavailable and the journey ran zero of ten steps, and the model's own
+ * report said: *"The reported check_page failure still needs its actual error
+ * output to diagnose."* It then guessed, broke compilation and reverted.
+ *
+ * The evidence was already in this process the whole time. `devLogs` and
+ * `backendLogs` hold exactly what Vite and the generated backend printed —
+ * the crash, the port conflict, the missing import — and `read_logs` serves
+ * them to the model on request. Nothing attached them to the gate that
+ * failed, so the model had to know to go and look, at the one moment it had
+ * been told nothing was wrong with the code.
+ *
+ * Bounded on purpose: the tail is where a crash is, and an unbounded dump
+ * here would undo the tool-result ceiling (see tool-result-limit.ts).
+ * Never throws — it runs on the error path, where throwing would replace a
+ * poor diagnosis with none at all.
+ */
+function previewEvidence(projectId: string, maxLines = 25): string {
+  try {
+    const sandbox = sandboxes.get(projectId);
+    if (!sandbox) return "";
+    const dev = (devLogs.get(sandbox.sandboxId) ?? []).slice(-maxLines);
+    const backend = (backendLogs.get(sandbox.sandboxId) ?? []).slice(-maxLines);
+    const parts: string[] = [];
+    if (dev.length > 0) parts.push(`Last ${dev.length} line(s) the dev server printed:\n${dev.join("\n")}`);
+    if (backend.length > 0) parts.push(`Last ${backend.length} line(s) the backend printed:\n${backend.join("\n")}`);
+    if (parts.length === 0) {
+      return "\n\nThe servers printed nothing at all, which usually means the process never started.";
+    }
+    return "\n\n" + parts.join("\n\n");
+  } catch {
+    return "";
+  }
+}
+
 function skippedGate(projectId: string, gate: string): GateResult {
   logger.warn({ projectId, gate }, "[e2b] gate skipped — no live sandbox; build is UNVERIFIED");
   return { ok: true, issues: [], unavailable: true, reason: "no live sandbox for this project" };
@@ -1902,7 +1948,9 @@ export async function verifyBrowserRender(projectId: string): Promise<GateResult
     );
     return {
       ok: true, issues: [], unavailable: true,
-      reason: `the render check threw before reporting: ${err instanceof Error ? err.message : String(err)}`,
+      reason:
+        `the render check threw before reporting: ${err instanceof Error ? err.message : String(err)}` +
+        previewEvidence(projectId),
     };
   }
 
@@ -1925,7 +1973,8 @@ export async function verifyBrowserRender(projectId: string): Promise<GateResult
       ok: true, issues: [], unavailable: true,
       reason:
         "the render script ran but printed no parseable report. What it did print: " +
-        (stdout.trim().slice(0, 600) || "(nothing)"),
+        (stdout.trim().slice(0, 600) || "(nothing)") +
+        previewEvidence(projectId),
     };
   }
 

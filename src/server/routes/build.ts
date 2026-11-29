@@ -5266,7 +5266,10 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
                       ? `step ${failedStep.step} failed: ${failedStep.detail || failedStep.did}`
                       : report.consoleErrors.length > 0
                         ? `the journey produced ${report.consoleErrors.length} browser console error(s)`
-                        : `only ${report.steps.length} of ${expected} journey step(s) completed`),
+                        : report.steps.length === 0
+                          ? `the app was never exercised: not one of the ${expected} journey ` +
+                            `step(s) executed, and the runner gave no cause`
+                          : `only ${report.steps.length} of ${expected} journey step(s) completed`),
                 }
               : {}),
           };
