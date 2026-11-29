@@ -321,6 +321,16 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     Next.js project silently became "react" on its next edit. It now reads the config file in
     any extension, route-group layouts and pages, a Route Handler, and the `next` dependency.
 
+16. **Reasoning models reject `max_tokens` and name their own spelling.** Azure answers
+    HTTP 400 `{"param":"max_tokens","code":"unsupported_parameter"}` with *"Use
+    'max_completion_tokens' instead."* — measured 2026-11-29 against `gpt-6-astra`, which failed
+    five dispatches that way before the model ever saw a request. `modal-gateway.ts` now sends
+    the portable spelling first and, on exactly that refusal, swaps to `max_completion_tokens`,
+    **remembers it per model for the process**, and resends at once — so it costs one corrected
+    request, not a dead build. Deliberately NOT decided from the model name: name-matching is
+    the drift this file keeps recording, and the provider already says the answer in a
+    machine-readable form. Same shape as `noteImageRejection`.
+
 ## What makes this product different — and why it is currently invisible
 
 The build loop is table stakes; every competitor has one, on better models. Three things here

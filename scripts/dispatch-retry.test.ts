@@ -15,7 +15,7 @@ import {
   RATE_LIMIT_MAX_ATTEMPTS,
   RATE_LIMIT_MIN_DELAY_MS,
 } from "../src/agents/retry-policy.js";
-import { parseRetryAfter, mapModalError } from "../src/agents/modal-gateway.js";
+import { parseRetryAfter, mapModalError, wantsMaxCompletionTokens } from "../src/agents/modal-gateway.js";
 
 let failures = 0;
 const ok = (name: string, cond: boolean) => check(name, cond, true);
@@ -170,6 +170,43 @@ ok(
   "a 503 reports what the provider said",
   mapModalError(503, "upstream overloaded").message.includes("upstream overloaded"),
 );
+
+// ── the provider naming its own preferred parameter ─────────────────────────
+// Captured verbatim from Azure on 2026-11-29. gpt-6-astra is a reasoning
+// model, and reasoning models reject `max_tokens` outright — five dispatches
+// in a row failed this way and the build died without the model ever seeing
+// the request. The refusal names the replacement, so it is read rather than
+// guessed from the model name, which is the drift this codebase keeps hitting.
+const REAL_MAX_TOKENS_REFUSAL =
+  '{ "error": { "message": "Unsupported parameter: \'max_tokens\' is not supported with this ' +
+  'model. Use \'max_completion_tokens\' instead.", "type": "invalid_request_error", ' +
+  '"param": "max_tokens", "code": "unsupported_parameter" } }';
+
+ok("the real Azure refusal is recognised", wantsMaxCompletionTokens(REAL_MAX_TOKENS_REFUSAL));
+check(
+  "and it is still an ordinary 400, not a rate limit or a bad key",
+  mapModalError(400, REAL_MAX_TOKENS_REFUSAL).code,
+  "UNKNOWN",
+);
+
+// It must not fire on anything else, or a real failure gets silently resent
+// with a different body and the true error is never reported.
+check(
+  "a rate limit is not a parameter problem",
+  wantsMaxCompletionTokens('{"error":{"code":"RateLimitReached","message":"exceeded token rate limit."}}'),
+  false,
+);
+check(
+  "an unrelated 400 is not",
+  wantsMaxCompletionTokens('{"error":{"message":"Model does not support image modality"}}'),
+  false,
+);
+check(
+  "a refusal that only mentions max_tokens is not — it names no replacement",
+  wantsMaxCompletionTokens('{"error":{"message":"max_tokens must be a positive integer"}}'),
+  false,
+);
+check("an empty body is not", wantsMaxCompletionTokens(""), false);
 
 console.log(failures === 0 ? "\nAll dispatch-retry cases passed." : `\n${failures} case(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);

@@ -14,6 +14,31 @@
  */
 
 import { noteImageRejection } from "./vision.js";
+
+/**
+ * Which name this model wants for the output-token cap.
+ *
+ * OpenAI's reasoning models REJECT `max_tokens` outright — Azure answers
+ * HTTP 400 `{"param":"max_tokens","code":"unsupported_parameter"}` with the
+ * message "Use 'max_completion_tokens' instead." Measured 2026-11-29 against
+ * `gpt-6-astra`: every dispatch failed this way, five in a row, and the build
+ * died without the model ever seeing the request.
+ *
+ * Not decided from the model NAME. Name-matching is the drift this codebase
+ * keeps getting bitten by, and the provider already tells us the answer in a
+ * machine-readable form. So: try the portable spelling, and if the provider
+ * objects, remember its preference and send that from then on.
+ *
+ * Same shape as noteImageRejection above — one corrected request per process,
+ * not one per build, and nothing to configure wrongly.
+ */
+type MaxTokensParam = "max_tokens" | "max_completion_tokens";
+const MAX_TOKENS_PARAM = new Map<string, MaxTokensParam>();
+
+/** True when a 400 body is the provider asking for the other spelling. */
+export function wantsMaxCompletionTokens(body: string): boolean {
+  return /max_completion_tokens/.test(body) && /max_tokens/.test(body);
+}
 import { config } from "../server/config.js";
 import { logger } from "../server/logger.js";
 import {
@@ -328,12 +353,15 @@ export async function* modalStream(req: GatewayRequest, overrideTimeoutMs?: numb
 
   logger.debug({ model: modelName }, "OpenAI-compatible stream");
 
-  const body = {
+  const maxOutputTokens = req.maxTokens ?? config.LLM_MAX_OUTPUT_TOKENS;
+  let maxTokensParam: MaxTokensParam = MAX_TOKENS_PARAM.get(modelName) ?? "max_tokens";
+
+  const body: Record<string, unknown> & { messages?: unknown[] } = {
     model: modelName,
     messages: toOpenAiMessages(req.messages),
     stream: true,
     stream_options: { include_usage: true },
-    max_tokens: req.maxTokens ?? config.LLM_MAX_OUTPUT_TOKENS,
+    [maxTokensParam]: maxOutputTokens,
     // GLM-5.3 forces reasoning on and cannot disable it (confirmed against
     // Z.ai's own docs) — reasoning_effort defaults to "max" when omitted,
     // and Z.ai's own benchmarks show max-effort reasoning alone can run
@@ -356,32 +384,62 @@ export async function* modalStream(req: GatewayRequest, overrideTimeoutMs?: numb
     ...(req.tools && req.tools.length > 0 ? { tools: toOpenAiTools(req.tools) } : {}),
   };
 
-  const controller = new AbortController();
   const timeoutMs = overrideTimeoutMs ?? 180_000;
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  let response!: Response;
+  let timeout!: ReturnType<typeof setTimeout>;
 
-  let response: Response;
-  try {
-    response = await fetch(`${endpointUrl}/v1/chat/completions`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-  } catch (err) {
-    clearTimeout(timeout);
-    if (err instanceof Error && err.name === "AbortError") {
-      throw new GatewayError("NETWORK", `Modal request timed out after ${timeoutMs}ms`);
+  // At most two attempts, and the second only ever happens to correct the
+  // output-token parameter name. This is NOT a retry for load or failure —
+  // those belong to the dispatcher, which can wait and count attempts.
+  for (let attempt = 0; ; attempt++) {
+    const controller = new AbortController();
+    timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      response = await fetch(`${endpointUrl}/v1/chat/completions`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      clearTimeout(timeout);
+      if (err instanceof Error && err.name === "AbortError") {
+        throw new GatewayError("NETWORK", `Modal request timed out after ${timeoutMs}ms`);
+      }
+      throw mapModalError(undefined, err instanceof Error ? err.message : String(err));
     }
-    throw mapModalError(undefined, err instanceof Error ? err.message : String(err));
-  }
 
-  if (!response.ok || !response.body) {
+    if (response.ok && response.body) break;
+
     clearTimeout(timeout);
     const text = await response.text().catch(() => "");
+
+    // OpenAI's reasoning models reject `max_tokens` and name their preferred
+    // spelling in the refusal. Take them at their word once, remember it for
+    // the process, and send the corrected request immediately — the build
+    // continues instead of dying on a parameter name. Measured 2026-11-29
+    // against gpt-6-astra, which failed five dispatches this way.
+    if (
+      attempt === 0 &&
+      response.status === 400 &&
+      maxTokensParam === "max_tokens" &&
+      wantsMaxCompletionTokens(text)
+    ) {
+      maxTokensParam = "max_completion_tokens";
+      MAX_TOKENS_PARAM.set(modelName, maxTokensParam);
+      delete body["max_tokens"];
+      body[maxTokensParam] = maxOutputTokens;
+      logger.warn(
+        { model: modelName },
+        "Provider rejected max_tokens — resending as max_completion_tokens and remembering it",
+      );
+      continue;
+    }
+
     // A model that cannot see refuses the whole request rather than ignoring
     // the image — measured 2026-10-18: HTTP 400 "Model does not support image
     // modality". Remembering it here means one failed request per process
