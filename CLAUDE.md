@@ -127,7 +127,7 @@ LLM_ENDPOINT_URL=https://lampcode.openai.azure.com/openai   # ends at /openai, N
 LLM_API_KEY=<Foundry resource key, sent as Authorization: Bearer>
 LLM_MODEL_NAME=gpt-6-astra          # the DEPLOYMENT name, not the catalogue name
 LLM_MAX_OUTPUT_TOKENS=8000
-MODAL_REASONING_EFFORT=off
+MODAL_REASONING_EFFORT=none      # "none" is NOT "off" — see bite #16
 ```
 
 Both `<resource>.openai.azure.com/openai` and `<resource>.services.ai.azure.com/openai` are
@@ -321,7 +321,12 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     Next.js project silently became "react" on its next edit. It now reads the config file in
     any extension, route-group layouts and pages, a Route Handler, and the `next` dependency.
 
-16. **Reasoning models reject `max_tokens` and name their own spelling.** Azure answers
+16. **Reasoning models refuse things, and they name the remedy. Read it, don't guess.**
+    Two separate HTTP 400s from `gpt-6-astra`, measured 2026-11-29, and a model raises BOTH —
+    so each correction is tracked on its own flag, not on "first attempt only", which is a bug
+    that was written and caught before shipping.
+
+    **(a) `max_tokens` is rejected and names its own spelling.** Azure answers
     HTTP 400 `{"param":"max_tokens","code":"unsupported_parameter"}` with *"Use
     'max_completion_tokens' instead."* — measured 2026-11-29 against `gpt-6-astra`, which failed
     five dispatches that way before the model ever saw a request. `modal-gateway.ts` now sends
@@ -330,6 +335,16 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     request, not a dead build. Deliberately NOT decided from the model name: name-matching is
     the drift this file keeps recording, and the provider already says the answer in a
     machine-readable form. Same shape as `noteImageRejection`.
+
+    **(b) Function tools are refused while reasoning is on.** *"Function tools with
+    reasoning_effort are not supported for gpt-6-astra in /v1/chat/completions. To function
+    tools, use /v1/responses or set reasoning_effort to 'none'."* Of its two remedies only the
+    second is ours, so the gateway pins that model to `reasoning_effort: "none"` and resends.
+    **`"none"` is not `"off"`**: `off` omits the field and leaves the model's own default effort
+    in force, which is exactly what was being refused. `"none"` is now a valid
+    `MODAL_REASONING_EFFORT` value and is what this deployment is set to — note the config
+    default is **`low`**, not `off`, so a model that cannot take reasoning with tools fails
+    until told otherwise.
 
 ## What makes this product different — and why it is currently invisible
 

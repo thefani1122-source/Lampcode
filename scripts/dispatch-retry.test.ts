@@ -15,7 +15,12 @@ import {
   RATE_LIMIT_MAX_ATTEMPTS,
   RATE_LIMIT_MIN_DELAY_MS,
 } from "../src/agents/retry-policy.js";
-import { parseRetryAfter, mapModalError, wantsMaxCompletionTokens } from "../src/agents/modal-gateway.js";
+import {
+  parseRetryAfter,
+  mapModalError,
+  wantsMaxCompletionTokens,
+  rejectsToolsWithReasoning,
+} from "../src/agents/modal-gateway.js";
 
 let failures = 0;
 const ok = (name: string, cond: boolean) => check(name, cond, true);
@@ -207,6 +212,46 @@ check(
   false,
 );
 check("an empty body is not", wantsMaxCompletionTokens(""), false);
+
+// ── tools refused because reasoning is on ───────────────────────────────────
+// Captured verbatim from Azure on 2026-11-29, the SECOND objection gpt-6-astra
+// raises once max_tokens is corrected. It offers two remedies and only one is
+// ours — this harness is /chat/completions end to end — so the gateway sends
+// reasoning_effort "none", which is NOT the same as omitting the field:
+// omitting leaves the model's own default effort in force, and that is what
+// was refused.
+const REAL_REASONING_REFUSAL =
+  '{ "error": { "message": "Function tools with reasoning_effort are not supported for ' +
+  'gpt-6-astra in /v1/chat/completions. To function tools, use /v1/responses or set ' +
+  'reasoning_effort to \'none\'.", "type": "invalid_request_error", ' +
+  '"param": "reasoning_effort", "code": null } }';
+
+ok("the real reasoning refusal is recognised", rejectsToolsWithReasoning(REAL_REASONING_REFUSAL));
+
+// The two corrections must not catch each other's refusal, or one objection
+// would be answered with the wrong edit and the request fail a third time.
+check(
+  "the reasoning refusal is not read as a max_tokens problem",
+  wantsMaxCompletionTokens(REAL_REASONING_REFUSAL),
+  false,
+);
+check(
+  "the max_tokens refusal is not read as a reasoning problem",
+  rejectsToolsWithReasoning(REAL_MAX_TOKENS_REFUSAL),
+  false,
+);
+
+check(
+  "a rate limit is neither",
+  rejectsToolsWithReasoning('{"error":{"code":"RateLimitReached","message":"exceeded token rate limit."}}'),
+  false,
+);
+check(
+  "a reasoning mention without a refusal is not enough",
+  rejectsToolsWithReasoning('{"error":{"message":"reasoning_effort must be one of low, medium, high"}}'),
+  false,
+);
+check("an empty body is not", rejectsToolsWithReasoning(""), false);
 
 console.log(failures === 0 ? "\nAll dispatch-retry cases passed." : `\n${failures} case(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);

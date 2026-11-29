@@ -39,6 +39,26 @@ const MAX_TOKENS_PARAM = new Map<string, MaxTokensParam>();
 export function wantsMaxCompletionTokens(body: string): boolean {
   return /max_completion_tokens/.test(body) && /max_tokens/.test(body);
 }
+
+/**
+ * Models that refuse function tools while any reasoning effort is in force.
+ *
+ * Measured 2026-11-29 against `gpt-6-astra`: HTTP 400 "Function tools with
+ * reasoning_effort are not supported for gpt-6-astra in /v1/chat/completions.
+ * To function tools, use /v1/responses or set reasoning_effort to 'none'."
+ *
+ * Two remedies offered and only one is ours to take — this harness is
+ * /chat/completions end to end — so we take the provider's second suggestion
+ * literally and send "none". Note that is NOT the same as omitting the field:
+ * omitting leaves the model's own default effort in force, which is what was
+ * being refused.
+ */
+const FORCE_REASONING_NONE = new Set<string>();
+
+/** True when a 400 body is the provider refusing tools because of reasoning. */
+export function rejectsToolsWithReasoning(body: string): boolean {
+  return /reasoning_effort/.test(body) && /\btools?\b/i.test(body) && /not supported/i.test(body);
+}
 import { config } from "../server/config.js";
 import { logger } from "../server/logger.js";
 import {
@@ -337,6 +357,19 @@ function toAnthropicStopReason(finishReason: string | undefined): string | undef
 }
 
 /** Yield parsed chunks from a Modal (OpenAI-compatible) streaming completion. */
+/**
+ * The reasoning field for this model, honouring anything learned at runtime.
+ *
+ * `off` omits it; `none` sends it explicitly. A model that has already refused
+ * tools over reasoning is pinned to "none" whatever the config says, because
+ * the alternative is a build that cannot call a single tool.
+ */
+function reasoningField(modelName: string): Record<string, string> {
+  if (FORCE_REASONING_NONE.has(modelName)) return { reasoning_effort: "none" };
+  if (config.MODAL_REASONING_EFFORT === "off") return {};
+  return { reasoning_effort: config.MODAL_REASONING_EFFORT };
+}
+
 export async function* modalStream(req: GatewayRequest, overrideTimeoutMs?: number): AsyncGenerator<StreamChunk> {
   // LLM_* is the preferred spelling; MODAL_* is the original name and still
   // works, so an existing deployment keeps running untouched.
@@ -378,9 +411,7 @@ export async function* modalStream(req: GatewayRequest, overrideTimeoutMs?: numb
     // swap carried it. Configurable now, still "low" by default so the GLM
     // behaviour above is unchanged; set MODAL_REASONING_EFFORT=off to send no
     // reasoning field at all.
-    ...(config.MODAL_REASONING_EFFORT === "off"
-      ? {}
-      : { reasoning_effort: config.MODAL_REASONING_EFFORT }),
+    ...reasoningField(modelName),
     ...(req.tools && req.tools.length > 0 ? { tools: toOpenAiTools(req.tools) } : {}),
   };
 
@@ -388,10 +419,19 @@ export async function* modalStream(req: GatewayRequest, overrideTimeoutMs?: numb
   let response!: Response;
   let timeout!: ReturnType<typeof setTimeout>;
 
-  // At most two attempts, and the second only ever happens to correct the
-  // output-token parameter name. This is NOT a retry for load or failure —
+  // Attempts here exist ONLY to apply the corrections the provider itself
+  // asked for, each at most once. This is NOT a retry for load or failure —
   // those belong to the dispatcher, which can wait and count attempts.
-  for (let attempt = 0; ; attempt++) {
+  //
+  // Counted per correction rather than by attempt number, because one model
+  // raises BOTH: gpt-6-astra refuses max_tokens, and then refuses tools with
+  // reasoning_effort. Keying either on "first attempt only" meant the second
+  // objection was never acted on and the build still died — caught before
+  // shipping, 2026-11-29.
+  let correctedMaxTokens = false;
+  let correctedReasoning = false;
+
+  for (;;) {
     const controller = new AbortController();
     timeout = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -424,11 +464,12 @@ export async function* modalStream(req: GatewayRequest, overrideTimeoutMs?: numb
     // continues instead of dying on a parameter name. Measured 2026-11-29
     // against gpt-6-astra, which failed five dispatches this way.
     if (
-      attempt === 0 &&
+      !correctedMaxTokens &&
       response.status === 400 &&
       maxTokensParam === "max_tokens" &&
       wantsMaxCompletionTokens(text)
     ) {
+      correctedMaxTokens = true;
       maxTokensParam = "max_completion_tokens";
       MAX_TOKENS_PARAM.set(modelName, maxTokensParam);
       delete body["max_tokens"];
@@ -436,6 +477,27 @@ export async function* modalStream(req: GatewayRequest, overrideTimeoutMs?: numb
       logger.warn(
         { model: modelName },
         "Provider rejected max_tokens — resending as max_completion_tokens and remembering it",
+      );
+      continue;
+    }
+
+    // The same deal for reasoning: the provider names the remedy, so take it.
+    // Only one of its two suggestions is available to us — this harness is
+    // /chat/completions end to end — so pin the model to reasoning_effort
+    // "none" and resend. Measured 2026-11-29 against gpt-6-astra, which
+    // refused every tool-carrying request until it got this.
+    if (
+      !correctedReasoning &&
+      response.status === 400 &&
+      rejectsToolsWithReasoning(text)
+    ) {
+      correctedReasoning = true;
+      FORCE_REASONING_NONE.add(modelName);
+      delete body["reasoning_effort"];
+      Object.assign(body, reasoningField(modelName));
+      logger.warn(
+        { model: modelName },
+        "Provider refused function tools with reasoning_effort — resending with 'none' and remembering it",
       );
       continue;
     }

@@ -140,8 +140,13 @@ const envSchema = z.object({
   // the value tuned against GLM-5.3 (which forces reasoning on and would
   // otherwise spend the whole token budget thinking). "off" omits the field
   // entirely — the right setting for any model that doesn't accept it.
+  // "none" is a REAL value on Azure's reasoning models, distinct from "off":
+  // "off" omits the field and leaves the model's own default effort in force,
+  // while "none" explicitly turns reasoning off. gpt-6-astra refuses function
+  // tools unless it gets one of those two (measured 2026-11-29), and the
+  // gateway self-corrects to "none" on that refusal — see modal-gateway.ts.
   MODAL_REASONING_EFFORT: z
-    .enum(["off", "low", "medium", "high", "max"])
+    .enum(["off", "none", "low", "medium", "high", "max"])
     .default("low"),
   // Ceiling sent as `max_tokens` on the OpenAI-compatible path. It is a
   // PER-MODEL limit, not a preference: MiniMax M2.5 caps output at 8K while
