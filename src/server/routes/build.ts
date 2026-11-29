@@ -248,9 +248,18 @@ function gateFailedOpen(
   sessionId: string,
   projectId: string,
   err: unknown,
-): { ok: boolean; issues: { source: string; message: string }[]; unavailable: boolean } {
+): { ok: boolean; issues: { source: string; message: string }[]; unavailable: boolean; reason: string } {
   logger.warn({ sessionId, projectId, gate, err }, "Sandbox quality gate errored — failing open, build is UNVERIFIED");
-  return { ok: true, issues: [], unavailable: true };
+  // The thrown error IS the reason, and it used to stop here in the log. A
+  // caller cannot explain a gate it has no cause for, and a model given a
+  // bare "unavailable" guesses — which on 2026-11-29 broke compilation and
+  // had to be reverted. Carry it out.
+  return {
+    ok: true,
+    issues: [],
+    unavailable: true,
+    reason: `the ${gate} gate itself errored: ${err instanceof Error ? err.message : String(err)}`,
+  };
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
@@ -4239,7 +4248,23 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       let repairedAfterCompletion = false;
       const MAX = 2;
       for (let attempt = 0; attempt < MAX; attempt++) {
-        const { ok, issues } = await verifyPreview(projectId).catch((err: unknown) => gateFailedOpen("verifyPreview", sessionId, projectId, err));
+        const { ok, issues, unavailable, reason } = await verifyPreview(projectId).catch((err: unknown) => gateFailedOpen("verifyPreview", sessionId, projectId, err));
+        // "could not run" is NOT "nothing to repair". `ok` is true in both
+        // cases by design — GateResult says so — so a loop that reads only
+        // `ok` exits silently on infrastructure trouble and the build reports
+        // a backend it never checked. Say it instead, and do not repair:
+        // repairing against no evidence is precisely the blind fix that broke
+        // compilation on 2026-11-29 and had to be reverted.
+        if (unavailable) {
+          logger.warn({ sessionId, projectId, reason }, "Backend start check could not run — NOT repaired, NOT verified");
+          server?.emitToRoom(sessionId, "build:warning", {
+            sessionId,
+            message:
+              `The backend start-up check could not run, so the backend is unverified. ${reason ?? ""}`.trim(),
+            validationErrors: reason ? [reason] : [],
+          });
+          break;
+        }
         if (ok || issues.length === 0) break;
 
         const errText = issues.map((i) => `${i.source}: ${i.message}`).join("\n");
@@ -4431,7 +4456,22 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
         const MAX_BROWSER_FIX_ATTEMPTS = 2;
         let lastBrowserFingerprint = "";
         for (let attempt = 0; attempt <= MAX_BROWSER_FIX_ATTEMPTS; attempt++) {
-          const { ok, issues } = await verifyBrowserRender(projectId).catch((err: unknown) => gateFailedOpen("verifyBrowserRender", sessionId, projectId, err));
+          const { ok, issues, unavailable, reason } = await verifyBrowserRender(projectId).catch((err: unknown) => gateFailedOpen("verifyBrowserRender", sessionId, projectId, err));
+          // Same distinction as the backend loop above. This one matters most:
+          // a render gate that could not run used to break out as though the
+          // page were fine, and the build then told the user the preview was
+          // unavailable with no cause anywhere. The cause now travels on
+          // `reason`, including the tail of what the dev server printed.
+          if (unavailable) {
+            logger.warn({ sessionId, projectId, reason }, "Render check could not run — NOT repaired, NOT verified");
+            server?.emitToRoom(sessionId, "build:warning", {
+              sessionId,
+              message:
+                `The page could not be checked in a browser, so the rendered app is unverified. ${reason ?? ""}`.trim(),
+              validationErrors: reason ? [reason] : [],
+            });
+            break;
+          }
           if (ok || issues.length === 0) break;
 
           const errText = issues.map((i) => i.message).join("\n");
