@@ -147,8 +147,10 @@ Bearer auth is what the gateway already sends, so the provider swap is **config 
 change**. Cognitive Services quota is separate from compute quota, which is why Foundry works on
 this subscription when App Service does not.
 
-**NOT YET VERIFIED:** no request has been made against the Foundry endpoint from this codebase.
-Probe it before trusting it — a wrong path is the failure that cost days on Bedrock.
+**The route is VERIFIED.** On 2026-11-28 a build against `kimi-k3.1-pro` through this endpoint
+answered, streamed, called tools and edited `src/lib/demo-data.ts` — so the path, the Bearer
+auth and the SSE parsing are all proven on Foundry. What stopped that build was the deployment's
+token-rate quota, not the wiring (bite #14).
 
 **`MODEL_PRICING` now has rows for this family** (added 2026-11-29, Azure's short-context Global
 Standard rates). It was deferred while the model was cheap and the run was a test; `gpt-6-astra`
