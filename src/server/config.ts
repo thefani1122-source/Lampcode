@@ -145,6 +145,26 @@ const envSchema = z.object({
   // while "none" explicitly turns reasoning off. gpt-6-astra refuses function
   // tools unless it gets one of those two (measured 2026-11-29), and the
   // gateway self-corrects to "none" on that refusal — see modal-gateway.ts.
+  // The deployment's tokens-per-minute limit, so requests can be PACED to fit
+  // it instead of discovering it with a 429. 0 disables pacing, which is the
+  // default: only Azure enforces a per-minute token budget this way, and no
+  // other provider should be slowed down by a limit it does not have.
+  //
+  // Set it to the number on the deployment, not a guess — the pacer applies
+  // its own headroom. Measured 2026-11-29: at Azure's maximum of 250,000 this
+  // loop still overran, because it bursts six ~73k requests in 25 s.
+  LLM_TOKENS_PER_MINUTE: z.coerce.number().int().min(0).default(0),
+  // What the agentic loop's conversation is compacted down to before each
+  // dispatch. The default is what it has always been; it is configurable
+  // because the right value depends on the deployment's TPM, not on the code.
+  //
+  // Measured 2026-11-29: at 48,000 a request costs ~73,000 tokens once the
+  // ~17,000-token system prompt and the 8,000-token output reservation are
+  // added, which fits only 3.4 requests into a 250,000 TPM minute while the
+  // loop wants six or more. Lowering this is the biggest single lever on
+  // tokens-per-request, and it is not a loss of information — the agent has
+  // read_file, search_code and code_intel and can re-read anything it needs.
+  AGENTIC_CONTEXT_TOKENS: z.coerce.number().int().min(4_000).default(48_000),
   MODAL_REASONING_EFFORT: z
     .enum(["off", "none", "low", "medium", "high", "max"])
     .default("low"),

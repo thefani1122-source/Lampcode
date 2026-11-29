@@ -14,6 +14,7 @@
  */
 
 import { noteImageRejection } from "./vision.js";
+import { TokenBudget } from "./token-budget.js";
 
 /**
  * Which name this model wants for the output-token cap.
@@ -76,6 +77,26 @@ export function rejectsToolsWithReasoning(body: string): boolean {
  */
 export function rejectsReasoningNone(body: string): boolean {
   return /reasoning_effort/.test(body) && /does not support/i.test(body) && /'none'|"none"/.test(body);
+}
+
+/**
+ * One budget for the whole process, because the limit is per DEPLOYMENT and
+ * every dispatch in this process shares that deployment.
+ */
+const tokenBudget = new TokenBudget(config.LLM_TOKENS_PER_MINUTE);
+
+/** Same 4-chars-per-token rule the context compactor budgets against. */
+const CHARS_PER_TOKEN = 4;
+
+/**
+ * What this request will RESERVE from the per-minute budget.
+ *
+ * The output cap is added because that is how the limit is counted, not a
+ * guess — Microsoft: "If you set max_tokens to 4,000 and get 200 tokens back,
+ * OpenAI and Azure OpenAI still count the 4,000 against your limit."
+ */
+function estimateRequestTokens(messages: unknown, maxOutputTokens: number): number {
+  return Math.ceil(JSON.stringify(messages ?? []).length / CHARS_PER_TOKEN) + maxOutputTokens;
 }
 
 /** Models documented to call tools on /chat/completions with effort "none". */
@@ -435,6 +456,20 @@ export async function* modalStream(req: GatewayRequest, overrideTimeoutMs?: numb
     ...reasoningField(modelName),
     ...(req.tools && req.tools.length > 0 ? { tools: toOpenAiTools(req.tools) } : {}),
   };
+
+  // Pace, don't react. A 429 arrives only once the window is already spent,
+  // so the budget is consulted BEFORE the request rather than after it fails.
+  if (tokenBudget.enabled) {
+    const estimated = estimateRequestTokens(body.messages, maxOutputTokens);
+    const wait = tokenBudget.reserve(estimated, Date.now());
+    if (wait > 0) {
+      logger.info(
+        { model: modelName, estimated, waitMs: wait, budget: tokenBudget.budget },
+        "Pacing to stay inside the token-per-minute budget",
+      );
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
 
   const timeoutMs = overrideTimeoutMs ?? 180_000;
   let response!: Response;

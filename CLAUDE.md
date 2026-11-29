@@ -370,6 +370,37 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     throws a message naming the model, the cause, and which models to switch to — rather than a
     raw 400 that reads like a config mistake.
 
+17. **The TPM limit is hit by our own pace, not by a small quota — so requests are PACED.**
+    Measured 2026-11-29 with Azure's slider at its maximum, 250,000: a build still failed.
+    Counting dispatches in the live logs showed bursts of **six requests in twenty-five
+    seconds**, each costing roughly **73,000** tokens (system prompt ~17k + compacted
+    conversation up to 48k + 8k output reservation) — about **2.3x** the budget. 250,000 fits
+    about 3.4 of those a minute; the loop wants six or more.
+
+    `token-budget.ts` now holds a rolling 60-second window and makes each dispatch wait its
+    turn, **before** the request, because a 429 only arrives once the window is already spent.
+    `LLM_TOKENS_PER_MINUTE` is the deployment's real number (0 disables it, the default, since
+    only Azure counts this way) and `AGENTIC_CONTEXT_TOKENS` sets the compaction target that
+    was hard-coded at 48,000. Two documented facts drive the arithmetic, neither inferred:
+
+    - **The reservation counts, not the result.** Microsoft: *"If you set max_tokens to 4,000
+      and get 200 tokens back, OpenAI and Azure OpenAI still count the 4,000 against your
+      limit."* So the output cap is part of the estimate.
+    - **The Responses API would NOT fix this.** OpenAI: *"Even when using
+      `previous_response_id`, all previous input tokens for responses in the chain are billed
+      as input tokens."* Server-side conversation state saves bytes on the wire; the model
+      still reads the whole history and the budget still counts it. Moving to Responses buys
+      tool-calling on the reasoning models (bite #16), not headroom.
+
+    **What was NOT done, and why.** Trimming the system prompt looked like the third lever and
+    is mostly already handled: skill BODIES are loaded conditionally
+    (`if (hasDatabaseSecurityIntent) skillsToLoad.add("database-rls")`), and what remains is the
+    skill catalogue the model needs in order to call `load_skill` at all. The only real slice
+    left is the database and tenant-isolation sections of the security contract on
+    frontend-only builds — about 5,000 chars, ~1,200 tokens, roughly 3% of a request — and
+    cutting it means a build that later grows a backend loses that guidance. Bad trade; the
+    contract stays whole.
+
 ## What makes this product different — and why it is currently invisible
 
 The build loop is table stakes; every competitor has one, on better models. Three things here

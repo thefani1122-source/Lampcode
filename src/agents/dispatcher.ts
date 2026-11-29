@@ -733,14 +733,15 @@ export class AgentDispatcher {
 
     for (let round = 1; round <= maxRounds; round++) {
       if (round > 2 && messages.length > 6) {
-        const compacted = ContextCompactor.compact(messages, 48_000);
+        const contextCap = config.AGENTIC_CONTEXT_TOKENS;
+        const compacted = ContextCompactor.compact(messages, contextCap);
         if (compacted.didCompact) {
           logger.info(
             { sessionId, round, tokensBefore: compacted.tokensBefore, tokensAfter: compacted.tokensAfter },
             "Context compacted before dispatch",
           );
           messages = compacted.compactedMessages;
-          if (compacted.tokensAfter > 48_000) {
+          if (compacted.tokensAfter > contextCap) {
             logger.warn(
               { sessionId, tokensBefore: compacted.tokensBefore, tokensAfter: compacted.tokensAfter },
               "Context remains above the compaction target because the immutable prompt and latest tool round were retained",
