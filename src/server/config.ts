@@ -174,6 +174,13 @@ const envSchema = z.object({
   // simply that big, so the target was never reachable and every request cost
   // ~115,000 tokens. Lower this to actually move the number.
   AGENTIC_KEEP_RECENT_ROUNDS: z.coerce.number().int().min(1).default(4),
+  // Hard ceiling on what ONE tool result contributes to the conversation.
+  // Nothing capped tool output before 2026-11-29, so a 300 KB read_file went
+  // into history whole and the compactor could not touch it (it spares the
+  // most recent round by design). This is what makes context bounded BY
+  // CONSTRUCTION — rounds x results x this — instead of by hoping compaction
+  // catches up. Head and tail are kept with a marker saying how to re-read.
+  AGENTIC_TOOL_RESULT_CHARS: z.coerce.number().int().min(1_000).default(20_000),
   MODAL_REASONING_EFFORT: z
     .enum(["off", "none", "low", "medium", "high", "max"])
     .default("low"),

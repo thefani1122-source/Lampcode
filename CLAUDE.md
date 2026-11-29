@@ -418,8 +418,27 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     which looks exactly like a hung build. Both numbers are configurable now; moving the target
     without moving the round count moves nothing.
 
-    The honest next lever is **truncating large tool results inside the kept rounds** — a
-    `read_file` of a big file is carried verbatim four times. Not done yet.
+20. **Context is bounded BY CONSTRUCTION at the tool boundary, not by compaction.** This is the
+    permanent fix for everything above, and the reason the others were only mitigations.
+
+    Measured 2026-11-29: **nothing capped tool output** — not `read_file`, `search_code`,
+    `read_logs` or `shared.ts`. A 300 KB file came back as 300 KB and entered the conversation
+    whole, and `ContextCompactor` **cannot** reach it: it caps older rounds at 1,800 chars and
+    leaves the most recent round intact by design, so the agent keeps its working state. One
+    large read in the latest round is therefore unbounded, whatever the compaction target says.
+    Lowering the target could not fix it; neither could a bigger quota.
+
+    `tool-result-limit.ts` caps every result where it ENTERS the conversation —
+    `dispatcher.ts`'s single `resultBlocks.push`, so all 47 tools and any added later. Head and
+    tail are both kept (a source file's imports are at the top, a log's point is at the end)
+    with a marker naming the tool, the exact characters dropped, and how to re-read. **The
+    marker is paid for out of the budget**, so a cap never grows the payload — that invariant
+    has its own case.
+
+    Context is now `rounds x results x AGENTIC_TOOL_RESULT_CHARS`, predictable whatever the
+    project contains. The three knobs, in the order they bite:
+    `AGENTIC_TOOL_RESULT_CHARS` (20,000) → `AGENTIC_KEEP_RECENT_ROUNDS` (the floor under the
+    target) → `AGENTIC_CONTEXT_TOKENS` (the target itself).
 
 ## What makes this product different — and why it is currently invisible
 

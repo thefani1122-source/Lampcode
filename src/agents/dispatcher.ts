@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { capToolResult } from "./tool-result-limit.js";
 import { writeFile } from "node:fs/promises";
 import { join } from "path";
 import { z } from "zod";
@@ -1073,7 +1074,14 @@ export class AgentDispatcher {
               gone.reduce((sum, path) => sum + lines(filesBefore.get(path)), 0),
           });
         }
-        resultBlocks.push({ type: "tool_result", tool_use_id: tc.id, content: result });
+        // The one place every tool result enters the conversation, so the
+        // ceiling belongs here rather than in 47 tools. See
+        // tool-result-limit.ts for why compaction cannot do this job.
+        resultBlocks.push({
+          type: "tool_result",
+          tool_use_id: tc.id,
+          content: capToolResult(result, config.AGENTIC_TOOL_RESULT_CHARS, tc.name),
+        });
 
         // What to SHOW for this call. Diffs come from the snapshot taken at
         // :753 against the files as they now are, so they describe what the
