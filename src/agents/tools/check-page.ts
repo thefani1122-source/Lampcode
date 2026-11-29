@@ -17,13 +17,23 @@ export const checkPageHandler: ToolHandler = async (args: Record<string, unknown
         // cannot inspect visible first-run empty states or every declared page.
         // Therefore a clean legacy result is NOT a pass for the stronger page
         // contract; report it as unverified instead of hiding the missing sweep.
-        const { ok, issues, unavailable } = await verifyBrowserRender(projectId);
+        const { ok, issues, unavailable, reason } = await verifyBrowserRender(projectId);
         // Report "couldn't check" as itself. Saying the page rendered fine when
         // the browser never opened it is how an agent ships a blank app while
         // believing it verified one.
         if (unavailable) {
           if (ctx.gateResults) ctx.gateResults.checkPage = "unavailable", ctx.gateResults.writesAfterCheckPage = 0;
-          return "The page check could not run (the sandbox did not respond). Nothing was verified — do not treat this as a pass.";
+          // The cause, not just the fact. A bare "could not run" sent a real
+          // model into a blind fix that broke compilation and had to be
+          // reverted — it said so itself: "still needs its actual error
+          // output to diagnose."
+          return (
+            "The page check could not run, so NOTHING about the rendered page was verified — " +
+            "do not treat this as a pass.\nWhy: " + (reason ?? "no reason was reported") +
+            "\nThis is infrastructure, not your code: do not rewrite working files to chase it. " +
+            "Call check_page again, and if it stays unavailable, say so in your report rather " +
+            "than claiming the page renders."
+          );
         }
         if (ok || issues.length === 0) {
           if (ctx.gateResults) ctx.gateResults.checkPage = "unavailable", ctx.gateResults.writesAfterCheckPage = 0;

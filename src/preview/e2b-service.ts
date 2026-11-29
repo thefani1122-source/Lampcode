@@ -1544,11 +1544,26 @@ export interface GateResult {
   issues: PreviewIssue[];
   /** True when the gate could not run. `ok` is still true — see above. */
   unavailable?: boolean;
+  /**
+   * WHY it could not run, when `unavailable` is true.
+   *
+   * Added 2026-11-29 after a real build. `check_page` reported "the sandbox
+   * did not respond" and nothing else, and the model said so in its own
+   * report: *"The reported check_page failure still needs its actual error
+   * output to diagnose."* It then attempted a blind fix, broke compilation
+   * and reverted — a wasted round that the cause alone would have prevented.
+   *
+   * The cause was never unknown. Every site below already logged it and then
+   * dropped it on the way out. `runTests` has carried a `reason` for exactly
+   * this purpose all along; the render and type gates simply never did.
+   * An agent can only repair what it can observe.
+   */
+  reason?: string;
 }
 
 function skippedGate(projectId: string, gate: string): GateResult {
   logger.warn({ projectId, gate }, "[e2b] gate skipped — no live sandbox; build is UNVERIFIED");
-  return { ok: true, issues: [], unavailable: true };
+  return { ok: true, issues: [], unavailable: true, reason: "no live sandbox for this project" };
 }
 
 /**
@@ -1573,7 +1588,10 @@ export async function verifyPreview(projectId: string): Promise<GateResult> {
   } catch {
     // Couldn't even probe for a backend — the sandbox is unreachable, so
     // nothing was checked.
-    return { ok: true, issues: [], unavailable: true };
+    return {
+      ok: true, issues: [], unavailable: true,
+      reason: "the sandbox did not answer a probe for a backend entrypoint",
+    };
   }
   if (!hasBackend) return { ok: true, issues: [] };
 
@@ -1825,7 +1843,10 @@ export async function runTypeCheck(projectId: string): Promise<GateResult> {
       // Sandbox unreachable, timed out, or tsc itself missing — don't block
       // the build on infrastructure trouble unrelated to the generated code,
       // but don't report it as a clean type check either: nothing was checked.
-      return { ok: true, issues: [], unavailable: true };
+      return {
+        ok: true, issues: [], unavailable: true,
+        reason: `the type check could not run: ${err instanceof Error ? err.message : String(err)}`,
+      };
     }
   }
 
@@ -1879,7 +1900,10 @@ export async function verifyBrowserRender(projectId: string): Promise<GateResult
       { projectId, err: err instanceof Error ? err.message : String(err) },
       "[e2b] verifyBrowserRender could not run",
     );
-    return { ok: true, issues: [], unavailable: true };
+    return {
+      ok: true, issues: [], unavailable: true,
+      reason: `the render check threw before reporting: ${err instanceof Error ? err.message : String(err)}`,
+    };
   }
 
   let parsed: { ok: boolean; blank: boolean; errors: string[] };
@@ -1897,7 +1921,12 @@ export async function verifyBrowserRender(projectId: string): Promise<GateResult
       { projectId, stdoutHead: stdout.slice(0, 300) },
       "[e2b] verifyBrowserRender output could not be parsed",
     );
-    return { ok: true, issues: [], unavailable: true };
+    return {
+      ok: true, issues: [], unavailable: true,
+      reason:
+        "the render script ran but printed no parseable report. What it did print: " +
+        (stdout.trim().slice(0, 600) || "(nothing)"),
+    };
   }
 
   if (parsed.ok) return { ok: true, issues: [] };
