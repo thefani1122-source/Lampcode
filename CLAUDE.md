@@ -123,12 +123,25 @@ has no `.git`. On Railpack the git fallback works; in a container, pass the buil
 
 ```
 LLM_PROVIDER_MODE=openai
-LLM_ENDPOINT_URL=https://<resource>.services.ai.azure.com/openai   # ends at /openai
-LLM_API_KEY=<Foundry key, sent as Authorization: Bearer>
-LLM_MODEL_NAME=<the DEPLOYMENT name, not the catalogue name>
+LLM_ENDPOINT_URL=https://lampcode.openai.azure.com/openai   # ends at /openai, NO trailing slash
+LLM_API_KEY=<Foundry resource key, sent as Authorization: Bearer>
+LLM_MODEL_NAME=gpt-6-astra          # the DEPLOYMENT name, not the catalogue name
 LLM_MAX_OUTPUT_TOKENS=8000
 MODAL_REASONING_EFFORT=off
 ```
+
+Both `<resource>.openai.azure.com/openai` and `<resource>.services.ai.azure.com/openai` are
+accepted — Microsoft's endpoints page says so outright. The **project** endpoint
+(`.../api/projects/<name>`) is NOT this: it serves the Agents SDK, not chat completions.
+
+**Check tool calling before adopting any Foundry model.** Measured 2026-11-29 against
+Microsoft's own capability table: `gpt-6.2-astra`, `gpt-6.2-sol` and `gpt-6.1-sol` carry
+*"Functions, tools, and parallel tool calling **(Responses API only)**"*, and no other model in
+that table does. This harness is tool-calling over `/chat/completions` end to end, so those
+three cannot run a build here however good they are — the model would answer in prose and never
+call `write_files`. `gpt-6.2-astra` also omits Streaming from its row, which the gateway needs.
+`gpt-6-astra` lists Chat Completions, Streaming and unqualified tool calling, which is why it
+is the one in use.
 
 Bearer auth is what the gateway already sends, so the provider swap is **config only — no code
 change**. Cognitive Services quota is separate from compute quota, which is why Foundry works on
@@ -137,10 +150,29 @@ this subscription when App Service does not.
 **NOT YET VERIFIED:** no request has been made against the Foundry endpoint from this codebase.
 Probe it before trusting it — a wrong path is the failure that cost days on Bedrock.
 
-**`MODEL_PRICING` has no row for the new model, deliberately.** The owner deferred it: this is a
-testing run, not a billing one. The consequence is live and should not be forgotten — the model
-bills at `DEFAULT_PRICING` ($1/$4) and **`MAX_BUILD_COST_USD` is enforced against that wrong
-number**. Add the row before any eval whose cost figures are meant to mean something.
+**`MODEL_PRICING` now has rows for this family** (added 2026-11-29, Azure's short-context Global
+Standard rates). It was deferred while the model was cheap and the run was a test; `gpt-6-astra`
+at **$10 in / $50 out** made that untenable, because `DEFAULT_PRICING` is $1/$4 — a TWELFTH of
+the real output rate — and `MAX_BUILD_COST_USD=3.0` is enforced against it, so a "$3" build
+would have passed roughly **$37** of real spend.
+
+| model | in /1M | out /1M | tool calling on /chat/completions |
+|---|---|---|---|
+| `gpt-6-astra` ← in use | $10 | $50 | yes |
+| `gpt-6.2-astra` | $8 | $40 | **no — Responses API only** |
+| `gpt-6-sol` / `gpt-6.1-sol` | $2 | $10 | yes / **no** |
+| `gpt-6.1-terra` | $1 | $5 | yes |
+| `gpt-6-luna` | $0.10 | $0.50 | yes |
+| `kimi-k3.1-pro` | $2.30 | $11.50 | yes |
+
+The key is `LLM_MODEL_NAME.toLowerCase()`, which on Azure is the DEPLOYMENT name — so these rows
+only hit while deployments are named after their model, which is Foundry's default. Rename a
+deployment and the bill silently halves or doubles. Azure's published cached-input and
+cache-write rates are exactly `CACHED_INPUT_RATIO` (1/10) and `CACHE_WRITE_RATIO` (1.25x) of
+these for every row, checked against the pricing page, so no explicit `cachedInputPerM` is set.
+
+**On $200, `gpt-6-astra` is the most expensive option that works.** `gpt-6.1-terra` is a tenth
+of its output price and `gpt-6-luna` a hundredth, both with unqualified tool calling.
 
 ### Rules that cost days to learn — still true, provider-independent
 

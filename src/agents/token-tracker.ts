@@ -39,6 +39,29 @@ const MODEL_PRICING: Record<
   // overstated by several times: the provider dashboard read $0.42 across a day
   // of builds while this put a single build at $0.555.
   "moonshotai/kimi-k3":          { inputPerM: 3.00,  outputPerM: 15.00 },
+  // ── Azure OpenAI, GPT-6 family (added 2026-11-29) ────────────────────────
+  // Short-context Global Standard rates from Azure's own pricing page. The key
+  // is `model.toLowerCase()` of LLM_MODEL_NAME, which on Azure is the
+  // DEPLOYMENT name — so these only hit when the deployment is named after the
+  // model, which is Foundry's default and what this account uses.
+  //
+  // Added together rather than one at a time because this budget is being
+  // shopped between them, and a miss is silent: DEFAULT_PRICING is $1/$4, so
+  // gpt-6-astra would be costed at a TWELFTH of its real output rate and
+  // MAX_BUILD_COST_USD would let roughly $37 through a $3 ceiling.
+  //
+  // No cachedInputPerM: Azure's published cached rate is exactly
+  // CACHED_INPUT_RATIO (1/10) of input and its cache-write rate exactly
+  // CACHE_WRITE_RATIO (1.25x), for every row here — checked against the
+  // pricing page, not assumed.
+  "gpt-6-astra":                 { inputPerM: 10.00, outputPerM: 50.00 },
+  "gpt-6.2-astra":               { inputPerM: 8.00,  outputPerM: 40.00 },
+  "gpt-6-sol":                   { inputPerM: 2.00,  outputPerM: 10.00 },
+  "gpt-6.1-sol":                 { inputPerM: 2.00,  outputPerM: 10.00 },
+  "gpt-6.1-terra":               { inputPerM: 1.00,  outputPerM: 5.00  },
+  "gpt-6-luna":                  { inputPerM: 0.10,  outputPerM: 0.50  },
+  // Foundry Models sold by Azure, not Azure OpenAI. Deployment name as created.
+  "kimi-k3.1-pro":               { inputPerM: 2.30,  outputPerM: 11.50 },
   // The SAME model on Amazon Bedrock, keyed by its inference-profile ids.
   // The lookup below is an exact match on LLM_MODEL_NAME, and on Bedrock that
   // value is "global.moonshotai.kimi-k3", not "moonshotai/kimi-k3" — a miss

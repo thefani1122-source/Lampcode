@@ -141,5 +141,38 @@ check(
   1_500,
 );
 
+// ── the Azure GPT-6 rows, added 2026-11-29 ──────────────────────────────────
+// DEFAULT_PRICING is $1/$4 and a miss is silent, so an unpriced gpt-6-astra
+// build is costed at a TWELFTH of its real output rate — and MAX_BUILD_COST_USD
+// is enforced against that number, so a $3 ceiling would pass roughly $37 of
+// real spend. On a $200 credit that is the difference between ~11 builds and
+// thinking there are 60.
+near("gpt-6-astra input is $10/M", t.computeUsage("gpt-6-astra", 1_000_000, 0).costUsd, 10.0);
+near("gpt-6-astra output is $50/M", t.computeUsage("gpt-6-astra", 0, 1_000_000).costUsd, 50.0);
+near("gpt-6-luna is the cheap one", t.computeUsage("gpt-6-luna", 0, 1_000_000).costUsd, 0.5);
+near("gpt-6.1-terra sits between", t.computeUsage("gpt-6.1-terra", 0, 1_000_000).costUsd, 5.0);
+near("kimi-k3.1-pro output is $11.50/M", t.computeUsage("kimi-k3.1-pro", 0, 1_000_000).costUsd, 11.5);
+
+// The lookup lowercases, and Foundry deployment names are typed by hand.
+near(
+  "a deployment name's casing does not change the bill",
+  t.computeUsage("Kimi-K3.1-Pro", 0, 1_000_000).costUsd,
+  11.5,
+);
+
+// The whole point of the rows: none of them may silently read as $1/$4.
+for (const m of ["gpt-6-astra", "gpt-6.2-astra", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "kimi-k3.1-pro"]) {
+  const got = t.computeUsage(m, 0, 1_000_000).costUsd;
+  check(`${m} is priced, not falling through to DEFAULT_PRICING`, got !== 4.0, true);
+}
+
+// Azure publishes cached input at exactly a tenth, which is what
+// CACHED_INPUT_RATIO already applies — so the rows need no explicit override.
+near(
+  "gpt-6-astra cached input bills at Azure's published $1/M",
+  t.computeUsage("gpt-6-astra", 1_000_000, 0, 1_000_000).costUsd,
+  1.0,
+);
+
 console.log(failures === 0 ? "\nall cases passed" : `\n${failures} case(s) failed`);
 process.exit(failures === 0 ? 0 : 1);
