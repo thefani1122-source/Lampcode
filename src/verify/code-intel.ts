@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { acquireProject, normalizeProjectPath } from "./ts-project.js";
 
 export interface SymbolRef {
   path: string;
@@ -18,11 +19,10 @@ export interface CodeIntelResult {
 }
 
 const MAX_REFERENCES = 40;
-const SOURCE_FILE_RE = /\.(?:ts|tsx|js|jsx)$/i;
 
-function normalizePath(path: string): string {
-  return path.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "");
-}
+// Path shape and the source-file filter are the project layer's business now,
+// so there is one definition of each rather than a copy per caller.
+const normalizePath = normalizeProjectPath;
 
 function isDeclarationName(node: ts.Identifier): boolean {
   const parent = node.parent as ts.Node & { name?: ts.Node };
@@ -120,62 +120,24 @@ function declarationKind(declaration: ts.Declaration, name: string, path: string
 export function codeIntel(
   files: Record<string, string>,
   query: { symbol?: string; path?: string },
+  /**
+   * Identifies the PROJECT whose warm compiler state may be reused — a project
+   * id, not a content hash. Omitted, every caller shares one slot: correct, but
+   * two interleaved projects then evict each other on every call.
+   */
+  projectKey?: string,
 ): CodeIntelResult {
-  const entries = Object.entries(files)
-    .map(([path, text]) => [normalizePath(path), text] as const)
-    .filter(([path]) => SOURCE_FILE_RE.test(path))
-    .sort(([a], [b]) => a.localeCompare(b));
-  const virtualRoot = "/__lampcode_memory__";
-  const byVirtual = new Map<string, { path: string; text: string }>();
-  const pathToVirtual = new Map<string, string>();
-  for (const [path, text] of entries) {
-    const virtual = `${virtualRoot}/${path}`;
-    byVirtual.set(virtual, { path, text });
-    pathToVirtual.set(path, virtual);
-  }
-
-  const options: ts.CompilerOptions = {
-    allowJs: true,
-    checkJs: false,
-    noLib: true,
-    noResolve: false,
-    skipLibCheck: true,
-    strict: false,
-    target: ts.ScriptTarget.Latest,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    jsx: ts.JsxEmit.Preserve,
-  };
-  const host = ts.createCompilerHost(options, true);
-  host.getCurrentDirectory = () => virtualRoot;
-  host.getCanonicalFileName = (fileName) => fileName.replace(/\\/g, "/");
-  host.useCaseSensitiveFileNames = () => true;
-  host.getNewLine = () => "\n";
-  host.fileExists = (fileName) => byVirtual.has(fileName.replace(/\\/g, "/"));
-  host.readFile = (fileName) => byVirtual.get(fileName.replace(/\\/g, "/"))?.text;
-  host.directoryExists = (directoryName) => {
-    const prefix = `${directoryName.replace(/\\/g, "/").replace(/\/$/, "")}/`;
-    return [...byVirtual.keys()].some((fileName) => fileName.startsWith(prefix));
-  };
-  host.getDirectories = () => [];
-  host.realpath = (fileName) => fileName.replace(/\\/g, "/");
-  host.getSourceFile = (fileName, languageVersion) => {
-    const item = byVirtual.get(fileName.replace(/\\/g, "/"));
-    return item ? ts.createSourceFile(fileName, item.text, languageVersion, true) : undefined;
-  };
-
-  const roots = [...byVirtual.keys()].sort((a, b) => a.localeCompare(b));
-  const program = ts.createProgram({ rootNames: roots, options, host });
-  const checker = program.getTypeChecker();
-  const sourceFiles = program.getSourceFiles().filter((source) => byVirtual.has(source.fileName));
-  const sourcePath = (source: ts.SourceFile) => byVirtual.get(source.fileName)?.path ?? "";
-  const broken = new Set(sourceFiles.filter((source) =>
-    ((source as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics?.length ?? 0) > 0,
-  ).map(sourcePath));
+  // One cached project per `projectKey`, re-parsing only what changed. This
+  // used to build a whole ts.Program per call and discard it: measured on the
+  // LampCode repo itself, 187 files cost ~740ms EVERY call, including a second
+  // identical one. See ts-project.ts for the numbers and the reasoning.
+  const view = acquireProject(files, projectKey);
+  const { program, checker, sourceFiles, broken } = view;
+  const sourcePath = view.pathOf;
 
   if (query.path !== undefined) {
     const path = normalizePath(query.path);
-    const virtual = pathToVirtual.get(path);
+    const virtual = view.virtualOf(path);
     const source = virtual ? program.getSourceFile(virtual) : undefined;
     if (!source || broken.has(path)) return { symbols: [], references: [], degraded: broken.size > 0 };
     const symbols: Array<{ name: string; kind: string; line: number }> = [];

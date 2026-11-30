@@ -26,11 +26,16 @@ function bounded<T>(values: T[]): { shown: T[]; omitted: number } {
 }
 
 /** Build a bounded, deterministic one-hop impact report from in-memory files. */
-export function impactAnalysis(files: Record<string, string>, symbol: string): ImpactReport {
+export function impactAnalysis(
+  files: Record<string, string>,
+  symbol: string,
+  /** Project whose warm compiler state may be reused; see ts-project.ts. */
+  projectKey?: string,
+): ImpactReport {
   const normalizedFiles: Record<string, string> = {};
   for (const [path, content] of Object.entries(files)) normalizedFiles[normalize(path)] = content;
 
-  const intelligence = codeIntel(normalizedFiles, { symbol });
+  const intelligence = codeIntel(normalizedFiles, { symbol }, projectKey);
   const empty = (): ImpactReport => ({
     symbol,
     callers: [], routes: [], endpoints: [], tests: [], untested: [],

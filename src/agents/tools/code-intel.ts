@@ -27,9 +27,17 @@ export const codeIntelHandler: ToolHandler = async (
   }
 
   return formatCodeIntel(
-    codeIntel(files, {
-      ...(symbol ? { symbol } : {}),
-      ...(path ? { path } : {}),
-    }),
+    codeIntel(
+      files,
+      {
+        ...(symbol ? { symbol } : {}),
+        ...(path ? { path } : {}),
+      },
+      // Keyed by project so a second question about the same code reuses the
+      // compiler state instead of re-parsing everything. Without this the
+      // cache exists but every caller shares one slot and two concurrent
+      // builds evict each other on every call.
+      ctx.projectId,
+    ),
   );
 };

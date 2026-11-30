@@ -25,5 +25,5 @@ export const impactAnalysisHandler: ToolHandler = async (
   const symbol = typeof args["symbol"] === "string" ? args["symbol"].trim() : "";
   if (!symbol) return "Name the symbol you are about to change.";
 
-  return formatImpact(impactAnalysis(files, symbol));
+  return formatImpact(impactAnalysis(files, symbol, ctx.projectId));
 };
