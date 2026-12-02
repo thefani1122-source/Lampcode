@@ -38,8 +38,17 @@ import { createHash } from "node:crypto";
  *     with a nice name.
  */
 
-/** Files whose content this layer will parse. */
-const SOURCE_FILE_RE = /\.(?:ts|tsx|js|jsx)$/i;
+/**
+ * Files whose content this layer will parse.
+ *
+ * Must stay at least as wide as every caller's own idea of "source". dead-code.ts
+ * counts `.mts` and `.mjs` as code; while this pattern did not, those files were
+ * invisible to the compiler but visible to the text rules, so a reference made
+ * FROM one of them was missing from the reference graph — and an export used
+ * only there would have been reported dead. A narrower filter here is a
+ * false-positive generator two modules away.
+ */
+const SOURCE_FILE_RE = /\.(?:[cm]?tsx?|[cm]?jsx?)$/i;
 
 /**
  * How many projects stay warm, and how much source they may hold between them.
@@ -401,6 +410,32 @@ export function acquireProject(
     },
     warm: !fresh && changed === 0 && !optionsChanged,
   };
+}
+
+/**
+ * The symbol an identifier really means, following an import alias to the
+ * declaration it points at.
+ *
+ * An import binding is its own symbol, distinct from the thing it imports, so
+ * without this a use in one file and the export in another never compare equal
+ * and every cross-file reference is missed. `getAliasedSymbol` throws for a
+ * binding whose target does not resolve, which is a normal state here (a bare
+ * package specifier resolves to nothing under `noLib`), so a throw means
+ * "unknown", not "broken".
+ */
+export function aliasedSymbolAt(
+  checker: ts.TypeChecker,
+  node: ts.Identifier,
+): ts.Symbol | undefined {
+  let symbol = checker.getSymbolAtLocation(node);
+  if (symbol && (symbol.flags & ts.SymbolFlags.Alias) !== 0) {
+    try {
+      symbol = checker.getAliasedSymbol(symbol);
+    } catch {
+      return undefined;
+    }
+  }
+  return symbol;
 }
 
 /** Test seam, and the way a caller drops a project it will not ask about again. */

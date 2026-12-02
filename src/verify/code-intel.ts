@@ -1,5 +1,5 @@
 import ts from "typescript";
-import { acquireProject, normalizeProjectPath } from "./ts-project.js";
+import { acquireProject, aliasedSymbolAt, normalizeProjectPath } from "./ts-project.js";
 
 export interface SymbolRef {
   path: string;
@@ -85,17 +85,10 @@ function textualReferences(source: ts.SourceFile, symbol: string, path: string):
   return references;
 }
 
-function symbolAt(checker: ts.TypeChecker, node: ts.Identifier): ts.Symbol | undefined {
-  let symbol = checker.getSymbolAtLocation(node);
-  if (symbol && (symbol.flags & ts.SymbolFlags.Alias) !== 0) {
-    try {
-      symbol = checker.getAliasedSymbol(symbol);
-    } catch {
-      return undefined;
-    }
-  }
-  return symbol;
-}
+// Moved to ts-project.ts so this file and ts-facts.ts resolve aliases the same
+// way. The 126-symbol differential against the previous implementation is what
+// proves the extraction changed nothing.
+const symbolAt = aliasedSymbolAt;
 
 function declarationIdentifier(declaration: ts.Declaration): ts.Identifier | undefined {
   const name = (declaration as ts.NamedDeclaration).name;

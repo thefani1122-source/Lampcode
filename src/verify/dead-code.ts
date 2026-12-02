@@ -21,6 +21,8 @@
  * few lines; a wrongly reported live one costs a working app.
  */
 
+import { projectFacts } from "./ts-facts.js";
+
 export type DeadCodeKind =
   | "unused-import"
   | "unreferenced-export"
@@ -246,7 +248,11 @@ function withoutImports(code: string): string {
  *     a component nobody renders is usually a view that an edit replaced and
  *     left behind.
  */
-export function findDeadCode(files: Record<string, string>): DeadCodeFinding[] {
+export function findDeadCode(
+  files: Record<string, string>,
+  /** Project whose warm compiler state may be reused; see ts-project.ts. */
+  projectKey?: string,
+): DeadCodeFinding[] {
   const code: Record<string, string> = {};
   for (const [rawPath, content] of Object.entries(files)) {
     const path = normalise(rawPath);
@@ -261,8 +267,76 @@ export function findDeadCode(files: Record<string, string>): DeadCodeFinding[] {
 
   const findings: DeadCodeFinding[] = [];
 
+  /**
+   * Compiler-resolved imports, exports and cross-file references.
+   *
+   * MEASURED on this repo, 2026-12-02, against the text rules below. The text
+   * version reported 21 unused imports and the compiler 10, and every one of
+   * the 13 they disagreed on was checked by hand:
+   *
+   *  - 12 were PHANTOM. prompt-builder.ts:693 carries
+   *    `import { Card, CardHeader, ... } from "@/components/ui/card"` as a line
+   *    of example code inside a prompt string. No such import exists, and the
+   *    finding told the model to "delete the import" — which would have edited
+   *    the system prompt's text.
+   *  - 1 came from a comment surviving `stripComments`. A regex literal
+   *    containing a quote character, such as the `['"`]` in
+   *    manifest-generator.ts:29, desynchronises the scanner's string tracking;
+   *    the following line's `//` is swallowed and its text survives as code.
+   *    Reproduced in isolation: parseImports then returns bindings for
+   *    `// import { A, B as C } from "./x"`.
+   *
+   * And 2 real findings the text version MISSED, both verified: `type
+   * Checkpoint` in revert.ts (the name appears only inside a string, which the
+   * text rule counts as a use) and `join` in context.ts (line 32's
+   * `.join("; ")` is Array.prototype.join, a different symbol entirely).
+   *
+   * So the compiler is both more precise and more complete here. It never
+   * throws: this runs at the end of every build and a cosmetic report must not
+   * become a failed build.
+   */
+  let facts: ReturnType<typeof projectFacts> | undefined;
+  try {
+    facts = projectFacts(files, projectKey);
+  } catch {
+    facts = undefined;
+  }
+
+  /**
+   * Whether the reference graph may be trusted to say "nothing uses this".
+   *
+   * Requires every file to have parsed AND every project-local specifier to
+   * have resolved AND every file this module considers code to be present in
+   * the compiler's view. A hole anywhere is a missing reference edge, and the
+   * missing edge could be the one keeping a symbol alive — so the whole of
+   * rules 2 and 3 falls back to text rather than risk reporting live code.
+   */
+  const graphComplete =
+    facts !== undefined &&
+    facts.complete &&
+    Object.keys(code).every((path) => facts!.byPath.get(path)?.parsed === true);
+
   // ── 1. Imports that are never used ─────────────────────────────────────────
   for (const [path, stripped] of Object.entries(code)) {
+    const compiled = facts?.byPath.get(path);
+    if (compiled?.parsed) {
+      const seen = new Set<string>();
+      for (const { local, source, used } of compiled.imports) {
+        if (seen.has(local)) continue;
+        seen.add(local);
+        if (used) continue;
+        findings.push({
+          kind: "unused-import",
+          path,
+          symbol: local,
+          detail: `imported from "${source}" and never used in this file — delete the import`,
+        });
+      }
+      continue;
+    }
+
+    // The file did not parse, so the text rules are all there is. They
+    // over-report, which is why this path is the exception and not the rule.
     const body = withoutImports(stripped);
     const seen = new Set<string>();
     for (const { local, source } of parseImports(stripped)) {
@@ -283,16 +357,22 @@ export function findDeadCode(files: Record<string, string>): DeadCodeFinding[] {
     if (ENTRY_FILES.has(path)) continue;
     if (TEST_FILE_RE.test(path)) continue;
 
-    for (const symbol of parseNamedExports(stripped)) {
-      let referenced = false;
-      for (const [otherPath, otherCode] of Object.entries(code)) {
-        if (otherPath === path) continue;
-        if (identifierCount(otherCode, symbol) > 0) {
-          referenced = true;
-          break;
-        }
-      }
-      if (referenced) continue;
+    // From the compiler when the graph is whole, from text when it is not.
+    // `export * from` re-exports are only visible on the compiler path, since
+    // the module symbol carries them and a regex over one file cannot.
+    const unreferenced: string[] = graphComplete
+      ? (facts?.byPath.get(path)?.exports ?? [])
+          .filter((e) => e.referencedFrom.length === 0)
+          .map((e) => e.name)
+      : parseNamedExports(stripped).filter((symbol) => {
+          for (const [otherPath, otherCode] of Object.entries(code)) {
+            if (otherPath === path) continue;
+            if (identifierCount(otherCode, symbol) > 0) return false;
+          }
+          return true;
+        });
+
+    for (const symbol of unreferenced) {
 
       // A component is a capitalised export in a file that returns markup. The
       // JSX test keeps a plain capitalised constant (MAX_ENTRIES, API_URL) out

@@ -337,6 +337,120 @@ ok("formatDeadCode tells the model to confirm first", report.includes("read_file
   ok("it respects the cost ceiling", /MAX_BUILD_COST_USD/.test(block));
 }
 
+// ── COMPILER-BACKED FACTS, 2026-12-02 ─────────────────────────────────────
+// Each case below is a disagreement between the text rules and the compiler
+// that was checked by hand against this repo before being pinned here.
+
+// The text rule counts a name inside a STRING as a use, so it misses this.
+{
+  const files = {
+    "src/a.ts": "export const thing = 1;\n",
+    "src/b.ts": 'import { thing } from "./a.js";\nexport const msg = "thing is nice";\n',
+  };
+  const f = findDeadCode(files, "dc-string");
+  ok("an import whose name appears only in a string IS unused",
+     f.some((x) => x.kind === "unused-import" && x.path === "src/b.ts" && x.symbol === "thing"),
+     JSON.stringify(f));
+}
+
+// `.join()` is Array.prototype.join, a different symbol from an imported one.
+// Verified in this repo: src/server/routes/context.ts imports `join` from
+// "path" and only ever calls `.join("; ")` on an array.
+{
+  const files = {
+    "src/p.ts": "export function join(a: string) { return a; }\n",
+    "src/q.ts": 'import { join } from "./p.js";\nexport const r = ["a", "b"].join("; ");\n',
+  };
+  ok("an import shadowed by a same-named METHOD call is unused",
+     findDeadCode(files, "dc-method").some((x) => x.kind === "unused-import" && x.symbol === "join"),
+     "the text rule counts the method call as a use of the import");
+}
+
+// prompt-builder.ts:693 carries an import statement as a line of EXAMPLE CODE
+// inside a prompt string. The text rule parsed it as real and produced 12
+// findings telling the model to delete imports that do not exist — which would
+// have edited the prompt's text.
+{
+  const files = {
+    "src/prompt.ts": [
+      "export const PROMPT = `",
+      '  import { Card, CardHeader, CardTitle } from "@/components/ui/card"',
+      "`;",
+    ].join("\n") + "\n",
+  };
+  const f = findDeadCode(files, "dc-phantom");
+  ok("an import statement inside a STRING is not reported at all",
+     !f.some((x) => x.kind === "unused-import"),
+     JSON.stringify(f));
+}
+
+// A regex literal containing a quote desynchronises stripComments' string
+// tracking, so the following line's `//` is swallowed and its text survives as
+// code. Reproduced from manifest-generator.ts:29.
+{
+  const files = {
+    "src/re.ts": [
+      "export const R = /@app\\s*\\(\\s*['\"`]([^'\"`]+)['\"`]/g;",
+      '// import { A, B as C } from "./x"  — only a comment',
+      "export const other = 1;",
+    ].join("\n") + "\n",
+  };
+  const f = findDeadCode(files, "dc-regex");
+  ok("an import inside a COMMENT after a quote-bearing regex is not reported",
+     !f.some((x) => x.kind === "unused-import"),
+     JSON.stringify(f));
+}
+
+// Under jsx:"preserve" nothing in the AST references the factory, so the
+// compiler would correctly call the import unused for THIS program and wrongly
+// for a classic-runtime build, where deleting it breaks compilation.
+{
+  const files = { "src/c.tsx": 'import React from "react";\nexport const C = () => <div />;\n' };
+  ok("a React import used only by JSX is left alone",
+     !findDeadCode(files, "dc-jsx").some((x) => x.kind === "unused-import" && x.symbol === "React"),
+     "deleting it breaks a classic-runtime build");
+}
+
+// ── the safety property: a hole in the graph must disable rules 2 and 3 ────
+// `thing` is named only inside a STRING in another file. The compiler can see
+// that is not a reference and would report it dead; the text rule cannot and
+// calls it live. With an unresolved project-local import the graph has a hole,
+// so the text answer must win — reporting live code as dead is the one error
+// this module must never make.
+{
+  const holed = {
+    "src/a.ts": "export const thing = 1;\n",
+    "src/b.ts": 'import { missing } from "./nowhere.js";\nexport const x = missing;\n',
+    "src/c.ts": 'export const s = "thing";\n',
+  };
+  ok("an incomplete reference graph falls back to the text rule",
+     !findDeadCode(holed, "dc-hole").some((x) => x.symbol === "thing" && x.path === "src/a.ts"),
+     "an unresolved local import means the missing edge could be the one looked for");
+
+  // Same project with the hole closed: now the compiler's answer is used.
+  const whole = {
+    "src/a.ts": "export const thing = 1;\n",
+    "src/b.ts": "export const x = 2;\n",
+    "src/c.ts": 'export const s = "thing";\n',
+  };
+  ok("a complete graph does use the compiler's answer",
+     findDeadCode(whole, "dc-whole").some((x) => x.symbol === "thing" && x.path === "src/a.ts"),
+     "with no hole, a name in a string is correctly not a reference");
+}
+
+// A barrel re-export is only visible through the module symbol; a regex over
+// one file cannot see it, so this used to be reported dead.
+{
+  const files = {
+    "src/impl.ts": "export const deepThing = 1;\n",
+    "src/index2.ts": 'export * from "./impl.js";\n',
+    "src/use.ts": 'import { deepThing } from "./index2.js";\nexport const u = deepThing;\n',
+  };
+  ok("a symbol used through an `export * from` barrel is not dead",
+     !findDeadCode(files, "dc-barrel").some((x) => x.symbol === "deepThing"),
+     "the module symbol carries re-exports; a per-file regex cannot");
+}
+
 console.log(failures === 0 ? "\nAll dead-code cases passed." : `\n${failures} case(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);
 
