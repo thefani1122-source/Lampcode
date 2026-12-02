@@ -1,9 +1,9 @@
-import { currentProjectFiles } from "../file-deletion.js";
+import { analysisFiles } from "./shared.js";
 import { reviewProject, formatReview } from "../../verify/code-review.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
 export const reviewCodeHandler: ToolHandler = async (args: Record<string, unknown>, ctx: ToolExecutionContext) => {
-      const files = currentProjectFiles(ctx.projectFiles, ctx.generatedFiles, ctx.deletedFiles);
+      const files = analysisFiles(ctx);
       if (Object.keys(files).length === 0) {
         return "There is no code to review yet.";
       }

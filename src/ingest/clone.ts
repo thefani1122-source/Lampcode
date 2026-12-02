@@ -130,6 +130,127 @@ export function extractCommand(dir = REPO_DIR, archive = ARCHIVE_PATH): string {
   );
 }
 
+/**
+ * Extract an UPLOADED archive, refusing any member that would escape.
+ *
+ * This is the one path where the archive's contents are chosen by whoever
+ * uploads it, so the classic failure is zip-slip: a member named
+ * `../../etc/passwd`, or an absolute path, or a symlink pointing out of the
+ * tree. Written as an explicit member-by-member check rather than relying on
+ * the extractor's defaults, because those differ by tool and by version —
+ * `tarfile.extractall(filter="data")` only exists from Python 3.11.4, GNU
+ * tar's own refusal of `..` members has changed across releases, and "it is
+ * probably safe on this image" is not a thing to find out in production.
+ *
+ * Python rather than node because the sandbox image ships python3
+ * (e2b-template/template.ts) and node has no archive reader in its standard
+ * library, so this needs no dependency on either side.
+ *
+ * It prints one JSON line: how many members were written and which were
+ * refused, so the caller can say so instead of silently extracting less than
+ * was uploaded.
+ */
+export const ARCHIVE_EXTRACT_SCRIPT = String.raw`import json, os, sys, tarfile, zipfile
+
+archive, dest = sys.argv[1], sys.argv[2]
+written, refused = 0, []
+
+def safe(name):
+    # A member is safe only if, resolved against the destination, it STAYS
+    # inside it. Checking the string for ".." is not enough on its own, and
+    # checking the resolved path is not enough either if the string is
+    # absolute, so both are tested.
+    if not name or name.startswith("/") or name.startswith("\\"):
+        return False
+    if os.path.isabs(name) or ".." in name.replace("\\", "/").split("/"):
+        return False
+    target = os.path.realpath(os.path.join(dest, name))
+    return target == os.path.realpath(dest) or target.startswith(os.path.realpath(dest) + os.sep)
+
+os.makedirs(dest, exist_ok=True)
+
+if zipfile.is_zipfile(archive):
+    with zipfile.ZipFile(archive) as z:
+        for info in z.infolist():
+            if info.is_dir():
+                continue
+            if not safe(info.filename):
+                refused.append(info.filename)
+                continue
+            out = os.path.join(dest, info.filename)
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            with z.open(info) as src, open(out, "wb") as dst:
+                dst.write(src.read())
+            written += 1
+else:
+    with tarfile.open(archive) as t:
+        for member in t.getmembers():
+            # A symlink or a hard link can point anywhere, and a device or a
+            # fifo is not source. Only regular files are taken.
+            if not member.isfile():
+                if member.issym() or member.islnk():
+                    refused.append(member.name)
+                continue
+            if not safe(member.name):
+                refused.append(member.name)
+                continue
+            src = t.extractfile(member)
+            if src is None:
+                continue
+            out = os.path.join(dest, member.name)
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            with open(out, "wb") as dst:
+                dst.write(src.read())
+            written += 1
+
+print(json.dumps({"written": written, "refused": refused[:50], "refusedCount": len(refused)}))
+`;
+
+/** Where an uploaded archive is dropped before extraction. */
+export const UPLOAD_PATH = "/tmp/lampcode-upload.archive";
+
+/**
+ * Run the extractor, then delete the upload unconditionally — same reason as
+ * extractCommand: a failure must not leave a copy of someone's source in a
+ * sandbox where the model has a shell.
+ */
+export function extractUploadCommand(
+  scriptPath: string,
+  dir = REPO_DIR,
+  archive = UPLOAD_PATH,
+): string {
+  assertShellSafe(dir, "directory");
+  assertShellSafe(archive, "archive path");
+  assertShellSafe(scriptPath, "script path");
+  return (
+    `rm -rf '${dir}' && mkdir -p '${dir}' && ` +
+    `{ python3 '${scriptPath}' '${archive}' '${dir}'; rc=$?; ` +
+    `rm -f '${archive}'; exit $rc; }`
+  );
+}
+
+export interface ArchiveExtractReport {
+  written: number;
+  refused: string[];
+  refusedCount: number;
+}
+
+/** Read what the extractor printed. Unparseable output means it did not run. */
+export function parseExtractReport(stdout: string): ArchiveExtractReport | null {
+  const line = stdout.trim().split("\n").pop() ?? "";
+  try {
+    const parsed = JSON.parse(line) as Partial<ArchiveExtractReport>;
+    if (typeof parsed.written !== "number") return null;
+    return {
+      written: parsed.written,
+      refused: Array.isArray(parsed.refused) ? parsed.refused.filter((r): r is string => typeof r === "string") : [],
+      refusedCount: typeof parsed.refusedCount === "number" ? parsed.refusedCount : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** How many records the listing will read before calling the tree too large. */
 export const MAX_LISTED_FILES = 200_000;
 

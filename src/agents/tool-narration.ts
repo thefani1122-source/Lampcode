@@ -85,6 +85,7 @@ const PHRASES: Record<string, Phrase> = {
     present: "Trying the controls in a browser",
   },
   look_at_page: { past: "Looked at the page", present: "Looking at the page" },
+  ingest_repo: { past: "Loaded the repository", present: "Loading the repository" },
   check_render: { past: "Checked every page renders", present: "Checking every page renders" },
 
   read_logs: { past: "Read the logs", present: "Reading the logs" },

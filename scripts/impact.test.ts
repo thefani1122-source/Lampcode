@@ -114,10 +114,28 @@ if (failures > 0) {
 
   // Current files, not the build-start snapshot: an edit build that reasoned
   // about the version it started from would answer confidently and wrongly.
+  //
+  // Asserted through `analysisFiles` since the tools were pointed at it, which
+  // is a STRONGER claim than the original: it composes the same current file
+  // set AND prefers an ingested repository when there is one, so a question
+  // about the user's own project reads the user's own project. The composition
+  // itself is checked below so this cannot pass on the name alone.
   for (const file of ["code-intel.ts", "impact-analysis.ts"]) {
     const handler = readFileSync(new URL(`../src/agents/tools/${file}`, import.meta.url), "utf8");
-    ok(`${file} reads the current in-memory files`, handler.includes("currentProjectFiles(ctx.projectFiles, ctx.generatedFiles, ctx.deletedFiles)"));
+    ok(`${file} reads the current in-memory files`, handler.includes("analysisFiles(ctx)"));
     ok(`${file} says so when there is nothing to read yet`, /no project files/i.test(handler));
+  }
+
+  // The name above means nothing unless analysisFiles composes the live set.
+  {
+    const shared = readFileSync(new URL("../src/agents/tools/shared.js".replace(".js", ".ts"), import.meta.url), "utf8");
+    const fn = /export function analysisFiles\([\s\S]*?\n\}/.exec(shared)?.[0] ?? "";
+    ok("analysisFiles is still the one place that decides", fn !== "");
+    ok("and it composes projectFiles, generatedFiles and deletedFiles",
+       fn.includes("currentProjectFiles(ctx.projectFiles, ctx.generatedFiles, ctx.deletedFiles)"),
+       "otherwise an edit build reasons about the version it started from");
+    ok("while preferring an ingested repository when there is one",
+       fn.includes("ctx.repoFiles"));
   }
 
   // Bounded output, with the omission counted rather than hidden.
@@ -128,5 +146,15 @@ if (failures > 0) {
   ok("impact_analysis caps each list", impact.includes("MAX_ITEMS = 25") && impact.includes("omitted:"));
 }
 
+// ── THE GATE, at the END of the file ─────────────────────────────────────
+// It used to sit mid-file (or be missing), with assertions appended after it,
+// so the last 12 case(s) here were counted and never checked: they printed a
+// failure mark and the process exited 0, which means CI was green on a real
+// regression. Found 2026-12-02 when two of them genuinely broke and the suite
+// still passed. A check that cannot fail is not a check — so this goes last,
+// and the success line below is conditional on it.
+if (failures > 0) {
+  console.error(`\n${failures} impact case(s) failed.`);
+  process.exit(1);
+}
 console.log("\nAll impact cases passed.");
-

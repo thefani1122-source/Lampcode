@@ -18,6 +18,10 @@ export const QUERY_MODE_READONLY_TOOL_NAMES = new Set([
   "review_code",
   "code_intel",
   "impact_analysis",
+  // Reviewing a repository or a pull request IS a query-mode task, and it cannot
+  // begin without the repository. It writes nothing of the user's: the clone
+  // lands in a scratch directory of an ephemeral sandbox.
+  "ingest_repo",
   "fetch_reference",
   "read_logs",
   "web_search",

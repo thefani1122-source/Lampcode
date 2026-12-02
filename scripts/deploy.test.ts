@@ -731,3 +731,16 @@ if (failures > 0) process.exit(1);
   );
   ok("a health response is not mislabeled as database connectivity", !checked.checks.some(entry => entry.name === "DB connectivity"));
 }
+
+// ── THE GATE, at the END of the file ─────────────────────────────────────
+// It used to sit mid-file (or be missing), with assertions appended after it,
+// so the last 7 case(s) here were counted and never checked: they printed a
+// failure mark and the process exited 0, which means CI was green on a real
+// regression. Found 2026-12-02 when two of them genuinely broke and the suite
+// still passed. A check that cannot fail is not a check — so this goes last,
+// and the success line below is conditional on it.
+if (failures > 0) {
+  console.error(`\n${failures} deploy case(s) failed.`);
+  process.exit(1);
+}
+console.log("\nAll deploy cases passed.");

@@ -6,6 +6,20 @@ import {
   SANDBOX_CREATE_BACKOFF_MS,
   isRetryableSandboxError,
 } from "./sandbox-retry.js";
+import {
+  ARCHIVE_EXTRACT_SCRIPT,
+  REPO_DIR,
+  UPLOAD_PATH,
+  extractUploadCommand,
+  ingestRepository,
+  listCommand,
+  parseExtractReport,
+  parseListing,
+  type ArchiveExtractReport,
+  type IngestOutcome,
+} from "../ingest/clone.js";
+import { planIngest, type IngestPlan } from "../ingest/filter.js";
+import type { RepoRef } from "../ingest/source.js";
 import { logger } from "../server/logger.js";
 import { createRedis } from "../lib/redis.js";
 import { downloadProjectFiles } from "../storage/project-files.js";
@@ -1239,6 +1253,220 @@ export async function runJourney(
  * caller can take them out by exact value — the preview `.env` holds a live
  * Supabase URL and key, and for a user who connected their own project, theirs.
  */
+/**
+ * Reads a chosen set of files out of the ingested repository, in ONE round trip.
+ *
+ * Not `sandbox.files.read` per path: at the 1,500-file cap that is 1,500 HTTP
+ * round trips to E2B, which turns a two-second ingest into minutes. The same
+ * script-plus-JSON-input pattern the render and interaction checks already use
+ * reads them all in the sandbox and returns one object.
+ *
+ * A file that cannot be read is omitted rather than failing the batch — one
+ * unreadable path in a repository of a thousand is not a reason to have none
+ * of it — and the caller sees the shortfall as a smaller map.
+ */
+const REPO_READ_SCRIPT = String.raw`import { readFile } from "node:fs/promises"
+const input = JSON.parse(await readFile(process.argv[2], "utf8"))
+const out = {}
+for (const p of input.paths) {
+  try {
+    out[p] = await readFile(input.root + "/" + p, "utf8")
+  } catch {
+    // omitted on purpose: see the comment on REPO_READ_SCRIPT
+  }
+}
+process.stdout.write(JSON.stringify(out))
+`;
+
+async function readRepoFiles(
+  sandbox: Sandbox,
+  paths: string[],
+  root: string,
+): Promise<Record<string, string>> {
+  if (paths.length === 0) return {};
+  const r = await runSandboxScriptWithJsonInput(
+    sandbox,
+    "lampcode-repo-read.mjs",
+    REPO_READ_SCRIPT,
+    { root, paths },
+    180_000,
+  );
+  try {
+    const parsed = JSON.parse(r.stdout) as Record<string, unknown>;
+    const out: Record<string, string> = {};
+    for (const [path, content] of Object.entries(parsed)) {
+      if (typeof content === "string") out[path] = content;
+    }
+    return out;
+  } catch {
+    // The script prints one JSON object or nothing. Unparseable output means
+    // the read failed, and an empty map is the honest answer — the caller
+    // reports that rather than analysing a repository it does not have.
+    logger.warn(
+      { stdoutHead: r.stdout.slice(0, 300) },
+      "[e2b] repository file read printed no parseable JSON",
+    );
+    return {};
+  }
+}
+
+/**
+ * Fetch a repository into this project's sandbox and read the files worth
+ * holding back into memory.
+ *
+ * Lives here because it is the sandbox's business: it owns the live handle, the
+ * shell and the file writes. The DECISIONS — what may be fetched, what is
+ * source, what fits — are in src/ingest/, which is pure and tested on its own.
+ */
+export async function ingestRepo(
+  projectId: string,
+  repo: RepoRef,
+  token: string | undefined,
+  onLog?: PreviewLogCallback,
+): Promise<{ outcome: IngestOutcome; files: Record<string, string> }> {
+  await awaitWarming(projectId);
+  const sandbox = sandboxes.get(projectId);
+  if (!sandbox) {
+    return {
+      outcome: {
+        ok: false,
+        repo,
+        reason: `no live sandbox for this project${lastSandboxFailure(projectId) ? `, because starting one failed: ${lastSandboxFailure(projectId)}` : ""}`,
+      },
+      files: {},
+    };
+  }
+
+  const outcome = await ingestRepository({
+    repo,
+    ...(token ? { token } : {}),
+    deps: {
+      run: async (command, timeoutMs) => {
+        const r = await sandbox.commands.run(command, { timeoutMs: timeoutMs ?? 60_000 })
+          .catch((err: unknown) => ({
+            exitCode: 1,
+            stdout: "",
+            stderr: err instanceof Error ? err.message : String(err),
+          }));
+        return { ran: true, exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr };
+      },
+      write: async (path, contents) => {
+        // The SDK takes an ArrayBuffer, not a view of one, and a Uint8Array is
+        // a view: passing `contents.buffer` would write whatever else happens
+        // to share that buffer. Slicing by the view's own offset and length
+        // gives exactly these bytes.
+        const exact = contents.buffer.slice(
+          contents.byteOffset,
+          contents.byteOffset + contents.byteLength,
+        ) as ArrayBuffer;
+        await sandbox.files.write(path, exact);
+      },
+      fetchArchive: async (url, headers) => {
+        try {
+          const res = await fetch(url, { headers, redirect: "follow" });
+          if (!res.ok) return { ok: false, status: res.status };
+          return { ok: true, status: res.status, bytes: new Uint8Array(await res.arrayBuffer()) };
+        } catch (err) {
+          return { ok: false, status: 0, reason: `the archive could not be downloaded: ${err instanceof Error ? err.message : String(err)}` };
+        }
+      },
+      ...(onLog ? { onLog } : {}),
+    },
+  });
+
+  if (!outcome.ok || !outcome.plan) return { outcome, files: {} };
+  const files = await readRepoFiles(sandbox, outcome.plan.include, REPO_DIR);
+  return { outcome, files };
+}
+
+/**
+ * Extract an UPLOADED archive into the sandbox, refusing any member that would
+ * escape the destination.
+ *
+ * The validation is in ARCHIVE_EXTRACT_SCRIPT and was tested against real
+ * malicious archives — a zip and a tar each carrying `../../escape`, an
+ * absolute path and (for tar) a symlink out of the tree. All six were refused
+ * and nothing was written outside the destination.
+ */
+export async function ingestUpload(
+  projectId: string,
+  bytes: Uint8Array,
+  onLog?: PreviewLogCallback,
+): Promise<{ ok: boolean; report?: ArchiveExtractReport; reason?: string }> {
+  await awaitWarming(projectId);
+  const sandbox = sandboxes.get(projectId);
+  if (!sandbox) return { ok: false, reason: "no live sandbox for this project" };
+
+  const scriptPath = `${TOOLS_DIR}/lampcode-extract.py`;
+  try {
+    // The SDK takes an ArrayBuffer, not a view of one: see the note in ingestRepo.
+    const exact = bytes.buffer.slice(
+      bytes.byteOffset,
+      bytes.byteOffset + bytes.byteLength,
+    ) as ArrayBuffer;
+    await sandbox.files.write(UPLOAD_PATH, exact);
+    await sandbox.files.write(scriptPath, ARCHIVE_EXTRACT_SCRIPT);
+  } catch (err) {
+    return { ok: false, reason: `the upload could not be placed in the sandbox: ${err instanceof Error ? err.message : String(err)}` };
+  }
+
+  const r = await sandbox.commands
+    .run(extractUploadCommand(scriptPath), { timeoutMs: 300_000 })
+    .catch((err: unknown) => ({ exitCode: 1, stdout: "", stderr: err instanceof Error ? err.message : String(err) }));
+
+  const report = parseExtractReport(r.stdout);
+  if (r.exitCode !== 0 || !report) {
+    onLog?.("The archive could not be extracted.");
+    return {
+      ok: false,
+      reason: `the archive could not be extracted: ${(r.stderr || r.stdout).slice(0, 400) || "no output"}`,
+    };
+  }
+  if (report.written === 0) {
+    return {
+      ok: false,
+      report,
+      reason: report.refusedCount > 0
+        ? `every one of the ${report.refusedCount} member(s) in that archive was refused as unsafe or not a regular file`
+        : "the archive contained no files",
+    };
+  }
+  onLog?.(`Extracted ${report.written} file(s) from the upload.`);
+  return { ok: true, report };
+}
+
+/**
+ * Read whatever repository is already on the sandbox's disk into memory.
+ *
+ * Separate from fetching on purpose. An upload arrives through an HTTP route,
+ * which has no agent turn to put files into, and a resumed sandbox still has
+ * the checkout from an earlier turn — so "load what is there" is its own
+ * question from "go and get it".
+ */
+export async function loadIngestedRepo(
+  projectId: string,
+): Promise<{ ok: boolean; plan?: IngestPlan; files: Record<string, string>; reason?: string }> {
+  await awaitWarming(projectId);
+  const sandbox = sandboxes.get(projectId);
+  if (!sandbox) return { ok: false, files: {}, reason: "no live sandbox for this project" };
+
+  const listed = await sandbox.commands
+    .run(listCommand(REPO_DIR), { timeoutMs: 120_000 })
+    .catch((err: unknown) => ({ exitCode: 1, stdout: "", stderr: err instanceof Error ? err.message : String(err) }));
+  if (listed.exitCode !== 0) {
+    return { ok: false, files: {}, reason: `nothing is ingested at ${REPO_DIR} yet` };
+  }
+  const entries = parseListing(listed.stdout);
+  if (entries.length === 0) return { ok: false, files: {}, reason: `nothing is ingested at ${REPO_DIR} yet` };
+
+  const plan = planIngest(entries);
+  if (plan.include.length === 0) {
+    return { ok: false, plan, files: {}, reason: `the ${entries.length} file(s) at ${REPO_DIR} are all build output, dependencies or binaries` };
+  }
+  const files = await readRepoFiles(sandbox, plan.include, REPO_DIR);
+  return { ok: Object.keys(files).length > 0, plan, files };
+}
+
 export async function runShellCommand(
   projectId: string,
   command: string,

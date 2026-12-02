@@ -1,12 +1,11 @@
 import { listProjectFiles } from "../../preview/e2b-service.js";
-import { currentProjectFiles } from "../file-deletion.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
-import { NOT_READY, isNoSandbox } from "./shared.js";
+import { NOT_READY, isNoSandbox, analysisFiles } from "./shared.js";
 export const listFilesHandler: ToolHandler = async (args: Record<string, unknown>, ctx: ToolExecutionContext) => {
   const projectId = ctx.projectId!;
 
-  const known = currentProjectFiles(ctx.projectFiles, ctx.generatedFiles, ctx.deletedFiles);
+  const known = analysisFiles(ctx);
 
       const inMemory = Object.keys(known).sort();
       if (inMemory.length > 0) {

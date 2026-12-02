@@ -126,3 +126,16 @@ check("query branch completes with files set to empty object", queryBody.include
 check("query branch completes with totalFiles 0", queryBody.includes("totalFiles: 0"), true);
 check("query branch updates session status to success", queryBody.includes('status: "success"'), true);
 check("query branch resets project status to live", queryBody.includes('status: "live"'), true);
+
+// ── THE GATE, at the END of the file ─────────────────────────────────────
+// It used to sit mid-file (or be missing), with assertions appended after it,
+// so the last 10 case(s) here were counted and never checked: they printed a
+// failure mark and the process exited 0, which means CI was green on a real
+// regression. Found 2026-12-02 when two of them genuinely broke and the suite
+// still passed. A check that cannot fail is not a check — so this goes last,
+// and the success line below is conditional on it.
+if (failures > 0) {
+  console.error(`\n${failures} intent-routing case(s) failed.`);
+  process.exit(1);
+}
+console.log("\nAll intent-routing cases passed.");

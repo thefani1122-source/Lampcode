@@ -451,8 +451,14 @@ ok("formatDeadCode tells the model to confirm first", report.includes("read_file
      "the module symbol carries re-exports; a per-file regex cannot");
 }
 
-console.log(failures === 0 ? "\nAll dead-code cases passed." : `\n${failures} case(s) failed.`);
-process.exit(failures === 0 ? 0 : 1);
+// NO exit here. This line used to be an UNCONDITIONAL
+// `process.exit(failures === 0 ? 0 : 1)`, which ended the process at this
+// point — so every orphan-stylesheet case below it never ran at all, in any
+// run, ever. Not "counted and unchecked": never executed. Those cases exist
+// for a measured bug (ASTERISK, 2026-10-10: a correct theme.css written and
+// never imported, while eleven files rendered through the template's
+// greyscale tokens and all three gates passed), so a dead check there is the
+// bug waiting to come back. The gate is at the end of the file now.
 
 // ── orphan stylesheets ───────────────────────────────────────────────────────
 // Measured on ASTERISK, 2026-10-10: a correct src/theme.css was written and
@@ -460,11 +466,18 @@ process.exit(failures === 0 ? 0 : 1);
 // foreground — which resolve through the template's GREYSCALE baked tokens. The
 // palette was written, paid for and did nothing, and all three gates passed.
 
+// These fixtures used a DEFAULT import that nothing went on to use —
+// `import App from "./App";` as the whole file — which is itself a correct
+// `unused-import` finding, from the text rules as much as from the compiler.
+// The expectations omitted it, and nobody found out because the unconditional
+// process.exit above meant these cases never ran. Changed to a side-effect
+// import, which binds no name: the cases are about stylesheets and should
+// report on stylesheets only.
 check(
   "a stylesheet nobody imports is reported",
   kinds({
     "src/theme.css": ":root { --primary: oklch(0.45 0.11 155); }",
-    "src/index.tsx": `import App from "./App";`,
+    "src/index.tsx": `import "./App";`,
   }),
   ["orphan-stylesheet:src/theme.css:theme.css"],
 );
@@ -473,7 +486,7 @@ check(
   "a stylesheet that IS imported is left alone",
   kinds({
     "src/theme.css": ":root { --primary: oklch(0.45 0.11 155); }",
-    "src/index.tsx": `import "./styles.css";\nimport "./theme.css";\nimport App from "./App";`,
+    "src/index.tsx": `import "./styles.css";\nimport "./theme.css";\nimport "./App";`,
   }),
   [],
 );
@@ -555,3 +568,16 @@ check(
   }).filter((k) => k.startsWith("orphan-stylesheet")),
   [],
 );
+
+// ── THE GATE, at the END of the file ─────────────────────────────────────
+// It used to sit mid-file (or be missing), with assertions appended after it,
+// so the last 11 case(s) here were counted and never checked: they printed a
+// failure mark and the process exited 0, which means CI was green on a real
+// regression. Found 2026-12-02 when two of them genuinely broke and the suite
+// still passed. A check that cannot fail is not a check — so this goes last,
+// and the success line below is conditional on it.
+if (failures > 0) {
+  console.error(`\n${failures} dead-code case(s) failed.`);
+  process.exit(1);
+}
+console.log("\nAll dead-code cases passed.");

@@ -1,4 +1,4 @@
-import { currentProjectFiles } from "../file-deletion.js";
+import { analysisFiles } from "./shared.js";
 import { formatImpact, impactAnalysis } from "../../verify/impact.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
@@ -17,7 +17,7 @@ export const impactAnalysisHandler: ToolHandler = async (
   args: Record<string, unknown>,
   ctx: ToolExecutionContext,
 ) => {
-  const files = currentProjectFiles(ctx.projectFiles, ctx.generatedFiles, ctx.deletedFiles);
+  const files = analysisFiles(ctx);
   if (Object.keys(files).length === 0) {
     return "There are no project files yet. Ask about impact once code has been written.";
   }

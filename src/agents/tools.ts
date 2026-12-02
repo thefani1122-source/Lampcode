@@ -14,7 +14,7 @@ import type { JourneyReport, JourneyStep } from "../verify/journey.js";
 import type { AgentDispatcher } from "./dispatcher.js";
 import type { ConnectedServiceSummary } from "../server/routes/integrations.js";
 
-const SANDBOX_REQUIRED = new Set(["delete_file", "write_files", "edit_file", "list_files", "read_file", "fetch_reference", "read_logs", "check_page", "run_tests", "check_types", "look_at_page", "shell", "browser_interact"]);
+const SANDBOX_REQUIRED = new Set(["delete_file", "write_files", "edit_file", "list_files", "read_file", "fetch_reference", "read_logs", "check_page", "run_tests", "check_types", "look_at_page", "shell", "browser_interact", "ingest_repo"]);
 
 // ── Tool definitions (Anthropic tool-use shape) ─────────────────────────────
 
@@ -505,6 +505,36 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
         path: { type: "string", description: "A file whose exported symbols you want listed instead." },
       },
       required: [],
+    },
+  },
+  {
+    name: "ingest_repo",
+    description:
+      "Load a user's EXISTING repository so the rest of your tools can answer about it.\n" +
+      "Until you call this, every analysis tool reads the files THIS build generated — so a " +
+      "question about someone's own project, or a review of a pull request, has nothing to " +
+      "read. Reading it a file at a time through github_query does not finish: that costs one " +
+      "turn per file and you have a few dozen.\n" +
+      "After it succeeds, `code_intel`, `impact_analysis`, `find_dead_code`, " +
+      "`find_wiring_gaps`, `search_code`, `review_code`, `read_file` and `list_files` all " +
+      "answer about that repository. The whole checkout is also on disk at /home/user/repo, so " +
+      "`shell` can grep the tree, type-check it and run its tests — ONE grep across every file " +
+      "costs one call.\n" +
+      "A public repository needs nothing. A private one uses the GitHub account the user has " +
+      "connected, and says so plainly if there is none. Large repositories are held in part, " +
+      "and it tells you when that happened — a symbol with no references may simply live in a " +
+      "file that was not held, which is a thing to say rather than to report as unused.",
+    input_schema: {
+      type: "object",
+      properties: {
+        repo: {
+          type: "string",
+          description:
+            "The repository, as `owner/repo`, `owner/repo@branch-tag-or-commit`, or a " +
+            "https://github.com/owner/repo URL. GitHub only. OMIT IT to load a project the " +
+            "user has already uploaded, or one this sandbox still holds from an earlier turn.",
+        },
+      },
     },
   },
   {
@@ -1030,6 +1060,26 @@ export interface ToolExecutionContext {
    *  sandbox holds the WHOLE project and check_page tests the real thing
    *  rather than a template with three edited files dropped into it. */
   projectFiles?: Record<string, string> | undefined;
+  /**
+   * An INGESTED repository's analysable files — a user's existing project,
+   * fetched by `ingest_repo`, not something this build generated.
+   *
+   * Separate from `projectFiles` on purpose, and the separation is the safety
+   * boundary. Read-only analysis (code_intel, impact_analysis, find_dead_code,
+   * find_wiring_gaps, search_code, review_code, read_file, list_files) prefers
+   * this when it is present, because the question is about the user's code.
+   * Every WRITE path — write_files, edit_file, delete_file, checkpoint, revert,
+   * diff_since, deploy_app — deliberately ignores it and keeps working on the
+   * generated app. Redirecting a write would mean an edit meant for a preview
+   * landing on a clone of someone's repository.
+   *
+   * Bounded by construction: src/ingest/filter.ts caps what may be held at
+   * 10 MB and 1,500 files, derived from RSS growing ~37 MB per MB of source
+   * against a 1 GB container.
+   */
+  repoFiles?: Record<string, string> | undefined;
+  /** `owner/repo@ref` of whatever filled `repoFiles`, for saying so out loud. */
+  repoLabel?: string | undefined;
   /** Accumulator the agentic build path reads back once the model is done.
    *  write_files records into this as well as writing to the sandbox, so the
    *  caller ends up with the same file map the old fence-parsing path produced
