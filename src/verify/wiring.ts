@@ -1,3 +1,4 @@
+import ts from "typescript";
 /**
  * What in this app LOOKS built but does nothing.
  *
@@ -361,8 +362,108 @@ function isBackendFile(path: string): boolean {
  * deliberate missed finding and the next person to read this will otherwise try
  * to "fix" it.
  */
+/**
+ * Blank out the CONTENTS of string, template and regex literals, keeping the
+ * string's length so every index stays valid.
+ *
+ * MEASURED 2026-12-02. Every rule below reads one text blob, and that blob kept
+ * string contents verbatim, so JSX written inside a template literal was
+ * scanned as if it rendered:
+ *
+ *     control .tsx, a real dead handler            1 finding
+ *     the same markup inside a template string     1 finding   <- phantom
+ *     the same markup inside a line comment        0
+ *     the same markup inside a block comment       0
+ *
+ * Comments were already handled; strings were not. The phantom is `dead-handler`,
+ * which `repairableGaps` includes, so it does not merely misreport — it sends a
+ * repair dispatch to "fix" an `onClick={() => {}}` that lives inside a prompt or
+ * a documentation example and never renders at all. Exactly the class of bug
+ * that produced twelve phantom "delete this import" findings from
+ * prompt-builder.ts's example code.
+ *
+ * Done with the real parser rather than another scanner because the parser is
+ * the only thing that knows a quote in JSX text (`<p>it's fine</p>`) is not a
+ * string opening, while a bare token scanner would take it as one and blank the
+ * rest of the file.
+ *
+ * Blanking regex literals has a second effect worth stating: `stripComments`
+ * does not recognise them, so a regex containing a quote — `['"`]`, which this
+ * repo is full of — desynchronises its string tracking and swallows the next
+ * line's `//`, leaving comment text behind as code. Masking first removes the
+ * stray quote, so that cannot happen here.
+ *
+ * Returns the input unchanged when the text does not parse: a file mid-edit must
+ * degrade to the previous behaviour, not to nothing.
+ */
+export function maskLiterals(content: string, path: string): string {
+  const kind = JSX_EXT_RE.test(path)
+    ? ts.ScriptKind.TSX
+    : /\.[cm]?tsx?$/i.test(path)
+      ? ts.ScriptKind.TS
+      : ts.ScriptKind.JS;
+  let source: ts.SourceFile;
+  try {
+    // setParentNodes MUST be true: the JSX-attribute guard below reads
+    // `node.parent`, and with parents off it is undefined everywhere, so the
+    // guard silently never fires and `type="submit"` gets blanked anyway.
+    source = ts.createSourceFile(path, content, ts.ScriptTarget.Latest, true, kind);
+  } catch {
+    return content;
+  }
+  const diagnostics =
+    (source as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics;
+  if ((diagnostics?.length ?? 0) > 0) return content;
+
+  const out = [...content];
+  // Newlines are preserved so line numbers and the `</` lookback in
+  // handlerFromAsChildParent keep meaning the same thing.
+  const blank = (start: number, end: number): void => {
+    for (let i = Math.max(0, start); i < Math.min(end, out.length); i++) {
+      const c = out[i];
+      if (c !== "\n" && c !== "\r") out[i] = " ";
+    }
+  };
+
+  const walk = (node: ts.Node): void => {
+    // A JSX attribute's value is part of the markup, not code hidden inside a
+    // string, and the rules read it: rule 2 skips a `type="submit"` button, so
+    // blanking it reported a button that HTML already makes work. Caught by
+    // "a type=submit button outside a form is not reported" — the second
+    // over-reach this masking made, the first being every rule rather than the
+    // three that scan structure.
+    if (node.parent !== undefined && ts.isJsxAttribute(node.parent)) {
+      ts.forEachChild(node, walk);
+      return;
+    }
+    if (
+      ts.isStringLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isRegularExpressionLiteral(node)
+    ) {
+      blank(node.getStart(source), node.getEnd());
+      return;
+    }
+    // A template WITH substitutions: blank only the literal chunks. The
+    // `${...}` expressions are real code and may contain real JSX.
+    if (ts.isTemplateExpression(node)) {
+      blank(node.head.getStart(source), node.head.getEnd());
+      for (const span of node.templateSpans) {
+        blank(span.literal.getStart(source), span.literal.getEnd());
+        walk(span.expression);
+      }
+      return;
+    }
+    ts.forEachChild(node, walk);
+  };
+  ts.forEachChild(source, walk);
+  return out.join("");
+}
+
 export function findWiringGaps(files: Record<string, string>): WiringFinding[] {
   const code: Record<string, string> = {};
+  /** `code`, with literal contents blanked — see where it is filled in below. */
+  const jsxOnly: Record<string, string> = {};
   for (const [rawPath, content] of Object.entries(files)) {
     const path = normalise(rawPath);
     if (!CODE_EXT_RE.test(path) && !PY_EXT_RE.test(path)) continue;
@@ -371,17 +472,36 @@ export function findWiringGaps(files: Record<string, string>): WiringFinding[] {
     if (typeof content !== "string") continue;
     if (TEST_FILE_RE.test(path)) continue;
     code[path] = stripComments(content);
+    // A SECOND view, for the rules that look for JSX STRUCTURE only.
+    //
+    // Masking every rule's input was the first attempt and it broke 14 cases:
+    // `dead-link` reads `href="/about"`, `hardcoded-dev-host` reads
+    // "localhost:3001" and `placeholder-text` reads the copy itself — all of
+    // them legitimately live INSIDE string literals, and blanking those made
+    // the rules blind. Only the three rules that scan for markup need markup
+    // that actually renders.
+    //
+    // Masked before comments are stripped, because blanking literals also
+    // removes the stray quotes that make stripComments lose track of where a
+    // string ends. Python keeps the plain view: the TypeScript parser cannot
+    // read it, and it has no JSX to scan either way.
+    jsxOnly[path] = PY_EXT_RE.test(path)
+      ? code[path]!
+      : stripComments(maskLiterals(content, path));
   }
 
   const findings: WiringFinding[] = [];
 
   for (const [path, src] of Object.entries(code)) {
     const isJsx = JSX_EXT_RE.test(path);
+    // Markup that actually renders. Rules 1-3 scan structure, so a `<button>`
+    // written inside a prompt string or a documentation example is not one.
+    const jsxSrc = jsxOnly[path] ?? src;
 
     // ── 1. A handler that provably does nothing ───────────────────────────────
     if (isJsx) {
       const seen = new Set<string>();
-      for (const { name, expr } of handlerExpressions(src)) {
+      for (const { name, expr } of handlerExpressions(jsxSrc)) {
         if (!isDeadHandler(expr)) continue;
         const key = `${name}:${expr}`;
         if (seen.has(key)) continue;
@@ -402,10 +522,10 @@ export function findWiringGaps(files: Record<string, string>): WiringFinding[] {
     // form submits it by default in HTML, so reporting one there would be wrong
     // and the fix would add a handler that double-submits. Locating the form
     // boundary properly needs a parser, so the whole file is left alone.
-    if (isJsx && !/<form[\s/>]/.test(src)) {
-      for (const { source: tag, index } of extractTags(src, "button")) {
+    if (isJsx && !/<form[\s/>]/.test(jsxSrc)) {
+      for (const { source: tag, index } of extractTags(jsxSrc, "button")) {
         if (hasSpread(tag)) continue; // props forwarded from a wrapper component
-        if (handlerFromAsChildParent(src, index)) continue;
+        if (handlerFromAsChildParent(jsxSrc, index)) continue;
         const attrs = tagAttributes(tag);
         if (attrs.some((a) => /^on[A-Z]/.test(a))) continue;
         if (attrs.includes("disabled") || attrs.includes("form")) continue;
@@ -424,9 +544,9 @@ export function findWiringGaps(files: Record<string, string>): WiringFinding[] {
 
     // ── 3. A form that submits nowhere ────────────────────────────────────────
     if (isJsx) {
-      for (const { source: tag, index } of extractTags(src, "form")) {
+      for (const { source: tag, index } of extractTags(jsxSrc, "form")) {
         if (hasSpread(tag)) continue;
-        if (handlerFromAsChildParent(src, index)) continue;
+        if (handlerFromAsChildParent(jsxSrc, index)) continue;
         const attrs = tagAttributes(tag);
         if (attrs.includes("onSubmit") || attrs.includes("action")) continue;
         findings.push({

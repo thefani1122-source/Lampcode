@@ -28,6 +28,7 @@ import {
   linkTargets,
   backendEndpoints,
   requestedEndpoints,
+  maskLiterals,
 } from "../src/verify/wiring.js";
 import type { WiringFinding, WiringKind } from "../src/verify/wiring.js";
 
@@ -744,6 +745,93 @@ check(
   ok("the prompt prioritizes the requested workflow without scope inflation", prompt.includes("Don't inflate scope with unrelated sections"));
   ok("the prompt distinguishes sample data from connected production data", prompt.includes("connected production data"));
   ok("the prompt keeps visible controls tied to the requested workflow", prompt.includes("without adding controls or features the product doesn't need"));
+}
+
+// ── MARKUP THAT DOES NOT RENDER, 2026-12-02 ───────────────────────────────
+// Rules 1-3 scan for structure, and their input kept string contents verbatim,
+// so a <button> written inside a template literal was analysed as if it
+// rendered. Measured before the fix: the identical markup produced one
+// `dead-handler` finding in real JSX and one inside a template string. That
+// kind is repairable, so the phantom did not merely misreport — it sent a
+// repair dispatch to "fix" an onClick inside a prompt or a doc example.
+{
+  const markup = 'export const Bad = () => <button onClick={() => {}}>Go</button>;';
+  const kinds = (files: Record<string, string>) => findWiringGaps(files).map((f) => f.kind);
+
+  check("real markup with an empty handler is still reported",
+    kinds({ "src/App.tsx": markup + "\n" }), ["dead-handler"]);
+
+  check("the same markup inside a template literal is NOT reported",
+    kinds({
+      "src/App.tsx": "export const App = () => <div>ok</div>;\nconst DOC = `\n  " + markup + "\n`;\nexport const d = DOC;\n",
+    }), []);
+
+  // stripComments does not recognise regex literals, so a regex containing a
+  // quote used to desynchronise its string tracking and leave the next line's
+  // comment behind as code. Masking removes the stray quote first.
+  check("markup in a comment after a quote-bearing regex is NOT reported",
+    kinds({
+      "src/App.tsx": [
+        "export const App = () => <div>ok</div>;",
+        "export const R = /@app\\s*\\(\\s*['\"`]([^'\"`]+)['\"`]/g;",
+        "// " + markup,
+      ].join("\n") + "\n",
+    }), []);
+
+  // The rules that legitimately read string CONTENTS must keep working: this
+  // was the first over-reach, which blanked every rule's input and broke 14
+  // cases at once.
+  // A router is required: with no declared routes there is no set to compare
+  // against and the rule correctly stays quiet. Checked, after a first version
+  // of this case asserted ["dead-link"] on a single file and was simply wrong.
+  check("a link to an undeclared route is still found inside its href string",
+    kinds({
+      "src/router.tsx": 'export const r = [<Route path="/" />, <Route path="/about" />];\n',
+      "src/App.tsx": 'export const App = () => <a href="/nowhere">x</a>;\n',
+    }),
+    ["dead-link"]);
+
+  // And the second over-reach: a JSX attribute's value is markup, not code
+  // hidden in a string. Blanking it reported a submit button that HTML already
+  // makes work.
+  check("a type=submit button is still recognised through its attribute value",
+    kinds({ "src/App.tsx": 'export const App = () => <button type="submit">Go</button>;\n' }),
+    []);
+}
+
+// maskLiterals itself: indices downstream depend on these two properties.
+{
+  const src = 'const a = "hello";\nconst b = `x ${1} y`;\nconst c = <p>it\'s fine</p>;\n';
+  const masked = maskLiterals(src, "src/X.tsx");
+  check("masking preserves length, so every index stays valid", masked.length, src.length);
+  check("masking preserves newlines, so line numbers stay valid",
+    masked.split("\n").length, src.split("\n").length);
+  ok("a string's contents are blanked", !masked.includes("hello"));
+  ok("JSX text is NOT blanked — a quote in it is not a string opening",
+     masked.includes("it's fine"),
+     `got: ${JSON.stringify(masked)}`);
+  // The `${` and `}` are part of the template's own tokens and are blanked with
+  // them; what must survive is the EXPRESSION between them, which is real code.
+  ok("a template's substitution expression survives as code",
+     /const b =\s+1\s+;/.test(masked),
+     `got: ${JSON.stringify(masked)}`);
+}
+
+// The property that makes the above matter: JSX written inside a substitution
+// is real JSX and must still be analysed.
+{
+  const inSubstitution =
+    'export const App = () => <div>{`${(<button onClick={() => {}} />)}`}</div>;\n';
+  check("real JSX inside a ${} substitution is still analysed",
+    findWiringGaps({ "src/App.tsx": inSubstitution }).map((f) => f.kind),
+    ["dead-handler"]);
+}
+
+// A file mid-edit must degrade to the previous behaviour, not to nothing.
+{
+  const broken = "export const App = () => <div>\nconst oops = (";
+  ok("unparseable text is returned unchanged rather than emptied",
+     maskLiterals(broken, "src/App.tsx") === broken);
 }
 
 console.log(failures === 0 ? "\nAll wiring cases passed." : `\n${failures} case(s) failed.`);
