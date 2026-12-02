@@ -1,6 +1,11 @@
 import { Sandbox, CommandExitError } from "e2b";
 import { randomUUID } from "node:crypto";
 import { config } from "../server/config.js";
+import {
+  SANDBOX_CREATE_ATTEMPTS,
+  SANDBOX_CREATE_BACKOFF_MS,
+  isRetryableSandboxError,
+} from "./sandbox-retry.js";
 import { logger } from "../server/logger.js";
 import { createRedis } from "../lib/redis.js";
 import { downloadProjectFiles } from "../storage/project-files.js";
@@ -49,6 +54,58 @@ const TOOLS_ENV = `PLAYWRIGHT_BROWSERS_PATH=${TOOLS_DIR}/browsers`;
 // build turn (heartbeat). Generous so an active testing session never expires
 // mid-use; idle sandboxes are paused on WS disconnect well before this.
 const SANDBOX_TIMEOUT_MS = Number(process.env["SANDBOX_RUN_TIMEOUT_MS"] ?? 60 * 60 * 1000); // 1 hour
+
+/**
+ * Creating the sandbox had exactly one attempt, and everything downstream
+ * depends on it. One transient refusal from E2B — a 503, a rate limit, a reset
+ * socket — left the project with no sandbox, which makes every quality gate
+ * report `unavailable` and the whole build UNVERIFIED. Redis in this codebase
+ * has had a 20-attempt backoff since the beginning (src/lib/redis.ts); the
+ * dependency that the preview, the gates and the repair loops all stand on had
+ * none. The classification itself lives in sandbox-retry.ts, where it can be
+ * tested.
+ */
+
+/** Create a sandbox, retrying a transient refusal with backoff. */
+async function createSandboxWithRetry(
+  templateId: string,
+  projectId: string,
+  log: PreviewLogCallback,
+): Promise<Sandbox> {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= SANDBOX_CREATE_ATTEMPTS; attempt++) {
+    try {
+      return await Sandbox.create(templateId, {
+        ...(config.E2B_API_KEY ? { apiKey: config.E2B_API_KEY } : {}),
+        timeoutMs: SANDBOX_TIMEOUT_MS,
+      });
+    } catch (err) {
+      lastErr = err;
+      const message = err instanceof Error ? err.message : String(err);
+      const retryable = isRetryableSandboxError(err);
+      const delay = SANDBOX_CREATE_BACKOFF_MS[attempt - 1];
+      if (!retryable) {
+        // Say which way it was classified. A wrong call here is invisible
+        // otherwise: a retryable error treated as permanent looks like a flaky
+        // provider, and the reverse looks like a slow one.
+        logger.warn({ projectId, templateId, attempt, err: message },
+          "[e2b] sandbox create failed with a permanent error — not retrying");
+        log(`Sandbox creation failed and retrying cannot help: ${message}`);
+        break;
+      }
+      if (attempt === SANDBOX_CREATE_ATTEMPTS || delay === undefined) {
+        logger.warn({ projectId, templateId, attempt, err: message },
+          "[e2b] sandbox create failed on the last attempt");
+        break;
+      }
+      logger.warn({ projectId, templateId, attempt, delayMs: delay, err: message },
+        "[e2b] sandbox create failed — retrying");
+      log(`Sandbox creation failed (attempt ${attempt} of ${SANDBOX_CREATE_ATTEMPTS}) — retrying in ${delay / 1000}s.`);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+  throw lastErr;
+}
 
 /**
  * Keep model-controlled data out of shell syntax. JSON.stringify protects JSON,
@@ -221,6 +278,40 @@ export function setProjectPreviewEnv(
 const warmingSandboxes = new Map<string, Promise<Sandbox>>();
 /** Framework each in-flight warm will produce; used to serialize runtime switches. */
 const warmingFrameworks = new Map<string, FullstackFramework>();
+
+/**
+ * Why a project has no live sandbox, kept so the gates can say it.
+ *
+ * `skippedGate` reported "no live sandbox for this project" and stopped there.
+ * The cause was always known — the create threw, the dev server never answered
+ * — and was logged at the moment it happened, then dropped. The model was left
+ * with the one fact it could do nothing with, which is the same failure fixed
+ * at the gate boundary in 9d95fd5 and at the repair loops in e40a458, one level
+ * further down.
+ *
+ * Time-limited: a reason from half an hour ago describes a different attempt,
+ * and a confidently stale explanation is worse than none.
+ */
+const sandboxFailures = new Map<string, { reason: string; at: number }>();
+const SANDBOX_FAILURE_TTL_MS = 30 * 60 * 1000;
+
+function recordSandboxFailure(projectId: string, reason: string): void {
+  sandboxFailures.set(projectId, { reason: reason.slice(0, 600), at: Date.now() });
+}
+
+function clearSandboxFailure(projectId: string): void {
+  sandboxFailures.delete(projectId);
+}
+
+function lastSandboxFailure(projectId: string): string | undefined {
+  const entry = sandboxFailures.get(projectId);
+  if (!entry) return undefined;
+  if (Date.now() - entry.at > SANDBOX_FAILURE_TTL_MS) {
+    sandboxFailures.delete(projectId);
+    return undefined;
+  }
+  return entry.reason;
+}
 
 /**
  * Polls the preview URL until it responds or the timeout elapses. The dev
@@ -1608,8 +1699,17 @@ function previewEvidence(projectId: string, maxLines = 25): string {
 }
 
 function skippedGate(projectId: string, gate: string): GateResult {
-  logger.warn({ projectId, gate }, "[e2b] gate skipped — no live sandbox; build is UNVERIFIED");
-  return { ok: true, issues: [], unavailable: true, reason: "no live sandbox for this project" };
+  const cause = lastSandboxFailure(projectId);
+  logger.warn({ projectId, gate, cause }, "[e2b] gate skipped — no live sandbox; build is UNVERIFIED");
+  return {
+    ok: true,
+    issues: [],
+    unavailable: true,
+    reason: cause
+      ? `no live sandbox for this project, because starting one failed: ${cause}`
+      : "no live sandbox for this project, and no start failure was recorded for it — " +
+        "it was most likely paused or reclaimed rather than broken",
+  };
 }
 
 /**
@@ -2128,6 +2228,7 @@ async function acquireRunningSandbox(
         // A resumed snapshot's dev server may not have survived the pause —
         // verify and restart it if needed rather than assuming.
         await ensureDevServer(resumed, log, framework);
+        clearSandboxFailure(projectId);
         log("Resumed existing sandbox");
         return resumed;
       }
@@ -2140,11 +2241,17 @@ async function acquireRunningSandbox(
   }
 
   log("Creating fresh sandbox from template...");
-  const sandbox = await Sandbox.create(templateId, {
-    ...(config.E2B_API_KEY ? { apiKey: config.E2B_API_KEY } : {}),
-    timeoutMs: SANDBOX_TIMEOUT_MS,
-  });
-  console.log("[E2B] Sandbox created (prewarm):", sandbox.sandboxId);
+  let sandbox: Sandbox;
+  try {
+    sandbox = await createSandboxWithRetry(templateId, projectId, log);
+  } catch (err) {
+    recordSandboxFailure(
+      projectId,
+      `E2B would not create a sandbox: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    throw err;
+  }
+  console.log("[E2B] Sandbox created:", sandbox.sandboxId);
   sandboxes.set(projectId, sandbox);
   sandboxFrameworks.set(projectId, framework);
   await saveSandboxId(projectId, sandbox.sandboxId, framework);
@@ -2159,11 +2266,36 @@ async function acquireRunningSandbox(
     await startDevServer(sandbox, devLog.log, framework);
     const ready = await waitForServerReady(previewUrlFor(sandbox, framework), framework);
     if (!ready) {
-      const diag = await fetchDevServerDiag(sandbox, framework, devLog.last());
-      throw new Error(`Prewarmed sandbox dev server did not become ready within ${readyPollTimeoutMs(framework) / 1000}s. ${diag}`);
+      // One restart before giving up. The common reasons a dev server misses
+      // its first window — a port still held by a half-dead process, a cold
+      // cache pushing boot past the poll timeout — are exactly the ones a
+      // restart fixes, and the alternative is killing the sandbox and failing
+      // every gate on the build.
+      const firstDiag = await fetchDevServerDiag(sandbox, framework, devLog.last());
+      logger.warn(
+        { projectId, framework, firstDiag },
+        "[e2b] dev server missed its first readiness window — restarting it once",
+      );
+      log(
+        `Dev server did not answer within ${readyPollTimeoutMs(framework) / 1000}s — ` +
+        "restarting it once before giving up.",
+      );
+      // ensureDevServer already re-probes, kills a half-dead process, restarts
+      // and waits, and throws with its own diagnosis. Reused, not reimplemented.
+      await ensureDevServer(sandbox, log, framework).catch((err: unknown) => {
+        throw new Error(
+          "Dev server did not become ready after two attempts. " +
+          `First attempt: ${firstDiag} Second attempt: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
     }
+    clearSandboxFailure(projectId);
     return sandbox;
   } catch (err) {
+    recordSandboxFailure(
+      projectId,
+      `the sandbox was created but could not be made ready: ${err instanceof Error ? err.message : String(err)}`,
+    );
     // Don't leave a dead sandbox registered as "live" — the completion path
     // would reuse it and hand the client a broken preview URL. Clean up fully
     // so it does a fresh cold start instead.
@@ -2255,6 +2387,16 @@ export function prewarmSandbox(projectId: string, framework: FullstackFramework 
       // Don't let a prewarm failure kill anything — the complete path will
       // fall back to a full create. Just surface it and clear the entry.
       logger.warn({ projectId, framework, err }, "[e2b] prewarm failed (will cold-start on complete)");
+      // Backstop. acquireRunningSandbox names the causes it knows; anything
+      // else that threw on the way here — an unusable template, a failed
+      // Redis write — would otherwise leave the gates with no explanation at
+      // all. Never overwrite a more precise reason that is already recorded.
+      if (lastSandboxFailure(projectId) === undefined) {
+        recordSandboxFailure(
+          projectId,
+          `starting the sandbox failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
       throw err;
     })
     .finally(() => {

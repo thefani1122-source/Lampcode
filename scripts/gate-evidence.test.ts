@@ -90,5 +90,41 @@ for (const [tool, file] of [
   );
 }
 
+// ── 5. the sandbox itself: one attempt used to decide every gate ──────────
+// `Sandbox.create` was called once, unguarded. A single transient refusal left
+// the project with no sandbox, which makes EVERY gate unavailable — so the
+// retry is part of this file's subject, not a separate concern.
+const bareCreates = [...e2b.matchAll(/(?<!\/\/ *)Sandbox\.create\(/g)].length;
+ok("Sandbox.create is called from exactly one place", bareCreates === 1,
+   `found ${bareCreates} call sites — each one that is not behind the retry can fail a whole build`);
+
+const retryFn = e2b.match(/async function createSandboxWithRetry\([\s\S]*?\n\}/);
+ok("the retrying wrapper still exists", retryFn !== null);
+if (retryFn) {
+  ok("and the single Sandbox.create lives inside it",
+     /Sandbox\.create\(/.test(retryFn[0]),
+     "if the call moved out of the wrapper, the retry is decoration");
+  ok("and it asks whether the error is worth retrying",
+     /isRetryableSandboxError/.test(retryFn[0]),
+     "retrying a 401 three times just spends the user's time");
+}
+
+// Why there is no sandbox is known when it happens and must reach the gate.
+const skipped = e2b.match(/function skippedGate\([\s\S]*?\n\}/);
+ok("skippedGate is still the no-sandbox path", skipped !== null);
+if (skipped) {
+  ok("and it reports the recorded start failure",
+     /lastSandboxFailure/.test(skipped[0]),
+     '"no live sandbox" alone is the one fact a model can do nothing with');
+  ok("and it distinguishes a failed start from a reclaimed sandbox",
+     /no start failure was recorded/.test(skipped[0]));
+}
+ok("a successful start clears the remembered failure",
+   /clearSandboxFailure\(/.test(e2b),
+   "a stale reason is worse than none: it would explain a sandbox that is now fine");
+ok("the dev server gets a second attempt before the sandbox is written off",
+   /restarting it once/.test(e2b) && /after two attempts/.test(e2b),
+   "a lost port or a cold cache should not cost the build every gate");
+
 console.log(failures === 0 ? "\nAll gate-evidence cases passed." : `\n${failures} case(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);
