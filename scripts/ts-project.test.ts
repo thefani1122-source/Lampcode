@@ -19,7 +19,7 @@
  * same invariants more slowly and less precisely.
  */
 import { codeIntel } from "../src/verify/code-intel.js";
-import { acquireProject, projectCacheSize, releaseProject } from "../src/verify/ts-project.js";
+import { acquireProject, projectCacheSize, releaseProject, warmCacheBytes } from "../src/verify/ts-project.js";
 
 let failures = 0;
 function ok(name: string, condition: boolean, detail = ""): void {
@@ -106,6 +106,75 @@ ok("an unparseable file marks the result degraded", brokenResult.degraded === tr
 ok("and its matches are flagged as textual, not resolved",
    brokenResult.references.every((r) => r.path !== "src/use.ts" || r.degraded === true),
    `refs: ${JSON.stringify(brokenResult.references)}`);
+
+// ── PATH ALIASES: silently wrong before 2026-12-02 ────────────────────────
+// Both sandbox templates define `@/*` and generated code uses it throughout,
+// while these compiler options carried no `paths`. The same project answered 0
+// references through the alias and 1 through a relative import, with
+// `degraded: false` both times — so "nothing calls this" and "I cannot see
+// what calls this" were indistinguishable for the import style the templates
+// actually emit.
+const aliased: Record<string, string> = {
+  "src/lib/queryClient.ts": "export const queryClient = { tag: 1 };\n",
+  "src/App.tsx": 'import { queryClient } from "@/lib/queryClient";\nexport const App = () => queryClient.tag;\n',
+};
+releaseProject("alias");
+const aliasResult = codeIntel(aliased, { symbol: "queryClient" }, "alias");
+ok("an @/ aliased import resolves with no tsconfig present (Vite template shape)",
+   aliasResult.references.some((r) => r.path === "src/App.tsx"),
+   `refs: ${JSON.stringify(aliasResult.references)} — the templates emit this style`);
+
+// The Next.js template maps @/* to ./* rather than ./src/*. Both candidates
+// are listed under one key, and TypeScript takes the first that exists.
+const nextShape: Record<string, string> = {
+  "lib/db.ts": "export const db = { tag: 2 };\n",
+  "app/page.tsx": 'import { db } from "@/lib/db";\nexport default function Page() { return db.tag; }\n',
+};
+releaseProject("next");
+ok("an @/ aliased import resolves in the Next.js template shape too",
+   codeIntel(nextShape, { symbol: "db" }, "next").references.some((r) => r.path === "app/page.tsx"));
+
+// An ingested repository brings its own aliases, which are whatever it chose.
+const ownConfig: Record<string, string> = {
+  // Comments and a trailing comma: a tsconfig is not strict JSON, and
+  // JSON.parse rejects both, which is why TypeScript's reader is used.
+  "tsconfig.json": '{\n  // project aliases\n  "compilerOptions": { "paths": { "#core/*": ["./packages/core/*"], } }\n}\n',
+  "packages/core/thing.ts": "export const thing = 3;\n",
+  "app/use.ts": 'import { thing } from "#core/thing";\nexport const used = thing;\n',
+};
+releaseProject("own");
+ok("a project's own tsconfig paths are honoured, comments and all",
+   codeIntel(ownConfig, { symbol: "thing" }, "own").references.some((r) => r.path === "app/use.ts"),
+   "an ingested repo's aliases are its own, not the templates'");
+
+// Defaults are APPENDED, so a project with its own paths keeps @/ working.
+releaseProject("both");
+ok("the defaults still apply alongside a project's own paths",
+   codeIntel({ ...ownConfig, "app/two.ts": 'import { thing } from "@/packages/core/thing";\nexport const t2 = thing;\n' },
+     { symbol: "thing" }, "both").references.some((r) => r.path === "app/two.ts"));
+
+// Module resolution changing must invalidate: nothing parsed under the old
+// settings can be trusted.
+releaseProject("optchange");
+acquireProject(aliased, "optchange");
+ok("a tsconfig appearing mid-session makes the view not warm",
+   acquireProject({ ...aliased, "tsconfig.json": '{"compilerOptions":{"paths":{"%x/*":["./src/*"]}}}' }, "optchange").warm === false);
+
+// ── MEMORY, not a count: the bug measurement found ────────────────────────
+// RSS grows ~37 MB per MB of source and the container limit is 1 GB, so four
+// warm projects of a real repository is an OOM kill while four generated apps
+// are nothing. A count cannot tell those apart.
+releaseProject("big-a"); releaseProject("big-b");
+const budget = warmCacheBytes().budget;
+const chunk = "export const x = 1;\n".padEnd(Math.ceil(budget / 1.5), " ") + "\n";
+acquireProject({ "src/big.ts": chunk }, "big-a");
+acquireProject({ "src/big.ts": chunk }, "big-b");
+ok("two projects that together exceed the byte budget do not both stay warm",
+   warmCacheBytes().bytes <= budget,
+   `holding ${warmCacheBytes().bytes} bytes against a ${budget} budget`);
+ok("the project just asked for is the one kept",
+   projectCacheSize() >= 1 && acquireProject({ "src/big.ts": chunk }, "big-b").warm === true,
+   "evicting the caller's own project would dispose the program about to be read");
 
 console.log(failures === 0 ? "\nAll cached-project cases passed." : `\n${failures} case(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);

@@ -42,11 +42,31 @@ import { createHash } from "node:crypto";
 const SOURCE_FILE_RE = /\.(?:ts|tsx|js|jsx)$/i;
 
 /**
- * How many projects stay warm. Each entry holds parsed ASTs and type state for
- * one project — tens of MB for a large repository — so this is a memory budget,
- * not a performance dial. Raising it trades RSS for cross-project hit rate.
+ * How many projects stay warm, and how much source they may hold between them.
+ *
+ * The count alone was a bug, and measurement found it. On the apps LampCode
+ * generates (tens of files, well under a megabyte) four warm projects are
+ * nothing. Measured 2026-12-02 on real TypeScript, RSS grows by roughly 37 MB
+ * per megabyte of source:
+ *
+ *      source    files    RSS
+ *      2.2 MB      189    230 MB
+ *      8.8 MB      756    511 MB
+ *     17.6 MB     1512    790 MB
+ *
+ * The Railway container's MEMORY_LIMIT_GB is 1. So four warm projects of a
+ * user's actual repository is upwards of 2 GB and the container is killed,
+ * while four generated apps are harmless. A count cannot tell those apart; a
+ * byte budget can, so both bound it and bytes bind first.
  */
 const MAX_PROJECTS = 4;
+
+/**
+ * Source bytes kept warm across ALL projects. ~12 MB of source is ~450 MB of
+ * RSS by the table above, which leaves room under a 1 GB limit for the rest of
+ * the server (measured idle 143 MB, peak 377 MB).
+ */
+const WARM_BYTES_BUDGET = 12 * 1024 * 1024;
 
 const VIRTUAL_ROOT = "/__lampcode_memory__";
 
@@ -56,7 +76,37 @@ const VIRTUAL_ROOT = "/__lampcode_memory__";
  */
 const documentRegistry = ts.createDocumentRegistry(true, VIRTUAL_ROOT);
 
-const COMPILER_OPTIONS: ts.CompilerOptions = {
+/**
+ * Path aliases to try when the project does not ship a tsconfig of its own.
+ *
+ * MEASURED 2026-12-02, and this was a silent correctness bug, not a tuning
+ * choice. Both sandbox templates define an alias — the Vite one maps `@/*` to
+ * `./src/*` (e2b-template/template.ts) and the Next.js one maps it to `./*`
+ * (template-nextjs-ubuntu.ts) — and generated code uses it throughout. The
+ * compiler options here had no `paths`, so every `@/...` import was
+ * unresolvable, and the same two-file project answered:
+ *
+ *     import style                 references found
+ *     "@/lib/queryClient"                        0
+ *     "./lib/queryClient.js"                     1
+ *
+ * with `degraded: false` both times. So `code_intel` and `impact_analysis`
+ * reported "no references" — confidently, with no warning — for the import
+ * style the templates actually emit. "Nothing calls this" and "I cannot see
+ * what calls this" came back identical, which is the failure this codebase has
+ * now fixed at three other layers.
+ *
+ * Both template shapes are listed under one key because TypeScript tries path
+ * candidates IN ORDER and takes the first that exists. Extra candidates can
+ * therefore only resolve specifiers that would otherwise resolve to nothing;
+ * they cannot redirect one that already resolved.
+ */
+const DEFAULT_PATHS: Record<string, string[]> = {
+  "@/*": ["./src/*", "./*"],
+  "~/*": ["./src/*", "./*"],
+};
+
+const BASE_COMPILER_OPTIONS: ts.CompilerOptions = {
   allowJs: true,
   checkJs: false,
   noLib: true,
@@ -68,6 +118,62 @@ const COMPILER_OPTIONS: ts.CompilerOptions = {
   moduleResolution: ts.ModuleResolutionKind.Bundler,
   jsx: ts.JsxEmit.Preserve,
 };
+
+/** tsconfig/jsconfig files whose `paths` this layer will honour, nearest first. */
+const CONFIG_FILE_RE = /(?:^|\/)(?:tsconfig|jsconfig)(?:\.[\w.-]+)?\.json$/;
+
+/**
+ * Read `compilerOptions.paths` out of the project's own config, if it ships
+ * one, and append the defaults as extra candidates per key.
+ *
+ * A generated app usually does NOT ship one — tsconfig.json is a baked file the
+ * template owns, so it never enters the file set — which is why the defaults
+ * are the primary mechanism rather than a fallback. An INGESTED repository, on
+ * the other hand, brings its own, and its aliases are whatever that project
+ * chose.
+ *
+ * Parsed with TypeScript's own reader because a tsconfig is not strict JSON:
+ * it may carry comments and trailing commas, and JSON.parse rejects both.
+ */
+function resolvePaths(files: Record<string, string>): Record<string, string[]> {
+  let shallowest: { depth: number; text: string } | undefined;
+  for (const [rawPath, text] of Object.entries(files)) {
+    const path = normalizeProjectPath(rawPath);
+    if (!CONFIG_FILE_RE.test(path)) continue;
+    if (typeof text !== "string") continue;
+    const depth = path.split("/").length;
+    if (!shallowest || depth < shallowest.depth) shallowest = { depth, text };
+  }
+
+  const merged: Record<string, string[]> = {};
+  if (shallowest) {
+    const parsed = ts.parseConfigFileTextToJson("tsconfig.json", shallowest.text);
+    const options = (parsed.config as { compilerOptions?: { paths?: unknown } } | undefined)
+      ?.compilerOptions;
+    const paths = options?.paths;
+    if (paths && typeof paths === "object") {
+      for (const [key, value] of Object.entries(paths as Record<string, unknown>)) {
+        if (!Array.isArray(value)) continue;
+        const candidates = value.filter((v): v is string => typeof v === "string");
+        if (candidates.length > 0) merged[key] = candidates;
+      }
+    }
+  }
+  // Appended, never substituted: an extra candidate cannot redirect a
+  // specifier that already resolved, so this only widens what can be seen.
+  for (const [key, candidates] of Object.entries(DEFAULT_PATHS)) {
+    merged[key] = [...(merged[key] ?? []), ...candidates];
+  }
+  return merged;
+}
+
+function compilerOptionsFor(files: Record<string, string>): ts.CompilerOptions {
+  return {
+    ...BASE_COMPILER_OPTIONS,
+    baseUrl: VIRTUAL_ROOT,
+    paths: resolvePaths(files),
+  };
+}
 
 export function normalizeProjectPath(path: string): string {
   return path.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "");
@@ -81,6 +187,16 @@ interface Entry {
   key: string;
   /** virtual file name → the project path, its text and its content version. */
   files: Map<string, { path: string; text: string; version: string }>;
+  /**
+   * Held in a box because the host closes over it: a project's own tsconfig can
+   * appear or change mid-session, and the language service must then be using
+   * the new `paths` rather than the ones captured when the entry was made.
+   */
+  state: { options: ts.CompilerOptions };
+  /** Serialized `paths`, to notice an actual change without comparing objects. */
+  optionsKey: string;
+  /** Source bytes held, so eviction can bound MEMORY and not just a count. */
+  bytes: number;
   service: ts.LanguageService;
   lastUsed: number;
 }
@@ -109,13 +225,33 @@ export interface ProjectView {
 const projects = new Map<string, Entry>();
 let clock = 0;
 
-/** Drop the least-recently-used projects until the budget is met. */
-function evictIfNeeded(): void {
-  while (projects.size > MAX_PROJECTS) {
+/** Total source bytes currently held warm. */
+function warmBytes(): number {
+  let total = 0;
+  for (const entry of projects.values()) total += entry.bytes;
+  return total;
+}
+
+/**
+ * Drop least-recently-used projects until BOTH budgets are met.
+ *
+ * `keep` is never evicted: it is the project the caller is asking about, and
+ * evicting it would dispose the service whose program is about to be read.
+ * Without that guard a single project larger than the whole byte budget would
+ * evict itself on every call and the cache would be worse than none.
+ */
+function evictIfNeeded(keep?: string): void {
+  for (;;) {
+    const overCount = projects.size > MAX_PROJECTS;
+    const overBytes = warmBytes() > WARM_BYTES_BUDGET;
+    if (!overCount && !overBytes) return;
     let oldest: Entry | undefined;
     for (const entry of projects.values()) {
+      if (entry.key === keep) continue;
       if (!oldest || entry.lastUsed < oldest.lastUsed) oldest = entry;
     }
+    // Only the kept project is left: it may exceed the byte budget on its own,
+    // which is a fact to live with rather than a loop to spin on.
     if (!oldest) return;
     projects.delete(oldest.key);
     // Hand the ASTs back so the registry can forget them; without this the
@@ -124,10 +260,11 @@ function evictIfNeeded(): void {
   }
 }
 
-function createEntry(key: string): Entry {
+function createEntry(key: string, options: ts.CompilerOptions, optionsKey: string): Entry {
   const files = new Map<string, { path: string; text: string; version: string }>();
+  const state = { options };
   const host: ts.LanguageServiceHost = {
-    getCompilationSettings: () => COMPILER_OPTIONS,
+    getCompilationSettings: () => state.options,
     getScriptFileNames: () => [...files.keys()].sort((a, b) => a.localeCompare(b)),
     getScriptVersion: (fileName) => files.get(normalizeVirtual(fileName))?.version ?? "",
     getScriptSnapshot: (fileName) => {
@@ -156,6 +293,9 @@ function createEntry(key: string): Entry {
   return {
     key,
     files,
+    state,
+    optionsKey,
+    bytes: 0,
     service: ts.createLanguageService(host, documentRegistry),
     lastUsed: ++clock,
   };
@@ -178,24 +318,40 @@ export function acquireProject(
   files: Record<string, string>,
   key = "__default__",
 ): ProjectView {
+  // Recomputed every call: a project's own tsconfig can be written, changed or
+  // removed between calls, and its `paths` decide whether an aliased import
+  // resolves at all. Cheap — a regex over path strings, not over content.
+  const options = compilerOptionsFor(files);
+  const optionsKey = JSON.stringify(options.paths ?? {});
+
   let entry = projects.get(key);
   const fresh = entry === undefined;
   if (!entry) {
-    entry = createEntry(key);
+    entry = createEntry(key, options, optionsKey);
     projects.set(key, entry);
-    evictIfNeeded();
   }
   entry.lastUsed = ++clock;
+
+  // Module resolution changed, so nothing parsed under the old settings can be
+  // reused and this view is not warm.
+  let optionsChanged = false;
+  if (entry.optionsKey !== optionsKey) {
+    entry.state.options = options;
+    entry.optionsKey = optionsKey;
+    optionsChanged = !fresh;
+  }
 
   // Reconcile the file set in place. Unchanged text keeps its version, so the
   // registry hands back the AST it already holds.
   const seen = new Set<string>();
   let changed = 0;
+  let bytes = 0;
   for (const [rawPath, text] of Object.entries(files)) {
     const path = normalizeProjectPath(rawPath);
     if (!SOURCE_FILE_RE.test(path)) continue;
     const virtual = `${VIRTUAL_ROOT}/${path}`;
     seen.add(virtual);
+    bytes += text.length;
     const existing = entry.files.get(virtual);
     const version = hashText(text);
     if (existing?.version === version) continue;
@@ -208,6 +364,11 @@ export function acquireProject(
       changed++;
     }
   }
+  entry.bytes = bytes;
+  // After this entry's size is known, never before: evicting on a stale size
+  // would drop the wrong project. `key` is held back because its program is
+  // about to be read.
+  evictIfNeeded(key);
 
   const program = entry.service.getProgram();
   if (!program) throw new Error("the TypeScript language service returned no program");
@@ -238,7 +399,7 @@ export function acquireProject(
       const virtual = `${VIRTUAL_ROOT}/${normalizeProjectPath(path)}`;
       return byVirtual.has(virtual) ? virtual : undefined;
     },
-    warm: !fresh && changed === 0,
+    warm: !fresh && changed === 0 && !optionsChanged,
   };
 }
 
@@ -253,4 +414,9 @@ export function releaseProject(key = "__default__"): void {
 /** Test seam. */
 export function projectCacheSize(): number {
   return projects.size;
+}
+
+/** Test seam: source bytes held warm, and the budget they are held against. */
+export function warmCacheBytes(): { bytes: number; budget: number; maxProjects: number } {
+  return { bytes: warmBytes(), budget: WARM_BYTES_BUDGET, maxProjects: MAX_PROJECTS };
 }
