@@ -42,6 +42,8 @@
  */
 
 /** Objective layout facts collected in a real browser at one viewport. */
+import type { Exchange } from "./http-shape.js";
+
 export type ViewportLayout = {
   width: number;
   height: number;
@@ -85,6 +87,20 @@ export type RenderReport = {
   routes: RouteRender[];
   /** A route was declared but the browser could not be driven to it at all. */
   unreachable: string[];
+  /**
+   * Every xhr/fetch the app made while this ran, as request/response pairs.
+   *
+   * This is the only evidence in the harness about whether the two halves of a
+   * fullstack app agree. The render check sees that a page appeared, the type
+   * check never crosses from the backend's types into the frontend's, and a
+   * test imports its module directly rather than going over HTTP — so a
+   * frontend reading `res.data.items` from a backend that answers
+   * `{ results: [...] }` passes all three.
+   *
+   * Absent on a report from an older script, so every reader must treat it as
+   * optional rather than assume an empty list means no traffic.
+   */
+  exchanges?: Exchange[];
 };
 
 /**
@@ -257,6 +273,10 @@ let REQUIRE_COLLECTION_SURFACE = false
 
 const out = { routes: [], unreachable: [] }
 let browser
+// Declared out here so the finally block can drain them even if launch throws.
+// (No backticks in this script: it lives inside a String.raw template literal.)
+let exchanges = []
+let pending = []
 
 try {
   const input = JSON.parse(await readFile(process.argv[2], "utf8"))
@@ -307,6 +327,48 @@ try {
   page.on("response", (res) => {
     const status = res.status()
     if (status >= 400) failedRequests.push({ url: res.url(), status })
+  })
+
+  // ── the app's own API traffic, recorded for a contract ──────────────────
+  // Deliberately OUTSIDE the per-route reset above: errors belong to the page
+  // that produced them, a contract belongs to the whole run.
+  //
+  // Only xhr and fetch, which is exactly what the app asked its backend for.
+  // The document itself and every asset are skipped: a stylesheet has no
+  // contract. Bodies are read but never leave the sandbox as bodies — the
+  // caller turns them into shapes, which carry no values and so cannot carry
+  // a user's email address or the preview anon key out with them.
+  const MAX_EXCHANGES = 60
+  const MAX_BODY = 262144
+
+  page.on("response", (res) => {
+    if (pending.length >= MAX_EXCHANGES) return
+    const req = res.request()
+    const type = req.resourceType()
+    if (type !== "xhr" && type !== "fetch") return
+    let path = ""
+    try { path = new URL(res.url()).pathname } catch { return }
+    const record = { method: req.method(), path, status: res.status() }
+    const sent = req.postData()
+    if (sent) {
+      try { record.requestBody = JSON.parse(sent) } catch { /* not JSON: nothing observed */ }
+    }
+    // Bodies are awaited AFTER the run, so reading them cannot slow a
+    // navigation or change what the page does.
+    pending.push(
+      res.text().then((text) => {
+        if (text === "") {
+          // A 204, or a deliberate empty body. Nothing was observed about its
+          // shape, and claiming "not JSON" would be a finding about nothing.
+        } else if (text.length > MAX_BODY) {
+          // Too large to parse cheaply. Honest silence rather than guessing:
+          // calling a huge JSON document "not JSON" would invent a problem.
+        } else {
+          try { record.responseBody = JSON.parse(text) } catch { record.responseNotJson = true }
+        }
+        exchanges.push(record)
+      }).catch(() => { exchanges.push(record) }),
+    )
   })
 
   for (const route of routes) {
@@ -412,6 +474,10 @@ try {
 } catch (err) {
   out.fatal = String(err)
 } finally {
+  // Drained BEFORE the browser closes: res.text() on a closed page fails, and
+  // a contract half-read is worse than one honestly short.
+  try { await Promise.allSettled(pending) } catch {}
+  out.exchanges = exchanges
   if (browser) { try { await browser.close() } catch {} }
 }
 
@@ -431,6 +497,38 @@ console.log("LAMPCODE_RENDER:" + JSON.stringify(out))
  * when the browser never opened them is how an agent ships a blank app while
  * believing it verified one.
  */
+/**
+ * Read the recorded traffic out of the script's report.
+ *
+ * Defensive to the point of paranoia, because this crosses a boundary: the
+ * records come from a script running in a sandbox whose contents a MODEL wrote,
+ * and `exchanges` is the one field here carrying arbitrary nested JSON from the
+ * app's own responses. A malformed record is dropped rather than trusted, and
+ * bodies are kept as `unknown` — the shape layer is the only thing that reads
+ * into them, and it treats every value as data.
+ */
+function parseExchanges(raw: unknown): Exchange[] {
+  if (!Array.isArray(raw)) return [];
+  const out: Exchange[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const e = entry as Record<string, unknown>;
+    const method = typeof e["method"] === "string" ? e["method"] : null;
+    const path = typeof e["path"] === "string" ? e["path"] : null;
+    const status = typeof e["status"] === "number" ? e["status"] : null;
+    if (!method || !path || status === null) continue;
+    out.push({
+      method,
+      path,
+      status,
+      ...("requestBody" in e ? { requestBody: e["requestBody"] } : {}),
+      ...("responseBody" in e ? { responseBody: e["responseBody"] } : {}),
+      ...(e["responseNotJson"] === true ? { responseNotJson: true } : {}),
+    });
+  }
+  return out;
+}
+
 export function parseRenderReport(stdout: string): RenderReport | null {
   const marker = "LAMPCODE_RENDER:";
   const line = stdout.split("\n").reverse().find((l) => l.includes(marker));
@@ -533,7 +631,11 @@ export function parseRenderReport(stdout: string): RenderReport | null {
   const unreachable = (Array.isArray(o["unreachable"]) ? o["unreachable"] : [])
     .filter((x): x is string => typeof x === "string");
 
-  return { routes, unreachable };
+  // Omitted entirely when the script recorded none, so a reader can tell "this
+  // report predates traffic recording" from "this run made no requests".
+  const exchanges = parseExchanges(o["exchanges"]);
+
+  return { routes, unreachable, ...(exchanges.length > 0 ? { exchanges } : {}) };
 }
 
 /** Everything rendered and nothing errored. */

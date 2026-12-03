@@ -1,6 +1,7 @@
 import { declaredRoutes } from "../../verify/wiring.js";
 import { currentProjectFiles } from "../file-deletion.js";
 import { routesToVisit, formatRenderForAgent, allRoutesOk } from "../../verify/render.js";
+import { formatApiProblems } from "../../verify/api-findings.js";
 import { formatInteractions } from "../../verify/interactions.js";
 import { checkInteractions, checkRender } from "../../preview/e2b-service.js";
 import type { ToolExecutionContext } from "../tools.js";
@@ -94,6 +95,18 @@ export async function runPageSweep(
   const previous = ctx.lastRender?.report ?? null;
   if (ctx.lastRender) ctx.lastRender.report = report;
   let out = formatRenderForAgent(report, previous);
+
+  // ── what the app ASKED ITS BACKEND, and whether it got it ──────────────
+  // The render sweep answers "did a page appear". It cannot answer "did the
+  // two halves of this app agree", and that is the failure all three gates
+  // miss: a frontend reading res.data.items from a backend answering
+  // { results: [...] } renders, type-checks and passes its tests. The traffic
+  // is now recorded while those pages load, so the answer is free.
+  //
+  // Problems only here. The full contract is check_api's job: this is a
+  // warning a build must not finish without seeing, not a question.
+  const apiProblems = formatApiProblems(report.exchanges ?? []);
+  if (apiProblems !== "") out += `\n\n${apiProblems}`;
 
   // Pages render — so now ask whether anything on them WORKS.
   //

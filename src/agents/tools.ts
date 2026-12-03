@@ -508,6 +508,25 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
     },
   },
   {
+    name: "check_api",
+    description:
+      "What contract this app ACTUALLY has, taken from the requests it made while check_page " +
+      "loaded its pages.\n" +
+      "This answers the one question the other checks cannot. check_page sees that a page " +
+      "appeared. check_types never crosses from the backend's types into the frontend's — they " +
+      "are separate programs. run_tests passes because a test imports its module directly and " +
+      "never goes over HTTP. So a frontend reading `res.data.items` from a backend that answers " +
+      "`{ results: [...] }` is GREEN on all three and broken for the user.\n" +
+      "You get, per endpoint: the statuses it returned, the shape it was sent, and the shape it " +
+      "returned FOR EACH status — plus the problems that follow from them, such as a 2xx whose " +
+      "body is not JSON (almost always a route the backend never defined, answered by the dev " +
+      "server's page fallback), a field present in some responses and not others, or an endpoint " +
+      "that was called and never once succeeded.\n" +
+      "Call it after check_page. An endpoint missing from the report was never called, which " +
+      "says nothing about whether it works — exercise it first.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
     name: "ingest_repo",
     description:
       "Load a user's EXISTING repository so the rest of your tools can answer about it.\n" +
