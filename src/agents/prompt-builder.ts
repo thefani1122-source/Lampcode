@@ -1902,7 +1902,7 @@ export function parseSkillFrontmatter(raw: string, fallbackName: string): Parsed
 export const ALL_SKILL_NAMES = [
   "agent-architecture", "animation-expert", "api-design", "crewai",
   "database-rls", "exa", "firecrawl", "frontend-sandbox", "fullstack-hono",
-  "langgraph", "nextjs-production", "pexels-images", "react-production", "supabase-rls",
+  "langgraph", "nextjs-production", "pexels-images", "react-production", "self-inspection", "supabase-rls",
   "surgical-editing", "typescript-strict",
 ] as const;
 
