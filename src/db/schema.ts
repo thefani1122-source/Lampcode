@@ -391,6 +391,20 @@ export type BuildOutcome = {
     duplicateLogic: number;
     total: number;
   };
+  /**
+   * Framework and payment rule findings, counted per kind. Recorded on EVERY
+   * build including the clean one, because "the pack ran and found nothing" and
+   * "the pack never ran" are different facts and only the first is evidence —
+   * same reason `interactions.ran` exists. `exact` counts the findings whose
+   * evidence is the code itself; `likely` the ones resting partly on a name, on
+   * Python indentation, or on the absence of a guard.
+   */
+  frameworkRules?: {
+    byKind: Record<string, number>;
+    exact: number;
+    likely: number;
+    total: number;
+  };
   hollowTests?: {
     noAssertions: number;
     literalAssertions: number;

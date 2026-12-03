@@ -1,5 +1,7 @@
 import { buildImportGraph, type ImportGraph } from "./import-graph.js";
 import { findDeadCode } from "./dead-code.js";
+import { findFrameworkGaps, type FrameworkKind } from "./framework-rules.js";
+import { findPaymentGaps, type PaymentKind } from "./payment-rules.js";
 
 
 /**
@@ -44,7 +46,13 @@ export type ReviewUnit = {
  *  it, run the tests, see what is big. */
 export type PrePassFinding = {
   path: string;
-  kind: "broken-import" | "oversized-file" | "untested-logic" | "dead-code" | "orphan-file";
+  /** The structural kinds this file derives, plus every framework and payment
+   *  rule — those are free and deterministic too, so they belong in the same
+   *  pass rather than in a separate one nobody remembers to run. */
+  kind:
+    | "broken-import" | "oversized-file" | "untested-logic" | "dead-code" | "orphan-file"
+    | FrameworkKind
+    | PaymentKind;
   detail: string;
 };
 
@@ -375,6 +383,23 @@ export function prePass(
 
   for (const d of findDeadCode(files)) {
     out.push({ path: d.path, kind: "dead-code", detail: `${d.symbol}: ${d.detail}` });
+  }
+
+  // ── The rules that are only rules because of the framework ────────────────
+  // Everything above this point asks questions that hold in any language: is
+  // this imported, is this tested, is this referenced. These two packs ask the
+  // questions whose ANSWER depends on the framework — a secret read in a
+  // "use client" file, auth mounted below the routes it was meant to guard, a
+  // charge whose amount came from the browser. They are free, they are
+  // deterministic, and `reviewProject` hands each file its own findings as part
+  // of that file's review prompt, so a precise free finding is also what aims
+  // the expensive reviewer. The line is carried whole because every one of
+  // these details names the runtime consequence and the fix.
+  for (const f of findFrameworkGaps(files)) {
+    out.push({ path: f.path, kind: f.kind, detail: `line ${f.line} [${f.confidence}]: ${f.detail}` });
+  }
+  for (const f of findPaymentGaps(files)) {
+    out.push({ path: f.path, kind: f.kind, detail: `line ${f.line} [${f.confidence}]: ${f.detail}` });
   }
 
   return out;

@@ -74,6 +74,8 @@ import { shouldPlan, planBuild, formatPlanForPrompt, formatBuildShapeForPrompt, 
 import { findDeadCode, formatDeadCode, tallyDeadCode, type DeadCodeKind } from "../../verify/dead-code.js";
 import { findBrokenImports, formatBrokenImports } from "../../verify/import-graph.js";
 import { findArchitectureGaps, formatArchitectureGaps, type ArchitectureKind } from "../../verify/architecture.js";
+import { findFrameworkGaps, formatFrameworkGaps, tallyFrameworkGaps } from "../../verify/framework-rules.js";
+import { findPaymentGaps, formatPaymentGaps, tallyPaymentGaps } from "../../verify/payment-rules.js";
 import { auditRepairInstruction, describeRepair, formatFilesForRepair, judgeRepair, planAuditRepair, repairStatusLine, whyNoRepair, MAX_REPAIR_BATCHES, type RepairOutcome } from "../../verify/audit-repair.js";
 import { BuildEventRecorder } from "../build-events.js";
 import { projectOutcome } from "../../verify/outcome-projection.js";
@@ -5485,6 +5487,51 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       );
     }
 
+    // ── Framework and payment rules ───────────────────────────────────────────
+    // The bugs that are only bugs BECAUSE of the framework, and the four that
+    // cost money. Free, deterministic, no sandbox and no model call.
+    //
+    // ADVISORY here, deliberately, and the reason is the same one the
+    // architecture block gives: a repair dispatch costs money, invalidates
+    // every gate above it, and can break an app that worked. Nothing in these
+    // two packs has been measured driving a repair loop yet, and the right time
+    // to wire one is after that measurement rather than before it. What they do
+    // reach today is where it matters most: `prePass` hands each file its own
+    // findings inside that file's review prompt, and `find_wiring_gaps` returns
+    // them to the model during the build, which is a round the model is already
+    // spending.
+    //
+    // Logged on every build including the clean one, for the reason the
+    // architecture block states: a gate that found nothing and a gate that
+    // never ran are different facts.
+    const frameworkGaps = findFrameworkGaps(allFiles);
+    const paymentGaps = findPaymentGaps(allFiles);
+    const frameworkFindings = [...frameworkGaps, ...paymentGaps];
+    const frameworkTally = {
+      byKind: { ...tallyFrameworkGaps(frameworkGaps), ...tallyPaymentGaps(paymentGaps) },
+      exact: frameworkFindings.filter((f) => f.confidence === "exact").length,
+      likely: frameworkFindings.filter((f) => f.confidence === "likely").length,
+      total: frameworkFindings.length,
+    };
+    console.log(
+      `[build] framework-rules session=${sessionId} total=${frameworkTally.total} ` +
+      `exact=${frameworkTally.exact} likely=${frameworkTally.likely} ` +
+      `kinds=${Object.keys(frameworkTally.byKind).join(",") || "none"} ` +
+      `files=${Object.keys(allFiles).length}`,
+    );
+    if (frameworkFindings.length > 0) {
+      logger.warn(
+        {
+          sessionId,
+          projectId,
+          kinds: [...new Set(frameworkFindings.map((f) => f.kind))],
+          framework: formatFrameworkGaps(frameworkGaps),
+          payments: formatPaymentGaps(paymentGaps),
+        },
+        "[build] framework/payment rule findings — advisory, each carries its fix",
+      );
+    }
+
     const deadFindings = findDeadCode(allFiles);
     const deadTally = tallyDeadCode(deadFindings);
     if (deadFindings.length > 0) {
@@ -5640,6 +5687,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       wiring: { ...wiringTally, repaired: wiringRepaired, costUsd: wiringCostUsd },
       hollowTests: previewEvidence.hollow ?? hollowTally,
       architecture: architectureTally,
+      frameworkRules: frameworkTally,
       ...(previewEvidence.interactions ? { interactions: previewEvidence.interactions } : {}),
       ...(storageEvidence ? { storage: storageEvidence } : {}),
       ...(completionAudit

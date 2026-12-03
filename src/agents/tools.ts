@@ -393,9 +393,20 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
       "proves a module behaves — none of them proves a control the user can see will respond " +
       "when clicked, because a test imports a module directly whether or not the app ever " +
       "wires it in. This is the question those three cannot answer.\n" +
-      "It is free, needs no sandbox, and takes no arguments. The analysis is textual, so a " +
-      "control receiving its handler from a parent may be reported — confirm with read_file " +
-      "before changing it, and never satisfy a finding by deleting the element.",
+      "It also reports the bugs that are only bugs BECAUSE of the framework, and the four " +
+      "that cost real money. A `process.env` secret read in a \"use client\" file is " +
+      "`undefined` in the browser, so the feature silently does nothing; auth mounted with " +
+      "`app.use` below a route never guards it; an Express error handler registered before " +
+      "the routes never runs; a query awaited inside a loop over rows is one round trip per " +
+      "row; a charge whose amount came from the request body lets the customer set the price; " +
+      "a webhook with no signature check lets anyone POST \"paid\"; a webhook that writes " +
+      "without keying on the event id credits a retried delivery twice. None of these fail a " +
+      "type check or a test, and most of them look right while reading the file.\n" +
+      "It is free, needs no sandbox, and takes no arguments. Each finding is marked `exact` " +
+      "or `likely`: `exact` means the code cannot do what it looks like it does, `likely` " +
+      "means part of the evidence is a name, Python indentation, or the absence of a guard " +
+      "that might live elsewhere — confirm a `likely` one with read_file before changing it. " +
+      "Never satisfy a finding by deleting the element.",
     input_schema: { type: "object", properties: {}, required: [] },
   },
   {
