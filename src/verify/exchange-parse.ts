@@ -27,6 +27,7 @@ export function parseExchangeList(raw: unknown): Exchange[] {
       ...("requestBody" in e ? { requestBody: e["requestBody"] } : {}),
       ...("responseBody" in e ? { responseBody: e["responseBody"] } : {}),
       ...(e["responseNotJson"] === true ? { responseNotJson: true } : {}),
+      ...(typeof e["hadAuth"] === "boolean" ? { hadAuth: e["hadAuth"] } : {}),
     });
   }
   return out;

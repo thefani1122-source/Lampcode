@@ -15,7 +15,7 @@ import type { JourneyReport, JourneyStep } from "../verify/journey.js";
 import type { AgentDispatcher } from "./dispatcher.js";
 import type { ConnectedServiceSummary } from "../server/routes/integrations.js";
 
-const SANDBOX_REQUIRED = new Set(["delete_file", "write_files", "edit_file", "list_files", "read_file", "fetch_reference", "read_logs", "check_page", "run_tests", "check_types", "look_at_page", "shell", "browser_interact", "ingest_repo"]);
+const SANDBOX_REQUIRED = new Set(["delete_file", "write_files", "edit_file", "list_files", "read_file", "fetch_reference", "read_logs", "check_page", "run_tests", "check_types", "look_at_page", "shell", "browser_interact", "ingest_repo", "check_authz"]);
 
 // ── Tool definitions (Anthropic tool-use shape) ─────────────────────────────
 
@@ -507,6 +507,24 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
       },
       required: [],
     },
+  },
+  {
+    name: "check_authz",
+    description:
+      "Does this app check WHO is asking? Replays GETs the app itself made WITH credentials, " +
+      "WITHOUT them.\n" +
+      "This is the one question no other check can answer, and it is OWASP's number one API risk " +
+      "since 2019. The reason it hides is structural: the malicious request is byte-for-byte " +
+      "identical to a legitimate one, so the page renders, the types compile, the tests pass, the " +
+      "traffic looks clean — and anyone with the URL can read the data.\n" +
+      "An endpoint that still answers with data unauthenticated has NO authentication. One that " +
+      "then also answers for neighbouring ids is the exact shape of the largest API breaches on " +
+      "record: a sequential identifier with no check on who is asking.\n" +
+      "It never replays a POST, PUT or DELETE — a probe that changes the data it measures is not " +
+      "a probe. Call it after check_page, and after browser_interact if the reads that matter are " +
+      "behind a login. It states plainly what it could NOT check: proving one signed-in user " +
+      "cannot read another's rows needs two accounts, which it does not have.",
+    input_schema: { type: "object", properties: {} },
   },
   {
     name: "check_api",
@@ -1162,6 +1180,19 @@ export interface ToolExecutionContext {
    *  anything. Before that a dead button is indistinguishable from a page that
    *  never loaded. */
   interactionsProbed?: { value: boolean } | undefined;
+  /**
+   * Whether authorization has been probed yet this build.
+   *
+   * ONCE, like interactionsProbed, and for the same reason: it drives dozens
+   * of real HTTP requests and the answer rarely changes twice. It runs
+   * automatically rather than on request, because a hole the model never
+   * thinks to ask about is a hole that ships — and OWASP has had this one at
+   * number one since 2019.
+   *
+   * Only consumed after the probe actually RAN, so an unavailable sandbox
+   * leaves it retryable on the next page check.
+   */
+  authzProbed?: { value: boolean } | undefined;
   /** Monotonic count of write_files/edit_file calls this build. Only meaningful
    *  relative to itself — it exists to date the gate results above. */
   writeCounter?: { value: number } | undefined;

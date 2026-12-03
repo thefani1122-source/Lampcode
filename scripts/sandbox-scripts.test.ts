@@ -27,6 +27,7 @@ import { RENDER_SCRIPT } from "../src/verify/render.js";
 import { JOURNEY_SCRIPT } from "../src/verify/journey.js";
 import { STORAGE_BROWSER_SNIPPET } from "../src/verify/storage-script.js";
 import { INTERACTION_SCRIPT } from "../src/verify/interactions.js";
+import { AUTHZ_PROBE_SCRIPT } from "../src/verify/authz-probe.js";
 import { ARCHIVE_EXTRACT_SCRIPT } from "../src/ingest/clone.js";
 
 let failures = 0;
@@ -55,6 +56,7 @@ try {
     // The probe, with its storage snippet already bound in — which is the form
     // that actually ships, so it is the form worth parsing.
     { name: "INTERACTION_SCRIPT", source: INTERACTION_SCRIPT, sentinel: "clearTimeout(watchdog)" },
+    { name: "AUTHZ_PROBE_SCRIPT", source: AUTHZ_PROBE_SCRIPT, sentinel: 'console.log("LAMPCODE_AUTHZ:"' },
   ];
 
   for (const { name, source, sentinel } of jsScripts) {

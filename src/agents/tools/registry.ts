@@ -31,6 +31,7 @@ import { searchCodeHandler } from "./search-code.js";
 import { codeIntelHandler } from "./code-intel.js";
 import { ingestRepoHandler } from "./ingest-repo.js";
 import { checkApiHandler } from "./check-api.js";
+import { checkAuthzHandler } from "./check-authz.js";
 import { impactAnalysisHandler } from "./impact-analysis.js";
 import { readFileHandler } from "./read-file.js";
 import { fetchReferenceHandler } from "./fetch-reference.js";
@@ -90,6 +91,7 @@ export const REGISTRY: Map<string, ToolHandler> = new Map([
   ["code_intel", codeIntelHandler],
   ["ingest_repo", ingestRepoHandler],
   ["check_api", checkApiHandler],
+  ["check_authz", checkAuthzHandler],
   ["impact_analysis", impactAnalysisHandler],
   ["read_file", readFileHandler],
   ["fetch_reference", fetchReferenceHandler],

@@ -42,6 +42,14 @@ export const TRAFFIC_RECORDER_JS = `
     let path = ""
     try { path = new URL(res.url()).pathname } catch { return }
     const record = { method: req.method(), path, status: res.status() }
+    // WHETHER it carried credentials, never WHAT they were. A boolean is all
+    // the authorization probe needs: it replays the call without them and sees
+    // whether the server still answers. Recording the token itself would put a
+    // live credential into a tool result, the chat and build_messages at once.
+    try {
+      const h = req.headers()
+      record.hadAuth = Boolean(h["authorization"] || h["cookie"] || h["x-api-key"])
+    } catch { /* headers unavailable: leave it unknown */ }
     const sent = req.postData()
     if (sent) {
       try { record.requestBody = JSON.parse(sent) } catch { /* not JSON: nothing observed */ }

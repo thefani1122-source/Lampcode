@@ -35,6 +35,12 @@ import { RENDER_SCRIPT, parseRenderReport } from "../verify/render.js";
 import { STORAGE_SCRIPT } from "../verify/storage-script.js";
 import { JOURNEY_SCRIPT, parseJourneyReport, type JourneyReport, type JourneyStep } from "../verify/journey.js";
 import type { Exchange } from "../verify/http-shape.js";
+import {
+  AUTHZ_PROBE_SCRIPT,
+  parseAuthzReport,
+  planAuthzProbe,
+  type AuthzReport,
+} from "../verify/authz-probe.js";
 import { parseStorageSnapshot, type StorageSnapshot } from "../verify/storage.js";
 import type { RenderReport } from "../verify/render.js";
 
@@ -1483,6 +1489,48 @@ export async function loadIngestedRepo(
   }
   const files = await readRepoFiles(sandbox, plan.include, REPO_DIR);
   return { ok: Object.keys(files).length > 0, plan, files };
+}
+
+/**
+ * Replay observed GETs without credentials, inside the sandbox.
+ *
+ * The probe itself is in src/verify/authz-probe.ts, which is pure and tested;
+ * this is the part that needs a live sandbox. It answers the question nothing
+ * else in the harness can: does this app check WHO is asking.
+ *
+ * Bounded at 120 seconds. Each request inside the script already gives up
+ * after six, and at most twelve endpoints with three id variants each is
+ * forty-eight requests against localhost — fast unless the app is hanging, in
+ * which case the cap is what keeps a build moving.
+ */
+export async function probeAuthorization(
+  projectId: string,
+  exchanges: Exchange[],
+): Promise<AuthzReport | null> {
+  await awaitWarming(projectId);
+  const sandbox = sandboxes.get(projectId);
+  if (!sandbox) return { findings: [], enforced: [], probed: 0, reason: "there is no live sandbox for this project" };
+
+  const candidates = planAuthzProbe(exchanges);
+  if (candidates.length === 0) return { findings: [], enforced: [], probed: 0 };
+
+  try {
+    const framework = sandboxFrameworks.get(projectId) ?? "react";
+    const r = await runSandboxScriptWithJsonInput(
+      sandbox,
+      "lampcode-authz.mjs",
+      AUTHZ_PROBE_SCRIPT,
+      { base: `http://localhost:${devPort(framework)}`, candidates },
+      120_000,
+    );
+    return parseAuthzReport(r.stdout);
+  } catch (err) {
+    logger.warn({ projectId, err }, "[e2b] authorization probe could not run");
+    return {
+      findings: [], enforced: [], probed: 0,
+      reason: `the probe could not be started in the sandbox: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
 }
 
 export async function runShellCommand(

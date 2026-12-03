@@ -185,6 +185,15 @@ export interface Exchange {
   responseBody?: unknown;
   /** True when a body was present but not JSON — HTML, a redirect, an empty 204. */
   responseNotJson?: boolean;
+  /**
+   * Whether the request carried credentials — an Authorization header, a
+   * cookie or an API key. NEVER the credential itself.
+   *
+   * This is what makes an authorization probe possible: an endpoint the app
+   * called WITH credentials, which still answers with data WITHOUT them, has
+   * no authentication at all.
+   */
+  hadAuth?: boolean;
 }
 
 export interface ObservedEndpoint {

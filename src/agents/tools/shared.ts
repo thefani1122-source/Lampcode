@@ -11,7 +11,8 @@ import { declaredApiShapes } from "../../verify/declared-shape.js";
 import { recordApiTraffic } from "../api-traffic.js";
 import { analysisFiles } from "../analysis-files.js";
 import { formatInteractions } from "../../verify/interactions.js";
-import { checkInteractions, checkRender } from "../../preview/e2b-service.js";
+import { checkInteractions, checkRender, probeAuthorization } from "../../preview/e2b-service.js";
+import { formatAuthzReport, planAuthzProbe } from "../../verify/authz-probe.js";
 import type { ToolExecutionContext } from "../tools.js";
 
 export const NOT_READY =
@@ -158,6 +159,30 @@ export async function runPageSweep(
     } catch {
       // The traffic report above stands on its own; a failed source walk is
       // not a reason to lose it.
+    }
+  }
+
+  // ── and whether this app checks WHO is asking ──────────────────────────
+  // Run here rather than waiting to be asked, because a hole the model never
+  // thinks about is a hole that ships, and this one has been OWASP's number
+  // one API risk since 2019. ONCE per build: it drives dozens of real
+  // requests and the answer rarely changes twice.
+  //
+  // Gated on there being an authenticated GET to replay, which defers it
+  // naturally until after a login has happened — before that there is nothing
+  // whose authorization could be tested.
+  if (ctx.authzProbed && !ctx.authzProbed.value && planAuthzProbe(recorded).length > 0) {
+    const report = await probeAuthorization(projectId, recorded);
+    if (report !== null && report.reason === undefined) {
+      // Only consume the single attempt once it actually ran.
+      ctx.authzProbed.value = true;
+      if (report.findings.length > 0) {
+        out += `\n\n${formatAuthzReport(report)}`;
+      } else if (report.probed > 0) {
+        out += `\n\nAll ${report.probed} authenticated endpoint(s) refused an unauthenticated ` +
+          `request. Whether one signed-in user can read another's rows is still UNVERIFIED — ` +
+          `that needs two accounts.`;
+      }
     }
   }
 
