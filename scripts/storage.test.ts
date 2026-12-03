@@ -110,7 +110,15 @@ check(
 {
   const svc = readFileSync(new URL("../src/preview/e2b-service.ts", import.meta.url), "utf8");
   check("findings and storage are split, not parsed together", svc.includes("splitInteractionStdout"));
-  check("a missing sandbox is ran:false, never an empty snapshot passed off as read", svc.includes("return { findings: [], ran: false, storage: EMPTY_STORAGE }"));
+  // Matched as a PROPERTY of the no-sandbox return, not as its exact text: a
+  // first version pinned the whole literal and broke the moment that return
+  // started carrying the probe's recorded traffic too. What matters is that
+  // the two facts travel together — ran:false alongside the empty snapshot —
+  // so an empty snapshot is never passed off as a real read.
+  check(
+    "a missing sandbox is ran:false, never an empty snapshot passed off as read",
+    /return \{[^}]*ran: false[^}]*storage: EMPTY_STORAGE[^}]*\}/.test(svc),
+  );
   check("the standalone capture exists for when the probe did not run", svc.includes("export async function captureStorage"));
   check("storage capture sends route data through JSON input", svc.includes("runSandboxScriptWithJsonInput(") && svc.includes('"lampcode-storage.mjs"') && svc.includes("STORAGE_SCRIPT"));
   check("storage script reads route data from its input file", STORAGE_SCRIPT.includes('readFile(process.argv[2], "utf8")') && STORAGE_SCRIPT.includes("input.route"));

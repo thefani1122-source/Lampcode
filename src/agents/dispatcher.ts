@@ -51,6 +51,7 @@ import type { ActiveMcpServer } from "../server/routes/integrations.js";
 import type { ConnectedServiceSummary } from "../server/routes/integrations.js";
 import { shouldRequireInitialContent, shouldRequireCollectionSurface } from "../verify/render.js";
 import type { RenderReport } from "../verify/render.js";
+import type { Exchange } from "../verify/http-shape.js";
 import type { JourneyReport, JourneyStep } from "../verify/journey.js";
 import type { Checkpoint } from "../verify/checkpoints.js";
 
@@ -697,6 +698,11 @@ export class AgentDispatcher {
     const lastRender: { report: RenderReport | null } = { report: null };
     // Once per build — see ToolContext.interactionsProbed.
     const interactionsProbed = { value: false };
+    // Every API request the app makes this build, from all three browser runs.
+    // Created HERE and not per tool call: a contract is a property of the
+    // build, and without this store recordApiTraffic has nowhere to put
+    // anything and every one of its callers silently does nothing.
+    const apiTraffic: { value: Exchange[] } = { value: [] };
     const journeyEvidence: {
       value: { steps: JourneyStep[]; report: JourneyReport; writeCountAtRun: number } | null;
     } = { value: null };
@@ -1017,6 +1023,7 @@ export class AgentDispatcher {
                 lastRender,
                 journeyEvidence,
                 interactionsProbed,
+                apiTraffic,
                 pendingImages,
                 writeCounter,
                 churn,

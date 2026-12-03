@@ -1,3 +1,4 @@
+import type { Exchange } from "../verify/http-shape.js";
 import { randomUUID } from "node:crypto";
 import { describeTier } from "../mcp/tiers.js";
 import { logger } from "../server/logger.js";
@@ -1131,6 +1132,20 @@ export interface ToolExecutionContext {
         writesAfterCheckTests?: number;
       }
     | undefined;
+  /**
+   * Every API request the app has made this build, from all three browser runs.
+   *
+   * Accumulated rather than read off the last render, because the three see
+   * DIFFERENT traffic and a contract needs all of it: the render sweep catches
+   * page-load GETs, while the journey and the interaction probe are the only
+   * things that ever make the app POST, PUT or DELETE. Taking only the latest
+   * run would mean a contract that forgets every mutation as soon as a page is
+   * checked again.
+   *
+   * Bounded, because a long build with repeated checks would otherwise grow it
+   * without limit; the cap is applied where it is appended.
+   */
+  apiTraffic?: { value: Exchange[] } | undefined;
   /** The previous render sweep, so a repeat check can report only what moved.
    *  The browser work is nearly free; what costs money is that everything this
    *  tool returns is re-paid in the context of every later round. A build that

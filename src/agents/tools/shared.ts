@@ -2,6 +2,7 @@ import { declaredRoutes } from "../../verify/wiring.js";
 import { currentProjectFiles } from "../file-deletion.js";
 import { routesToVisit, formatRenderForAgent, allRoutesOk } from "../../verify/render.js";
 import { formatApiProblems } from "../../verify/api-findings.js";
+import { recordApiTraffic } from "../api-traffic.js";
 import { formatInteractions } from "../../verify/interactions.js";
 import { checkInteractions, checkRender } from "../../preview/e2b-service.js";
 import type { ToolExecutionContext } from "../tools.js";
@@ -105,8 +106,7 @@ export async function runPageSweep(
   //
   // Problems only here. The full contract is check_api's job: this is a
   // warning a build must not finish without seeing, not a question.
-  const apiProblems = formatApiProblems(report.exchanges ?? []);
-  if (apiProblems !== "") out += `\n\n${apiProblems}`;
+  recordApiTraffic(ctx, report.exchanges ?? []);
 
   // Pages render — so now ask whether anything on them WORKS.
   //
@@ -122,7 +122,7 @@ export async function runPageSweep(
   // and the answer rarely changes twice.
   if (allRoutesOk(report) && ctx.interactionsProbed && !ctx.interactionsProbed.value) {
     const routes = report.routes.map((r) => r.route);
-    const { findings, ran } = await checkInteractions(projectId, routes);
+    const { findings, ran, traffic: probeTraffic } = await checkInteractions(projectId, routes);
     console.log(
       `[tools] interactions in-build trigger=${trigger} routes=${routes.length} ` +
       `ran=${ran} findings=${findings.length}`,
@@ -131,6 +131,9 @@ export async function runPageSweep(
       // Only consume the once-per-build attempt after the probe actually ran.
       // An unavailable sandbox must remain retryable on the next page sweep.
       ctx.interactionsProbed.value = true;
+      // The probe CLICKS, so this is the only traffic in a build that is not a
+      // page-load GET unless the model writes a journey.
+      recordApiTraffic(ctx, probeTraffic);
       if (findings.length > 0) {
         out += `\n\n${formatInteractions(findings)}`;
       } else {
@@ -141,6 +144,19 @@ export async function runPageSweep(
       out += `\n\nThe interaction probe could not run; it remains pending and can be retried on the next page check.`;
     }
   }
+
+  // ── what the app ASKED ITS BACKEND, and whether it got it ──────────────
+  // The render sweep answers "did a page appear". It cannot answer "did the
+  // two halves of this app agree", and that is the failure all three gates
+  // miss: a frontend reading res.data.items from a backend answering
+  // { results: [...] } renders, type-checks and passes its tests.
+  //
+  // Read from the accumulator, not from this render alone, so a problem the
+  // interaction probe or an earlier journey exposed is still reported here.
+  // Problems only: the full contract is check_api's job, and this is a warning
+  // a build must not be able to finish without having seen.
+  const apiProblems = formatApiProblems(ctx.apiTraffic?.value ?? []);
+  if (apiProblems !== "") out += `\n\n${apiProblems}`;
 
   // This tool's result goes to the MODEL and nowhere else, so without this
   // line there is no way to tell from outside whether the sweep ran, how many

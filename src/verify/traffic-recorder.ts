@@ -1,0 +1,80 @@
+/**
+ * The one definition of how a browser run records the app's API traffic.
+ *
+ * Interpolated into three scripts that each drive a real browser in the
+ * sandbox — the render sweep, the model-authored journey, and the interaction
+ * probe. Shared rather than copied because the three see DIFFERENT traffic and
+ * all of it matters: the render sweep catches the GETs a page issues on load,
+ * while the journey and the probe are the only things that ever make the app
+ * POST, PUT and DELETE. A contract built from page loads alone describes half
+ * an app.
+ *
+ * TWO RULES THESE SNIPPETS MUST OBEY, both learned the hard way:
+ *
+ *  1. NO BACKTICKS. They are interpolated into `String.raw` template literals,
+ *     so one backtick anywhere — a comment included, which is where it
+ *     happened — closes the literal and silently truncates the host script.
+ *     scripts/sandbox-scripts.test.ts parses every result with node to catch it.
+ *  2. No `const` at the top level of the snippet for anything the host's
+ *     `finally` block needs, because a `const` declared inside a `try` is not
+ *     in scope there. The host declares the two arrays; this only fills them.
+ */
+
+/**
+ * Attaches the recorder. Expects `page`, `__lcExchanges` and `__lcPending` to
+ * already exist in scope.
+ *
+ * Only xhr and fetch: that is exactly what the app asked its own backend for.
+ * The document itself and every asset are skipped, since a stylesheet has no
+ * contract. Bodies are read but never leave the sandbox as bodies — the caller
+ * turns them into shapes, which carry no values and so cannot carry a user's
+ * email address or the preview anon key out with them.
+ */
+export const TRAFFIC_RECORDER_JS = `
+  // ── the app's own API traffic, recorded for a contract ──────────────────
+  const __LC_MAX_EXCHANGES = 60
+  const __LC_MAX_BODY = 262144
+  page.on("response", (res) => {
+    if (__lcPending.length >= __LC_MAX_EXCHANGES) return
+    const req = res.request()
+    const type = req.resourceType()
+    if (type !== "xhr" && type !== "fetch") return
+    let path = ""
+    try { path = new URL(res.url()).pathname } catch { return }
+    const record = { method: req.method(), path, status: res.status() }
+    const sent = req.postData()
+    if (sent) {
+      try { record.requestBody = JSON.parse(sent) } catch { /* not JSON: nothing observed */ }
+    }
+    // Bodies are awaited AFTER the run, so reading them cannot slow a
+    // navigation or change what the page does.
+    __lcPending.push(
+      res.text().then((text) => {
+        if (text === "") {
+          // A 204, or a deliberate empty body. Nothing was observed about its
+          // shape, and claiming "not JSON" would be a finding about nothing.
+        } else if (text.length > __LC_MAX_BODY) {
+          // Too large to parse cheaply. Honest silence rather than guessing:
+          // calling a huge JSON document "not JSON" would invent a problem.
+        } else {
+          try { record.responseBody = JSON.parse(text) } catch { record.responseNotJson = true }
+        }
+        __lcExchanges.push(record)
+      }).catch(() => { __lcExchanges.push(record) }),
+    )
+  })
+`;
+
+/**
+ * Drains the bodies. Must run BEFORE the browser closes — res.text() on a
+ * closed page fails, and a contract half-read is worse than one honestly short.
+ */
+export const TRAFFIC_DRAIN_JS = `
+  try { await Promise.allSettled(__lcPending) } catch {}
+`;
+
+/** The host script declares these; the recorder only fills them. */
+export const TRAFFIC_DECLARE_JS = `
+let __lcExchanges = []
+let __lcPending = []
+`;

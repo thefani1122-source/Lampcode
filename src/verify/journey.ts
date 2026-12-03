@@ -1,3 +1,7 @@
+import { TRAFFIC_DECLARE_JS, TRAFFIC_DRAIN_JS, TRAFFIC_RECORDER_JS } from "./traffic-recorder.js";
+import { parseExchangeList } from "./exchange-parse.js";
+import type { Exchange } from "./http-shape.js";
+
 /**
  * A scripted journey through the running app (B6+).
  *
@@ -46,6 +50,15 @@ export type JourneyReport = {
   totalSteps?: number;
   /** Why the journey could not run at all, or why a started journey was incomplete. */
   reason?: string;
+  /**
+   * The app's own API traffic during the journey.
+   *
+   * The richest contract evidence in the harness: a journey is the only thing
+   * that signs in, creates and deletes, so it is the only place a POST, PUT or
+   * DELETE contract is ever observed. The render sweep sees page-load GETs and
+   * nothing else.
+   */
+  exchanges?: Exchange[];
 };
 
 /** Enough for a real flow, few enough that one tool call cannot become a test suite. */
@@ -155,6 +168,7 @@ export function parseJourneyReport(stdout: string): JourneyReport {
       : [];
     const ran = value.ran === true;
     const reason = typeof value.reason === "string" && value.reason ? value.reason : undefined;
+    const exchanges = parseExchangeList(value.exchanges);
     return {
       ran,
       steps,
@@ -169,6 +183,9 @@ export function parseJourneyReport(stdout: string): JourneyReport {
         ? Math.floor(value.totalSteps)
         : steps.length,
       ...(reason ? { reason } : {}),
+      // Omitted when none were recorded, so a report from an older driver is
+      // distinguishable from a journey that made no requests.
+      ...(exchanges.length > 0 ? { exchanges } : {}),
     };
   } catch {
     return empty;
@@ -229,6 +246,7 @@ const results = [];
 const consoleErrors = [];
 let finalUrl = "";
 let started = false;
+${TRAFFIC_DECLARE_JS}
 
 function print(ran, reason, completed = false) {
   if (printed) return;
@@ -241,6 +259,9 @@ function print(ran, reason, completed = false) {
     consoleErrors: consoleErrors.slice(0, 10),
     finalUrl,
     reason: reason || "",
+    // Whatever has resolved by now. The success path drains first; an error
+    // path may carry less, which is honest rather than wrong.
+    exchanges: __lcExchanges,
   }) + "\\n");
 }
 // A hung browser must not hold the build. Whatever was completed is still
@@ -284,6 +305,7 @@ try {
   page.setDefaultTimeout(4000);
   page.on("console", (m) => { if (m.type() === "error") consoleErrors.push(String(m.text()).slice(0, 200)); });
   page.on("pageerror", (e) => consoleErrors.push(String(e && e.message ? e.message : e).slice(0, 200)));
+${TRAFFIC_RECORDER_JS}
 
   const first = await page.goto(base + "/", { waitUntil: "domcontentloaded", timeout: 15000 });
   if (!first || !first.ok()) { print(false, "the preview did not load"); process.exit(0); }
@@ -324,6 +346,11 @@ try {
   }
 
   finalUrl = page.url();
+  // Drained before the report is written, and before the browser closes in the
+  // finally below: res.text() on a closed page fails. This is the path that
+  // matters, because a journey is the only thing here that makes the app POST,
+  // PUT and DELETE.
+${TRAFFIC_DRAIN_JS}
   print(true, "", results.length === steps.length);
 } catch (err) {
   print(started || results.length > 0, String(err && err.message ? err.message : err).slice(0, 200), false);

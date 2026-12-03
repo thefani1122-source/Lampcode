@@ -29,11 +29,12 @@ import { projectEnvVars } from "../db/schema.js";
 import { decrypt } from "../server/env-crypto.js";
 import type { FullstackFramework } from "../agents/prompt-builder.js";
 import { canReuseSandboxForFramework } from "./framework-compat.js";
-import { INTERACTION_SCRIPT, parseInteractionReport } from "../verify/interactions.js";
+import { INTERACTION_SCRIPT, parseInteractionReport, parseInteractionTraffic } from "../verify/interactions.js";
 import type { InteractionFinding } from "../verify/interactions.js";
 import { RENDER_SCRIPT, parseRenderReport } from "../verify/render.js";
 import { STORAGE_SCRIPT } from "../verify/storage-script.js";
 import { JOURNEY_SCRIPT, parseJourneyReport, type JourneyReport, type JourneyStep } from "../verify/journey.js";
+import type { Exchange } from "../verify/http-shape.js";
 import { parseStorageSnapshot, type StorageSnapshot } from "../verify/storage.js";
 import type { RenderReport } from "../verify/render.js";
 
@@ -1137,10 +1138,22 @@ export async function checkRender(
 export async function checkInteractions(
   projectId: string,
   routes: string[] = ["/"],
-): Promise<{ findings: InteractionFinding[]; ran: boolean; storage: StorageSnapshot }> {
+): Promise<{
+  findings: InteractionFinding[];
+  ran: boolean;
+  storage: StorageSnapshot;
+  /**
+   * The app's API traffic while its controls were operated.
+   *
+   * The probe is the only thing here that CLICKS, so it is the only place a
+   * POST or DELETE contract is ever observed from a page load alone. Recorded
+   * at no extra cost: the clicks were happening anyway.
+   */
+  traffic: Exchange[];
+}> {
   await awaitWarming(projectId);
   const sandbox = sandboxes.get(projectId);
-  if (!sandbox) return { findings: [], ran: false, storage: EMPTY_STORAGE };
+  if (!sandbox) return { findings: [], ran: false, storage: EMPTY_STORAGE, traffic: [] };
   try {
     const r = await runSandboxScriptWithJsonInput(
       sandbox, "lampcode-interact.mjs", INTERACTION_SCRIPT,
@@ -1151,10 +1164,15 @@ export async function checkInteractions(
     // rather than parsed together, so the findings line keeps the exact shape
     // parseInteractionReport already has cases for.
     const { report, storage } = splitInteractionStdout(r.stdout);
-    return { findings: parseInteractionReport(report), ran: true, storage };
+    return {
+      findings: parseInteractionReport(report),
+      ran: true,
+      storage,
+      traffic: parseInteractionTraffic(r.stdout),
+    };
   } catch (err) {
     logger.warn({ projectId, err }, "[e2b] interaction probe unavailable — controls remain unverified");
-    return { findings: [], ran: false, storage: EMPTY_STORAGE };
+    return { findings: [], ran: false, storage: EMPTY_STORAGE, traffic: [] };
   }
 }
 

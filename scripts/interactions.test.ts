@@ -100,7 +100,12 @@ ok("each entry records which route it came from", INTERACTION_SCRIPT.includes("r
 ok("the budget is spread across pages", INTERACTION_SCRIPT.includes("PER_ROUTE"));
 
 const shared = readFileSync(new URL("../src/agents/tools/shared.ts", import.meta.url), "utf8");
-const probeCall = shared.indexOf("const { findings, ran } = await checkInteractions(projectId, routes)");
+// Matched on the CALL, not on the destructuring: a first version pinned
+// `const { findings, ran } = ...` and broke the moment the probe started
+// returning its recorded traffic as well. The property being protected is the
+// ORDER — mark attempted only once the result is known — and the names of the
+// things destructured are no part of it.
+const probeCall = shared.indexOf("await checkInteractions(projectId, routes)");
 const markAttempted = shared.indexOf("ctx.interactionsProbed.value = true");
 ok("the probe is only marked attempted after its result is known", probeCall >= 0 && markAttempted > probeCall);
 ok("only a real run consumes the once-per-build attempt", shared.includes("if (ran) {") && shared.includes("ctx.interactionsProbed.value = true;"));

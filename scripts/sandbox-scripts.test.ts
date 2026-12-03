@@ -26,6 +26,7 @@ import { join } from "node:path";
 import { RENDER_SCRIPT } from "../src/verify/render.js";
 import { JOURNEY_SCRIPT } from "../src/verify/journey.js";
 import { STORAGE_BROWSER_SNIPPET } from "../src/verify/storage-script.js";
+import { INTERACTION_SCRIPT } from "../src/verify/interactions.js";
 import { ARCHIVE_EXTRACT_SCRIPT } from "../src/ingest/clone.js";
 
 let failures = 0;
@@ -51,6 +52,9 @@ try {
     // An IIFE evaluated in the browser rather than a module run by node, but
     // --check validates its syntax all the same, which is the point.
     { name: "STORAGE_BROWSER_SNIPPET", source: STORAGE_BROWSER_SNIPPET, sentinel: "indexedDb:" },
+    // The probe, with its storage snippet already bound in — which is the form
+    // that actually ships, so it is the form worth parsing.
+    { name: "INTERACTION_SCRIPT", source: INTERACTION_SCRIPT, sentinel: "clearTimeout(watchdog)" },
   ];
 
   for (const { name, source, sentinel } of jsScripts) {
@@ -79,9 +83,33 @@ try {
 
   // RENDER_SCRIPT's own job: it must still contain the recorder, which is the
   // part a truncation would take first since it was appended last.
-  for (const marker of ["resourceType()", "responseNotJson", "out.exchanges = exchanges"]) {
+  // The recorder is interpolated from traffic-recorder.ts, so these markers
+  // also prove the interpolation happened at all — an empty snippet would
+  // leave the host script valid and silently recording nothing.
+  for (const marker of ["resourceType()", "responseNotJson", "__lcExchanges", "__lcPending"]) {
     ok(`RENDER_SCRIPT still contains ${marker}`, RENDER_SCRIPT.includes(marker),
        "traffic recording is the newest part of this script and the first thing a truncation loses");
+  }
+  ok("RENDER_SCRIPT hands the recorded traffic out",
+     RENDER_SCRIPT.includes("out.exchanges = __lcExchanges"));
+
+  // All THREE browser scripts must record, not just the render sweep. The
+  // render sweep only ever sees page-load GETs; the journey and the probe are
+  // the only things that make the app POST, PUT and DELETE, which is where the
+  // contract bugs worth finding live. One shared snippet, so a missing marker
+  // here means an interpolation that silently did not happen.
+  for (const [name, source] of [
+    ["RENDER_SCRIPT", RENDER_SCRIPT],
+    ["JOURNEY_SCRIPT", JOURNEY_SCRIPT],
+    ["INTERACTION_SCRIPT", INTERACTION_SCRIPT],
+  ] as const) {
+    ok(`${name} attaches the recorder`, source.includes('res.request()') && source.includes("__lcPending.push"),
+       "the shared snippet is interpolated; an empty interpolation leaves valid JS that records nothing");
+    ok(`${name} declares the two arrays`, source.includes("let __lcExchanges = []"));
+    ok(`${name} drains the bodies before closing`, source.includes("Promise.allSettled(__lcPending)"));
+    ok(`${name} hands the traffic out somewhere`,
+       /out\.exchanges = __lcExchanges|exchanges: __lcExchanges|"TRAFFIC:" \+ JSON\.stringify\(__lcExchanges\)/.test(source),
+       "recorded and never reported is the same as not recorded");
   }
 
   // ── the Python the sandbox runs ─────────────────────────────────────────

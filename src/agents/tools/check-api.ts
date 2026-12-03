@@ -26,21 +26,25 @@ export const checkApiHandler: ToolHandler = async (
   _args: Record<string, unknown>,
   ctx: ToolExecutionContext,
 ) => {
-  const report = ctx.lastRender?.report ?? null;
-  if (!report) {
+  // The accumulator, not the last render: the three browser runs see different
+  // traffic and a contract needs all of it. Reading only the latest render
+  // would make a contract forget every mutation the moment a page is checked
+  // again.
+  const exchanges = ctx.apiTraffic?.value ?? [];
+  if (exchanges.length === 0 && ctx.lastRender?.report === undefined) {
     return (
       "No pages have been checked yet, so no traffic has been recorded. Call check_page first — " +
       "the requests are captured while it loads the pages, so this costs nothing extra."
     );
   }
-  const exchanges = report.exchanges ?? [];
   if (exchanges.length === 0) {
     return (
       "The pages were checked and the app made NO requests of its own backend while they loaded.\n" +
       "That is a fact, not a pass. Either this app genuinely has no backend calls, or the pages " +
       "that make them were never opened, or every call is behind an interaction nothing performed. " +
       "If it is supposed to load data, nothing here confirms that it does — check which route " +
-      "shows the data and make sure check_page visited it."
+      "shows the data and make sure check_page visited it, or drive the flow yourself with " +
+      "browser_interact, which records what it triggers."
     );
   }
   return formatApiContract(exchanges);

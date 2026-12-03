@@ -25,6 +25,8 @@ import { findApiProblems, formatApiContract, formatApiProblems } from "../src/ve
 import { parseRenderReport } from "../src/verify/render.js";
 import { checkApiHandler } from "../src/agents/tools/check-api.js";
 import type { ToolExecutionContext } from "../src/agents/tools.js";
+import { recordApiTraffic } from "../src/agents/api-traffic.js";
+import { readFileSync } from "node:fs";
 
 let failures = 0;
 function ok(name: string, condition: boolean, detail = ""): void {
@@ -270,14 +272,79 @@ ok("a 401 is not treated as a body disagreement",
      noTraffic.includes("NO requests") && noTraffic.includes("not a pass"), noTraffic);
   ok("and it says what to do about it", noTraffic.includes("check_page visited"), noTraffic);
 
+  // From the ACCUMULATOR, which is where check_api reads: a first version of
+  // this case handed the traffic in on lastRender and went stale the moment
+  // the three browser runs started pooling into one store.
   const withTraffic = await run({
-    lastRender: { report: {
-      routes: [], unreachable: [],
-      exchanges: [{ method: "GET", path: "/api/x", status: 200, responseNotJson: true }],
-    } },
+    lastRender: { report: { routes: [], unreachable: [] } },
+    apiTraffic: { value: [{ method: "GET", path: "/api/x", status: 200, responseNotJson: true }] },
   });
   ok("with traffic, it reports the contract and the problem",
      withTraffic.includes("PROBLEMS") && withTraffic.includes("not JSON"), withTraffic);
+}
+
+// ── the accumulator ──────────────────────────────────────────────────────
+// Three browser runs see three different kinds of traffic, and a contract
+// needs all of it: page loads give GETs, the journey and the interaction probe
+// are the only things that ever make the app POST, PUT or DELETE. Reading only
+// the latest run would make a contract forget every mutation the moment a page
+// is checked again.
+{
+  const ex = (n: number): Exchange => ({ method: "GET", path: `/api/${n}`, status: 200 });
+
+  const ctx: ToolExecutionContext = { apiTraffic: { value: [] } };
+  recordApiTraffic(ctx, [ex(1), ex(2)]);
+  recordApiTraffic(ctx, [ex(3)]);
+  ok("traffic from separate runs accumulates", ctx.apiTraffic!.value.length === 3);
+  recordApiTraffic(ctx, []);
+  ok("an empty run changes nothing", ctx.apiTraffic!.value.length === 3);
+
+  // A build that checks its pages ten times must not grow this ten times over.
+  const many: ToolExecutionContext = { apiTraffic: { value: [] } };
+  for (let i = 0; i < 20; i++) {
+    recordApiTraffic(many, Array.from({ length: 60 }, (_, k) => ex(i * 60 + k)));
+  }
+  ok("it is bounded however many runs happen", many.apiTraffic!.value.length === 400,
+     `${many.apiTraffic!.value.length} kept`);
+  // The OLDEST go, not the newest: later runs carry the mutations, and a
+  // page-load GET seen fifty times is the least useful record in the set.
+  ok("and the OLDEST are the ones dropped",
+     many.apiTraffic!.value[many.apiTraffic!.value.length - 1]!.path === "/api/1199",
+     many.apiTraffic!.value[many.apiTraffic!.value.length - 1]!.path);
+
+  // Must not throw on a path that never set one up.
+  let threw = false;
+  try { recordApiTraffic({}, [ex(1)]); } catch { threw = true; }
+  ok("no store is a no-op, not a crash", !threw);
+}
+
+// ── the chain, end to end ────────────────────────────────────────────────
+// Every link here is load-bearing and silent when broken: no store means
+// recordApiTraffic does nothing, no recorder call means nothing is stored, and
+// no reader means nothing is reported. Read as text because the dispatcher
+// cannot be imported outside the server process (CLAUDE.md #9).
+{
+  const read = (path: string): string =>
+    readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
+
+  const dispatcher = read("agents/dispatcher.ts");
+  ok("the dispatcher CREATES the store", /const apiTraffic: \{ value: Exchange\[\] \} = \{ value: \[\] \}/.test(dispatcher),
+     "without it every recorder call silently does nothing");
+  ok("and passes it into the tool context", /\n\s*apiTraffic,/.test(dispatcher));
+
+  const shared = read("agents/tools/shared.ts");
+  ok("the render sweep records its own traffic", shared.includes("recordApiTraffic(ctx, report.exchanges"));
+  ok("and the interaction probe's", shared.includes("recordApiTraffic(ctx, probeTraffic)"));
+  ok("the sweep warns from the ACCUMULATOR, not from one report",
+     shared.includes("formatApiProblems(ctx.apiTraffic?.value"),
+     "warning on the latest render alone would hide what the probe or a journey exposed");
+
+  const journeyTool = read("agents/tools/browser-interact.ts");
+  ok("the journey tool records too", journeyTool.includes("recordApiTraffic(ctx, report.exchanges"),
+     "a journey is the only place a POST, PUT or DELETE contract is observed");
+
+  const checkApi = read("agents/tools/check-api.ts");
+  ok("check_api reads the accumulator", checkApi.includes("ctx.apiTraffic?.value"));
 }
 
 console.log(failures === 0 ? "\nAll api-contract cases passed." : `\n${failures} case(s) failed.`);

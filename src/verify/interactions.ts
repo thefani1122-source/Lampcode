@@ -1,3 +1,6 @@
+import { TRAFFIC_DECLARE_JS, TRAFFIC_DRAIN_JS, TRAFFIC_RECORDER_JS } from "./traffic-recorder.js";
+import { parseExchangeList } from "./exchange-parse.js";
+import type { Exchange } from "./http-shape.js";
 import { STORAGE_BROWSER_SNIPPET } from "./storage-script.js";
 /**
  * What happened when the preview's controls were actually operated.
@@ -31,7 +34,8 @@ export type InteractionFinding = {
  * separate browser would start empty, so "a user action persisted something"
  * could never be observed from one.
  */
-const INTERACTION_BODY = String.raw`
+/** Exported only so scripts/sandbox-scripts.test.ts can parse it with node. */
+export const INTERACTION_BODY = String.raw`
 const entries = [];
 let browser;
 let printed = false;
@@ -41,6 +45,7 @@ const selector = 'button, a[href^="/"], form';
 const deadline = Date.now() + 45000;
 let PER_ROUTE = 12;
 let storageSnapshot = null;
+${TRAFFIC_DECLARE_JS}
 function mergeStorage(next) {
   if (!next || typeof next !== "object") return;
   if (!storageSnapshot) { storageSnapshot = next; return; }
@@ -62,6 +67,9 @@ function print() {
   // Second line, behind a marker, so the findings line keeps its exact shape
   // and parseInteractionReport stays untouched. Absent when nothing was read.
   if (storageSnapshot) process.stdout.write("STORAGE:" + JSON.stringify(storageSnapshot) + "\n");
+  // Third line, same reason as the second: the findings line keeps its exact
+  // shape and parseInteractionReport stays untouched.
+  if (__lcExchanges.length) process.stdout.write("TRAFFIC:" + JSON.stringify(__lcExchanges) + "\n");
 }
 // If Chromium itself stops responding, keep completed observations and mark
 // pending controls skipped. A killed command with no output proves nothing.
@@ -82,6 +90,7 @@ async function fingerprint(page) {
 async function open(context, route) {
   const page = await context.newPage();
   page.setDefaultTimeout(1500);
+${TRAFFIC_RECORDER_JS}
   const response = await page.goto(base + route, { waitUntil: "domcontentloaded", timeout: 8000 });
   if (!response || !response.ok()) throw new Error("preview did not load successfully");
   await page.waitForTimeout(300);
@@ -209,6 +218,10 @@ try {
 } catch {
   entries.push({ kind: "probe", label: "preview", changed: null, skipped: true, consoleErrors: [], reason: "browser or preview unavailable" });
 } finally {
+  // Drained before the browser closes and before print: res.text() on a
+  // closed page fails. This probe operates controls, so it is where a POST
+  // contract is observed at all.
+${TRAFFIC_DRAIN_JS}
   if (browser) await browser.close().catch(() => {});
   clearTimeout(watchdog);
   print();
@@ -313,4 +326,21 @@ export function formatInteractionsForUser(findings: InteractionFinding[]): strin
   const counts = new Map<InteractionKind, number>();
   for (const f of findings) counts.set(f.kind, (counts.get(f.kind) ?? 0) + 1);
   return ["Some controls need a closer look:", ...[...counts].map(([kind, count]) => `  • ${HUMAN[kind]} (${count})`), "A brief check can miss working behaviour, so these results need confirmation."];
+}
+
+/**
+ * The traffic the probe recorded, from its own marked line.
+ *
+ * A third marked line rather than a field on the findings, following the
+ * precedent the STORAGE line set in this same file: the first line keeps the
+ * exact shape parseInteractionReport expects, so adding this cannot break it.
+ */
+export function parseInteractionTraffic(stdout: string): Exchange[] {
+  const line = stdout.split("\n").find((l) => l.startsWith("TRAFFIC:"));
+  if (!line) return [];
+  try {
+    return parseExchangeList(JSON.parse(line.slice("TRAFFIC:".length)));
+  } catch {
+    return [];
+  }
 }

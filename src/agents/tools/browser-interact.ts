@@ -1,3 +1,4 @@
+import { recordApiTraffic } from "../api-traffic.js";
 import { runJourney } from "../../preview/e2b-service.js";
 import { formatJourney, hasJourneyForCurrentCode, parseJourney } from "../../verify/journey.js";
 import type { ToolHandler } from "./registry.js";
@@ -36,6 +37,10 @@ export const browserInteractHandler: ToolHandler = async (
   }
 
   const report = await runJourney(projectId, parsed.steps);
+  // A journey signs in, creates and deletes, so this is the richest contract
+  // evidence a build ever produces — and the only place a POST, PUT or DELETE
+  // shape is observed unless the interaction probe happened to click one.
+  recordApiTraffic(ctx, report.exchanges ?? []);
   if (ctx.journeyEvidence) {
     ctx.journeyEvidence.value = {
       steps: parsed.steps,
