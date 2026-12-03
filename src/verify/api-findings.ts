@@ -3,6 +3,7 @@ import {
   buildContract,
   formatShape,
   mergeShapes,
+  templatePath,
   type Exchange,
   type ObservedEndpoint,
   type Shape,
@@ -178,6 +179,74 @@ const MAX_REPORTED_ENDPOINTS = 25;
  * buried under thirty endpoints of correct schema is a report nobody reads to
  * the end, and this one is read by a model with a bounded context.
  */
+/**
+ * Endpoints the backend declares that no recorded call ever touched.
+ *
+ * This closes the one hole in everything else on this page: the observed
+ * contract is built from traffic that really happened, which means it is silent
+ * about every endpoint that did not. A silence reads as approval, and that is
+ * the whole problem — "the API checks passed" is heard as "the API is fine",
+ * when in fact three of its eight routes were never called once.
+ *
+ * Deliberately NOT the same question as `orphan-endpoint` in wiring.ts. That
+ * one asks whether any frontend CODE calls the route, and a no means the route
+ * is dead or a feature was never wired. This asks whether any REQUEST reached
+ * it while the checks ran, and a no means only that nothing here knows anything
+ * about it — the code may call it on a page the sweep never opened, behind a
+ * login it could not pass, or in a branch nothing took.
+ *
+ * So the finding is not "this is broken". It is "this was not looked at", which
+ * is a fact worth reporting precisely because it is otherwise invisible.
+ */
+export function neverExercised(
+  declared: readonly string[],
+  exchanges: readonly Exchange[],
+): string[] {
+  const touched = new Set<string>();
+  for (const exchange of exchanges) {
+    const norm = templatePath(exchange.path);
+    touched.add(norm);
+    // A backend mounting under a prefix declares "/todos" while the client
+    // calls "/api/todos". Both spellings count as touched, the same allowance
+    // wiring.ts makes, so a correct app is not reported.
+    if (norm.startsWith("/api/")) touched.add(norm.slice(4));
+    else touched.add(`/api${norm}`);
+  }
+  const out: string[] = [];
+  for (const route of declared) {
+    const norm = templatePath(route);
+    if (touched.has(norm)) continue;
+    if (norm.startsWith("/api/") && touched.has(norm.slice(4))) continue;
+    if (!norm.startsWith("/api") && touched.has(`/api${norm}`)) continue;
+    if (!out.includes(route)) out.push(route);
+  }
+  return out;
+}
+
+/**
+ * Printed whether or not there are any, because the count IS the message. A
+ * report that lists six exercised endpoints and says nothing about the two it
+ * never reached is the report that gets misread.
+ */
+export function formatCoverage(
+  declared: readonly string[],
+  exchanges: readonly Exchange[],
+): string {
+  if (declared.length === 0) return "";
+  const missed = neverExercised(declared, exchanges);
+  const reached = declared.length - missed.length;
+  if (missed.length === 0) {
+    return `COVERAGE: all ${declared.length} declared endpoint(s) were called at least once, so everything above is about real traffic.`;
+  }
+  return [
+    `COVERAGE: ${reached} of ${declared.length} declared endpoint(s) were called. Everything above ` +
+    `is silent about the other ${missed.length}, which no recorded request ever reached:`,
+    ...missed.map((route) => `  - ${route} — NOT EXERCISED, so nothing here says whether it works`),
+    `To reach them, drive the UI that calls them (browser_interact), or read their handlers. Do ` +
+    `not report the API as checked while this list is non-empty.`,
+  ].join("\n");
+}
+
 export function formatApiContract(exchanges: Exchange[]): string {
   if (exchanges.length === 0) {
     return (

@@ -2,9 +2,11 @@ import {
   compareDeclaredObserved,
   formatApiContract,
   formatContractMismatches,
+  formatCoverage,
 } from "../../verify/api-findings.js";
 import { buildContract } from "../../verify/http-shape.js";
 import { declaredApiShapes } from "../../verify/declared-shape.js";
+import { backendEndpoints } from "../../verify/wiring.js";
 import { analysisFiles } from "../analysis-files.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
@@ -72,6 +74,26 @@ export const checkApiHandler: ToolHandler = async (
   try {
     const files = analysisFiles(ctx);
     if (Object.keys(files).length > 0) {
+      // ── COVERAGE: the endpoints no recorded call ever reached ───────────
+      // Everything above is built from traffic that happened, so it is silent
+      // about every endpoint that did not — and a silence reads as approval.
+      // "The API checks passed" gets heard as "the API is fine" when three of
+      // eight routes were never called once. Printed either way, because the
+      // count is the message.
+      //
+      // A different question from wiring.ts's `orphan-endpoint`, which asks
+      // whether any frontend CODE calls the route. This asks whether any
+      // REQUEST reached it while the checks ran.
+      const declared: string[] = [];
+      for (const [path, content] of Object.entries(files)) {
+        if (!/\.(?:[cm]?tsx?|[cm]?jsx?)$/i.test(path)) continue;
+        for (const endpoint of backendEndpoints(content)) {
+          if (!declared.includes(endpoint)) declared.push(endpoint);
+        }
+      }
+      const coverage = formatCoverage(declared, exchanges);
+      if (coverage !== "") parts.push(coverage);
+
       const mismatches = compareDeclaredObserved(
         declaredApiShapes(files, ctx.projectId),
         buildContract(exchanges),

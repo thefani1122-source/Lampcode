@@ -52,7 +52,9 @@ export type FrameworkKind =
   | "query-in-loop"
   | "credentialed-wildcard-cors"
   // ── FastAPI: the event loop ──────────────────────────────────────────────
-  | "blocking-call-in-async";
+  | "blocking-call-in-async"
+  // ── The write path nothing can safely probe ──────────────────────────────
+  | "unvalidated-write";
 
 export type FrameworkFinding = {
   kind: FrameworkKind;
@@ -713,6 +715,105 @@ function pyCredentialedWildcardCors(path: string, content: string): FrameworkFin
   return [];
 }
 
+
+// ───────────────────────────────────────────────────────────────────────────
+// The write path, which nothing here is allowed to probe
+// ───────────────────────────────────────────────────────────────────────────
+
+/**
+ * A POST/PUT/PATCH handler that reads the request body, writes it to storage,
+ * and validates nothing.
+ *
+ * This rule exists to close a hole that is otherwise permanent. `check_inputs`
+ * fuzzes GET only, on purpose: a POST fuzz against a generated app could fire
+ * an email, call a webhook or start a payment, and a PUT or DELETE would
+ * destroy the rows a later check depends on. So the report says POST and PUT
+ * validation is UNVERIFIED — truthfully, and every single time, which after a
+ * while is just a sentence people skim.
+ *
+ * Reading the handler is the one instrument that reaches the write path without
+ * touching it. It cannot tell you that validation is CORRECT. It can tell you
+ * that there is none at all, which is the common case and the one that matters:
+ * the handler takes whatever arrived and puts it in the database, so a missing
+ * required field becomes a null row, a string where a number belongs becomes a
+ * type error three screens away, and an extra field the client invented becomes
+ * a column nobody declared.
+ *
+ * "likely", because it rests on the ABSENCE of validation in this file, and a
+ * shared middleware or a schema applied at the router would not be visible
+ * here.
+ */
+const VALIDATION_RE = new RegExp([
+  String.raw`\b(?:safeParse|parseAsync|safeParseAsync)\s*\(`,
+  String.raw`\bz\s*\.\s*(?:object|string|number|array|coerce)\b`,
+  String.raw`\b(?:Joi|joi|yup|valibot|v)\s*\.\s*object\b`,
+  String.raw`\bvalidationResult\s*\(`,
+  String.raw`\b(?:body|checkSchema|param|query)\s*\(\s*["'][^"']+["']\s*\)\s*\.`,
+  String.raw`\bzValidator\s*\(`,
+  String.raw`\bajv\b|\bTypeCompiler\b|\bassertType\b`,
+  String.raw`\bschema\s*\.\s*parse\s*\(`,
+].join("|"));
+
+/** A hand-written check is validation too, and a rule that ignored it would be
+ *  wrong about every app that does it the plain way. */
+const MANUAL_CHECK_RE = new RegExp([
+  String.raw`\bif\s*\(\s*!\s*\w+(?:\.\w+)*\s*\)`,               // if (!name)
+  String.raw`\btypeof\s+\w+(?:\.\w+)*\s*!==?\s*["']`,              // typeof x !== "string"
+  String.raw`\bNumber\.isFinite\s*\(|\bisNaN\s*\(`,
+  String.raw`\bstatus\s*\(\s*(?:400|422)\s*\)`,                    // answers a 4xx
+  String.raw`\b(?:400|422)\s*,`,                                       // new AppError(400, …)
+].join("|"));
+
+const WRITE_TO_STORAGE_RE =
+  /\.(?:insert|insertMany|update|updateOne|updateMany|upsert|create|createMany|save|set|put|add|execute|query)\s*\(|\bINSERT\s+INTO\b|\bUPDATE\s+\w+\s+SET\b/i;
+const READS_BODY_RE =
+  /\b(?:req|request|ctx\.req)\s*\.\s*body\b|await\s+(?:req|request|c)\s*\.\s*(?:json|parseBody|formData)\s*\(/;
+
+const NEXT_WRITE_HANDLER_RE =
+  /\bexport\s+(?:async\s+)?function\s+(POST|PUT|PATCH)\b|\bexport\s+const\s+(POST|PUT|PATCH)\s*=/;
+
+function unvalidatedWrite(
+  path: string,
+  content: string,
+  source: ts.SourceFile,
+  registrations: readonly Registration[],
+): FrameworkFinding[] {
+  // Is this a write endpoint at all?
+  const expressWrites = registrations.filter(
+    (r) => r.form === "route" && (r.method === "post" || r.method === "put" || r.method === "patch"),
+  );
+  const nextWrite = NEXT_WRITE_HANDLER_RE.exec(content);
+  if (expressWrites.length === 0 && nextWrite === null) return [];
+
+  if (!READS_BODY_RE.test(content)) return [];
+  if (!WRITE_TO_STORAGE_RE.test(content)) return [];
+  if (VALIDATION_RE.test(content) || MANUAL_CHECK_RE.test(content)) return [];
+
+  const line = expressWrites[0]?.line
+    ?? (nextWrite ? source.getLineAndCharacterOfPosition(nextWrite.index).line + 1 : 1);
+  const what = expressWrites.length > 0
+    ? `${expressWrites[0]!.method.toUpperCase()} ${expressWrites[0]!.routePath ?? "(path not literal)"}`
+    : `the ${nextWrite?.[1] ?? nextWrite?.[2] ?? "POST"} handler`;
+
+  return [{
+    kind: "unvalidated-write",
+    path,
+    line,
+    confidence: "likely",
+    detail:
+      `${what} reads the request body and writes it to storage without validating it — no schema ` +
+      `parse, and no hand-written check or 4xx anywhere in this file. Whatever arrives is what ` +
+      `gets stored: a missing required field becomes a null row, a string where a number belongs ` +
+      `becomes a type error three screens away, and a field the client invented is persisted ` +
+      `unexamined. This is worth reading carefully because it is the ONE thing no probe here can ` +
+      `test for you — check_inputs fuzzes GET only, on purpose, since a POST fuzz against this ` +
+      `app could fire an email, call a webhook or start a payment, and a PUT could destroy the ` +
+      `rows the other checks depend on. Parse the body into a schema (zod, Joi, pydantic) as the ` +
+      `first statement of the handler and answer 400 when it fails. (Reported as "likely": a ` +
+      `shared validation middleware applied at the router would not be visible from this file.)`,
+  }];
+}
+
 // ───────────────────────────────────────────────────────────────────────────
 
 const SEVERITY: Record<FrameworkKind, number> = {
@@ -725,6 +826,7 @@ const SEVERITY: Record<FrameworkKind, number> = {
   "credentialed-wildcard-cors": 6,
   "query-in-loop": 7,
   "blocking-call-in-async": 8,
+  "unvalidated-write": 9,
 };
 
 /**
@@ -761,6 +863,7 @@ export function findFrameworkGaps(files: Record<string, string>): FrameworkFindi
       found.push(...errorHandlerFirst(path, registrations));
       found.push(...routeBeforeAuth(path, registrations));
     }
+    found.push(...unvalidatedWrite(path, content, source, registrations));
 
     found.push(...queryInLoop(path, source));
     found.push(...credentialedWildcardCors(path, source));
@@ -794,8 +897,8 @@ export function formatFrameworkGaps(findings: readonly FrameworkFinding[]): stri
   if (findings.length === 0) {
     return (
       "No framework rule findings. Checked: the Next.js server/client boundary, Express " +
-      "middleware ordering, one-query-per-iteration, credentialed wildcard CORS, and blocking " +
-      "calls in async FastAPI routes."
+      "middleware ordering, one-query-per-iteration, credentialed wildcard CORS, blocking " +
+      "calls in async FastAPI routes, and whether write handlers validate their body."
     );
   }
   const lines = [
