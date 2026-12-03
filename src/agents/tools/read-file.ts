@@ -1,7 +1,8 @@
 import { readProjectFile } from "../../preview/e2b-service.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
-import { NOT_READY, isNoSandbox, analysisFiles } from "./shared.js";
+import { NOT_READY, isNoSandbox } from "./shared.js";
+import { analysisFiles } from "../analysis-files.js";
 export const readFileHandler: ToolHandler = async (args: Record<string, unknown>, ctx: ToolExecutionContext) => {
   const projectId = ctx.projectId!;
 

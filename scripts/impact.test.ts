@@ -128,7 +128,12 @@ if (failures > 0) {
 
   // The name above means nothing unless analysisFiles composes the live set.
   {
-    const shared = readFileSync(new URL("../src/agents/tools/shared.js".replace(".js", ".ts"), import.meta.url), "utf8");
+    // analysisFiles lives in src/agents/analysis-files.ts, not in tools/shared.ts:
+    // it was moved there so it can be imported without dragging in
+    // e2b-service, whose Redis client keeps the event loop alive and makes any
+    // importer hang at EXIT unless it calls process.exit (measured 2026-12-03 —
+    // a more exact statement of CLAUDE.md trap #9, which says only "hangs").
+    const shared = readFileSync(new URL("../src/agents/analysis-files.ts", import.meta.url), "utf8");
     const fn = /export function analysisFiles\([\s\S]*?\n\}/.exec(shared)?.[0] ?? "";
     ok("analysisFiles is still the one place that decides", fn !== "");
     ok("and it composes projectFiles, generatedFiles and deletedFiles",

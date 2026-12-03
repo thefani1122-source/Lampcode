@@ -1,6 +1,8 @@
+import type { DeclaredEndpoint } from "./declared-shape.js";
 import {
   buildContract,
   formatShape,
+  mergeShapes,
   type Exchange,
   type ObservedEndpoint,
   type Shape,
@@ -195,7 +197,12 @@ export function formatApiContract(exchanges: Exchange[]): string {
     lines.push("", `PROBLEMS (${findings.length}):`);
     for (const finding of findings) lines.push(`- ${finding.endpoint} ${finding.detail}.`);
   } else {
-    lines.push("", "No contract problems found in the traffic that actually happened.");
+    lines.push(
+      "",
+      "No problems in the traffic ITSELF — every call returned a success status, JSON, and the " +
+      "same shape each time. That is a narrower claim than it looks: whether those shapes are " +
+      "what the client expects is a separate question, answered above when it could be.",
+    );
   }
 
   lines.push("", "THE CONTRACT, as the running app actually behaved:");
@@ -253,5 +260,259 @@ export function formatApiProblems(exchanges: Exchange[]): string {
     lines.push(`- … ${findings.length - shown.length} more; call check_api for all of them.`);
   }
   lines.push("Call check_api for the full observed contract, including the shapes.");
+  return lines.join("\n");
+}
+
+// ── what the CLIENT believes, against what the server sent ────────────────
+
+export type MismatchKind =
+  | "missing-field"
+  | "wrong-structure"
+  | "wrong-type"
+  | "nullable-in-practice"
+  | "never-exercised";
+
+export interface ContractMismatch {
+  kind: MismatchKind;
+  endpoint: string;
+  fn: string;
+  /** Where in the body, as a path: "[].bike.make". "" means the body itself. */
+  at: string;
+  detail: string;
+}
+
+/** A shape about which nothing was claimed or observed. */
+function isUnknown(shape: Shape): boolean {
+  return shape.kind === "scalar" && shape.types.length === 0;
+}
+
+function keysOf(shape: Shape): string[] {
+  return shape.kind === "object" ? Object.keys(shape.fields).sort() : [];
+}
+
+function describe(shape: Shape): string {
+  switch (shape.kind) {
+    case "array": return "a list";
+    case "object": return `an object with ${keysOf(shape).join(", ") || "no keys"}`;
+    case "union": return "several different structures";
+    case "scalar": return shape.types.length ? shape.types.join("|") : "nothing knowable";
+  }
+}
+
+/** Most mismatches reported for one endpoint, so one bad type cannot flood. */
+const MAX_PER_ENDPOINT = 8;
+
+/**
+ * Walk a declared shape against an observed one.
+ *
+ * Silence is the default. Anything unknown on either side is skipped, an
+ * optional declared field absent from the response is correct rather than
+ * missing, and an empty observed list says nothing about its rows. The point
+ * is a small number of findings a model can act on, not a diff.
+ */
+function diffShapes(
+  declared: Shape,
+  observed: Shape,
+  at: string,
+  push: (kind: MismatchKind, at: string, detail: string) => void,
+): void {
+  if (isUnknown(declared) || isUnknown(observed)) return;
+
+  // A union on either side is not compared structurally: `A | B` against one
+  // observed structure produces noise, not findings. Scalars still are.
+  if (declared.kind === "union" || observed.kind === "union") {
+    if (declared.kind === "scalar" && observed.kind === "union") {
+      const scalars = observed.options.filter((o) => o.kind === "scalar");
+      if (scalars.length === observed.options.length) {
+        const types = new Set(scalars.flatMap((o) => (o as { types: string[] }).types));
+        if (!declared.types.some((t) => types.has(t))) {
+          push("wrong-type", at, `is declared ${declared.types.join("|")} and came back ${[...types].sort().join("|")}`);
+        }
+      }
+    }
+    return;
+  }
+
+  if (declared.kind === "array" && observed.kind === "array") {
+    // An empty list tells us nothing about a row, which is honest silence and
+    // is reported separately as `empty-only`.
+    if (observed.items !== null && declared.items !== null) {
+      diffShapes(declared.items, observed.items, `${at}[]`, push);
+    }
+    return;
+  }
+
+  if (declared.kind === "object" && observed.kind === "object") {
+    for (const [name, field] of Object.entries(declared.fields)) {
+      const optional = field.present < declared.samples;
+      const got = observed.fields[name];
+      if (!got) {
+        if (!optional) {
+          push(
+            "missing-field",
+            at ? `${at}.${name}` : name,
+            `is read by the client and was NOT in the response (it has ${keysOf(observed).join(", ") || "no keys"})`,
+          );
+        }
+        continue;
+      }
+      // Declared required, observed in only some samples: the client reads it
+      // unconditionally and will find it undefined on the others.
+      if (!optional && got.present < observed.samples) {
+        push(
+          "missing-field",
+          at ? `${at}.${name}` : name,
+          `is read unconditionally by the client but was absent from ${observed.samples - got.present} of ${observed.samples} response(s)`,
+        );
+      }
+      diffShapes(field.shape, got.shape, at ? `${at}.${name}` : name, push);
+    }
+    return;
+  }
+
+  if (declared.kind === "scalar" && observed.kind === "scalar") {
+    const declaredNullable = declared.types.includes("null");
+    // `null` is compared on its own above, so it is excluded here: a field
+    // declared `string` and observed `string|null` is a nullability finding,
+    // not a type mismatch, and reporting both would say the same thing twice.
+    const observedTypes: string[] = observed.types.filter((t) => t !== "null");
+    const declaredTypes: string[] = declared.types.filter((t) => t !== "null");
+    if (!declaredNullable && observed.types.includes("null")) {
+      push("nullable-in-practice", at, "is not declared nullable and came back null");
+    }
+    if (
+      declaredTypes.length > 0 && observedTypes.length > 0 &&
+      !declaredTypes.some((t) => observedTypes.includes(t))
+    ) {
+      push("wrong-type", at, `is declared ${declaredTypes.join("|")} and came back ${observedTypes.join("|")}`);
+    }
+    return;
+  }
+
+  // Different KINDS entirely. This is the headline case: a client typed
+  // `Promise<Rider[]>` against a backend answering `{ results: [...] }`.
+  push(
+    "wrong-structure",
+    at,
+    `the client expects ${describe(declared)} and the response was ${describe(observed)}`,
+  );
+}
+
+/**
+ * Compare every client wrapper against the traffic its endpoint produced.
+ *
+ * Matched on METHOD and templated path, which both sides produce in the same
+ * form — the client's `${API_BASE}/api/riders/${id}` and the observed
+ * `/api/riders/42` both become `/api/riders/:id`.
+ */
+export function compareDeclaredObserved(
+  declared: DeclaredEndpoint[],
+  endpoints: ObservedEndpoint[],
+): ContractMismatch[] {
+  const observedByKey = new Map<string, ObservedEndpoint>();
+  for (const endpoint of endpoints) observedByKey.set(`${endpoint.method} ${endpoint.path}`, endpoint);
+
+  const out: ContractMismatch[] = [];
+  for (const client of declared) {
+    const name = `${client.method} ${client.path}`;
+    const observed = observedByKey.get(name);
+
+    if (!observed) {
+      out.push({
+        kind: "never-exercised", endpoint: name, fn: client.fn, at: "",
+        detail:
+          `the client calls this and nothing in this build ever did, so its contract is ` +
+          `UNVERIFIED — exercise the page or flow that uses it before trusting it`,
+      });
+      continue;
+    }
+    // No declared return type: nothing to compare, and guessing from the
+    // call site would be the inference this avoids.
+    if (client.shape === null) continue;
+
+    const success = Object.entries(observed.responses)
+      .filter(([status]) => Number(status) >= 200 && Number(status) < 300)
+      .map(([, shape]) => shape);
+    if (success.length === 0) continue; // never succeeded; reported on its own
+
+    let merged = success[0]!;
+    for (const shape of success.slice(1)) merged = mergeShapes(merged, shape);
+
+    let count = 0;
+    diffShapes(client.shape, merged, "", (kind, at, detail) => {
+      if (count >= MAX_PER_ENDPOINT) return;
+      count++;
+      out.push({ kind, endpoint: name, fn: client.fn, at, detail });
+    });
+  }
+  return out;
+}
+
+/** Most mismatches shown, so one broken type cannot fill the report. */
+const MAX_REPORTED_MISMATCHES = 20;
+
+/** The client-vs-server comparison, written for the model that has to act. */
+export function formatContractMismatches(mismatches: ContractMismatch[]): string {
+  if (mismatches.length === 0) return "";
+  const real = mismatches.filter((m) => m.kind !== "never-exercised");
+  const unexercised = mismatches.filter((m) => m.kind === "never-exercised");
+  const lines: string[] = [];
+
+  if (real.length > 0) {
+    lines.push(
+      `WHAT THE CLIENT EXPECTS AND THE SERVER DID NOT SEND (${real.length}):`,
+      "These are the mismatches no other check can see: the page renders, the types compile" +
+      " (client and server are separate programs) and the tests pass (they import their module" +
+      " rather than going over HTTP).",
+    );
+    for (const m of real.slice(0, MAX_REPORTED_MISMATCHES)) {
+      const where = m.at === "" ? "the body" : m.at;
+      lines.push(`- ${m.endpoint} (${m.fn}): ${where} ${m.detail}.`);
+    }
+    if (real.length > MAX_REPORTED_MISMATCHES) {
+      lines.push(`- … ${real.length - MAX_REPORTED_MISMATCHES} more.`);
+    }
+  }
+
+  if (unexercised.length > 0) {
+    if (lines.length > 0) lines.push("");
+    lines.push(
+      `DECLARED BUT NEVER CALLED (${unexercised.length}) — unverified, not broken:`,
+      ...unexercised.slice(0, MAX_REPORTED_MISMATCHES).map((m) => `- ${m.endpoint} (${m.fn})`),
+    );
+    if (unexercised.length > MAX_REPORTED_MISMATCHES) {
+      lines.push(`- … ${unexercised.length - MAX_REPORTED_MISMATCHES} more.`);
+    }
+  }
+  return lines.join("\n");
+}
+
+/** Client mismatches shown inline with the render check. */
+const MAX_INLINE_MISMATCHES = 3;
+
+/**
+ * The client-versus-server summary that rides along with check_page.
+ *
+ * Short on purpose, and it names check_api rather than repeating it: a build
+ * must not be able to finish without having seen that its frontend reads
+ * fields its backend does not send, but the full comparison belongs behind a
+ * tool the model calls when it wants to act on it.
+ *
+ * Returns "" when there is nothing to say, so a caller can append it blindly.
+ */
+export function formatClientMismatchWarning(mismatches: ContractMismatch[]): string {
+  const real = mismatches.filter((m) => m.kind !== "never-exercised");
+  if (real.length === 0) return "";
+  const lines = [
+    `The frontend's own types disagree with ${new Set(real.map((m) => m.endpoint)).size} of its ` +
+    `endpoint(s) — it reads what the backend did not send:`,
+  ];
+  for (const m of real.slice(0, MAX_INLINE_MISMATCHES)) {
+    lines.push(`- ${m.endpoint} (${m.fn}): ${m.at === "" ? "the body" : m.at} ${m.detail}.`);
+  }
+  if (real.length > MAX_INLINE_MISMATCHES) {
+    lines.push(`- … ${real.length - MAX_INLINE_MISMATCHES} more.`);
+  }
+  lines.push("Call check_api for all of them with the shapes on both sides.");
   return lines.join("\n");
 }

@@ -21,7 +21,15 @@ import {
   templatePath,
   type Exchange,
 } from "../src/verify/http-shape.js";
-import { findApiProblems, formatApiContract, formatApiProblems } from "../src/verify/api-findings.js";
+import {
+  compareDeclaredObserved,
+  findApiProblems,
+  formatApiContract,
+  formatApiProblems,
+  formatClientMismatchWarning,
+  formatContractMismatches,
+} from "../src/verify/api-findings.js";
+import { declaredApiShapes } from "../src/verify/declared-shape.js";
 import { parseRenderReport } from "../src/verify/render.js";
 import { checkApiHandler } from "../src/agents/tools/check-api.js";
 import type { ToolExecutionContext } from "../src/agents/tools.js";
@@ -335,9 +343,19 @@ ok("a 401 is not treated as a body disagreement",
   const shared = read("agents/tools/shared.ts");
   ok("the render sweep records its own traffic", shared.includes("recordApiTraffic(ctx, report.exchanges"));
   ok("and the interaction probe's", shared.includes("recordApiTraffic(ctx, probeTraffic)"));
+  // Asserted as a PROPERTY, not as the exact call text. This is the third of
+  // my own assertions in this work to pin source text and then break on a
+  // harmless refactor, so: the sweep must reach the accumulator and must not
+  // warn from one render's exchanges, whatever the intermediate variable is
+  // called.
   ok("the sweep warns from the ACCUMULATOR, not from one report",
-     shared.includes("formatApiProblems(ctx.apiTraffic?.value"),
+     shared.includes("ctx.apiTraffic?.value") &&
+     /formatApiProblems\(/.test(shared) &&
+     !/formatApiProblems\(report\.exchanges/.test(shared),
      "warning on the latest render alone would hide what the probe or a journey exposed");
+  ok("and it compares the client's types against that same traffic",
+     /compareDeclaredObserved\(/.test(shared) && /declaredApiShapes\(/.test(shared),
+     "the render check is where a build cannot avoid seeing this");
 
   const journeyTool = read("agents/tools/browser-interact.ts");
   ok("the journey tool records too", journeyTool.includes("recordApiTraffic(ctx, report.exchanges"),
@@ -345,6 +363,210 @@ ok("a 401 is not treated as a body disagreement",
 
   const checkApi = read("agents/tools/check-api.ts");
   ok("check_api reads the accumulator", checkApi.includes("ctx.apiTraffic?.value"));
+}
+
+// ── WHAT THE CLIENT DECLARED IT EXPECTS ──────────────────────────────────
+// Read from the client's own return types, which the prompt already insists on
+// (API_BASE_CONTRACT), so the expectation is written down rather than inferred
+// by chasing property accesses through components.
+{
+  const TYPES = `export interface Rider {
+  id: number
+  name: string
+  email?: string
+  bike: { make: string; year: number }
+  tags: string[]
+}
+export type RiderList = Rider[]
+export interface Node { id: number; child: Node }
+`;
+  const api = (body: string): Record<string, string> => ({
+    "src/lib/types.ts": TYPES,
+    "src/lib/api.ts": `import type { Rider, RiderList, Node } from "./types"\nconst API_BASE = ''\n${body}`,
+  });
+  const only = (body: string, key: string) => declaredApiShapes(api(body), key);
+  const one = (body: string, key: string) => only(body, key)[0];
+
+  {
+    const d = one(`export async function getRiders(): Promise<Rider[]> {
+  const r = await fetch(API_BASE + '/api/riders'); return r.json()
+}`, "d1")!;
+    ok("the prescribed pattern is read", d.fn === "getRiders" && d.method === "GET" && d.path === "/api/riders",
+       JSON.stringify(d));
+    ok("and the type is expanded in full, optionals and nesting included",
+       formatShape(d.shape!) === "{ bike: { make: string, year: number }, email?: string, id: number, name: string, tags: string[] }[]",
+       formatShape(d.shape!));
+  }
+
+  ok("a template path becomes the same thing an observed path does",
+     one(`export async function g(id: number): Promise<Rider> {
+  const r = await fetch(\`\${API_BASE}/api/riders/\${id}\`); return r.json()
+}`, "d2")!.path === "/api/riders/:id");
+
+  // A real bug, found by running this: `+ id` produced "/api/riders/" and so
+  // matched no observed endpoint, which reported every by-id wrapper as
+  // "never called" while its traffic sat right there.
+  ok("a CONCATENATED id becomes :id too, not an empty segment",
+     one(`export async function g(id: number): Promise<Rider> {
+  const r = await fetch(API_BASE + '/api/riders/' + id); return r.json()
+}`, "d3")!.path === "/api/riders/:id",
+     one(`export async function g(id: number): Promise<Rider> {
+  const r = await fetch(API_BASE + '/api/riders/' + id); return r.json()
+}`, "d3b")!.path);
+
+  ok("the method comes from the options object",
+     one(`export async function c(): Promise<Rider> {
+  const r = await fetch(API_BASE + '/api/riders', { method: 'post', body: '{}' }); return r.json()
+}`, "d4")!.method === "POST");
+
+  ok("a type alias resolves",
+     formatShape(one(`export async function l(): Promise<RiderList> {
+  const r = await fetch(API_BASE + '/api/l'); return r.json()
+}`, "d5")!.shape!).endsWith("[]"));
+
+  ok("no declared return type is reported as null, not guessed",
+     one(`export async function u() {
+  const r = await fetch(API_BASE + '/api/u'); return r.json()
+}`, "d6")!.shape === null);
+
+  ok("a call to another host is not an endpoint of this app",
+     only(`export async function x(): Promise<string> {
+  const r = await fetch('https://example.com/thing'); return r.text()
+}`, "d7").length === 0);
+
+  ok("Array<T> is a list",
+     formatShape(one(`export async function a(): Promise<Array<Rider>> {
+  const r = await fetch(API_BASE + '/api/a'); return r.json()
+}`, "d8")!.shape!).endsWith("[]"));
+
+  ok("Partial<T> makes every field optional",
+     formatShape(one(`export async function p(): Promise<Partial<Rider>> {
+  const r = await fetch(API_BASE + '/api/p'); return r.json()
+}`, "d9")!.shape!).includes("id?: number"));
+
+  // Record's KEYS are not knowable, so nothing can be compared field by field
+  // and claiming otherwise would invent findings.
+  ok("Record<K,V> is honestly unknown",
+     formatShape(one(`export async function r2(): Promise<Record<string, number>> {
+  const r = await fetch(API_BASE + '/api/r'); return r.json()
+}`, "d10")!.shape!) === "unknown");
+
+  ok("a recursive type terminates instead of hanging",
+     formatShape(one(`export async function n(): Promise<Node> {
+  const r = await fetch(API_BASE + '/api/n'); return r.json()
+}`, "d11")!.shape!).includes("child"));
+
+  ok("a union of literals is a scalar",
+     formatShape(one(`export async function s(): Promise<'a' | 'b'> {
+  const r = await fetch(API_BASE + '/api/s'); return r.json()
+}`, "d12")!.shape!) === "string");
+
+  // A helper's URL must not be attributed to its caller's return type.
+  ok("a nested function's fetch is not credited to the outer one",
+     only(`export async function outer(): Promise<Rider> {
+  const inner = async () => { const q = await fetch(API_BASE + '/api/inner'); return q.json() }
+  return (await inner()) as Rider
+}`, "d13").every((d) => d.path !== "/api/inner" || d.fn !== "outer"));
+}
+
+// ── THE COMPARISON THAT CATCHES THE BUG ──────────────────────────────────
+// Corrects the obvious pairing. Declared-vs-observed is nearly worthless:
+// observed IS the result of running declared, so they cannot meaningfully
+// disagree. Client-vs-observed is where apps break.
+{
+  const client = (ret: string, path = "/api/x"): Record<string, string> => ({
+    "src/lib/api.ts":
+      `const API_BASE = ''\nexport async function get(): Promise<${ret}> {\n` +
+      `  const r = await fetch(API_BASE + '${path}'); return r.json()\n}\n`,
+  });
+  const compare = (ret: string, body: unknown, key: string, status = 200) =>
+    compareDeclaredObserved(
+      declaredApiShapes(client(ret), key),
+      buildContract([{ method: "GET", path: "/api/x", status, responseBody: body }]),
+    );
+  const kinds = (ret: string, body: unknown, key: string) => compare(ret, body, key).map((m) => m.kind);
+
+  // THE headline case.
+  const wrapped = compare("{ id: number }[]", { results: [{ id: 1 }] }, "c1");
+  ok("a client expecting a list from a server sending an object is caught",
+     wrapped.some((m) => m.kind === "wrong-structure"), JSON.stringify(wrapped));
+  ok("and it says what each side had",
+     (wrapped.find((m) => m.kind === "wrong-structure")?.detail ?? "").includes("expects a list") &&
+     (wrapped.find((m) => m.kind === "wrong-structure")?.detail ?? "").includes("results"),
+     wrapped[0]?.detail);
+
+  ok("a renamed field is caught",
+     kinds("{ id: number; name: string }", { id: 1, fullName: "a" }, "c2").includes("missing-field"));
+  ok("a wrong scalar type is caught",
+     kinds("{ id: number }", { id: "one" }, "c3").includes("wrong-type"));
+  ok("a null where the type does not allow one is caught",
+     kinds("{ name: string }", { name: null }, "c4").includes("nullable-in-practice"));
+  ok("and it is NOT also reported as a type mismatch, which would say it twice",
+     !kinds("{ name: string }", { name: null }, "c5").includes("wrong-type"));
+
+  // Silence where silence is right.
+  ok("an OPTIONAL declared field absent from the response is not a finding",
+     kinds("{ id: number; email?: string }", { id: 1 }, "c6").length === 0,
+     JSON.stringify(kinds("{ id: number; email?: string }", { id: 1 }, "c6")));
+  ok("an empty observed list says nothing about its rows",
+     kinds("{ id: number }[]", [], "c7").length === 0);
+  ok("an unknown declared type is not compared",
+     kinds("Record<string, number>", { anything: 1 }, "c8").length === 0);
+  ok("a matching contract produces nothing at all",
+     kinds("{ id: number; name: string }", { id: 1, name: "a" }, "c9").length === 0);
+  ok("extra fields the client does not read are not a complaint",
+     kinds("{ id: number }", { id: 1, extra: "x", more: 2 }, "c10").length === 0);
+  // The response never succeeded, which is reported by the traffic rules on
+  // its own; comparing against an error body would produce nonsense.
+  ok("a non-2xx response is not compared against the success type",
+     compare("{ id: number }", { error: "nope" }, "c11", 500).length === 0);
+
+  // Honest unverified, not a pass.
+  const unexercised = compareDeclaredObserved(declaredApiShapes(client("{ id: number }", "/api/never"), "c12"), []);
+  ok("a client call nothing exercised is reported as UNVERIFIED",
+     unexercised.length === 1 && unexercised[0]!.kind === "never-exercised");
+  ok("and the wording does not call it broken",
+     (unexercised[0]!.detail ?? "").includes("UNVERIFIED"));
+
+  // A field the client reads unconditionally that only some responses carry.
+  const sometimes = compareDeclaredObserved(
+    declaredApiShapes(client("{ id: number; name: string }"), "c13"),
+    buildContract([
+      { method: "GET", path: "/api/x", status: 200, responseBody: { id: 1, name: "a" } },
+      { method: "GET", path: "/api/x", status: 200, responseBody: { id: 2 } },
+    ]),
+  );
+  ok("a field present in only some responses is caught for an unconditional reader",
+     sometimes.some((m) => m.kind === "missing-field" && m.detail.includes("absent from 1 of 2")),
+     JSON.stringify(sometimes));
+}
+
+// ── the two reports ──────────────────────────────────────────────────────
+{
+  ok("nothing to say produces nothing", formatContractMismatches([]) === "");
+  ok("and the inline warning too", formatClientMismatchWarning([]) === "");
+
+  const mismatches = compareDeclaredObserved(
+    declaredApiShapes({
+      "src/lib/api.ts":
+        "const API_BASE = ''\nexport async function get(): Promise<{ id: number }[]> {\n" +
+        "  const r = await fetch(API_BASE + '/api/x'); return r.json()\n}\n" +
+        "export async function unused(): Promise<{ id: number }> {\n" +
+        "  const r = await fetch(API_BASE + '/api/unused'); return r.json()\n}\n",
+    }, "f1"),
+    buildContract([{ method: "GET", path: "/api/x", status: 200, responseBody: { results: [] } }]),
+  );
+  const report = formatContractMismatches(mismatches);
+  ok("real mismatches come before the merely unexercised",
+     report.indexOf("DID NOT SEND") < report.indexOf("NEVER CALLED"), report);
+  ok("the unexercised section says it is not a failure", report.includes("not broken"));
+  ok("the report explains why no other check sees this",
+     report.includes("separate programs") && report.includes("rather than going over HTTP"));
+
+  const inline = formatClientMismatchWarning(mismatches);
+  ok("the inline warning is short enough to ride along", inline.length < 900, `${inline.length} chars`);
+  ok("it excludes the unexercised, which are not warnings", !inline.includes("/api/unused"));
+  ok("and it points at the tool with the rest", inline.includes("check_api"));
 }
 
 console.log(failures === 0 ? "\nAll api-contract cases passed." : `\n${failures} case(s) failed.`);

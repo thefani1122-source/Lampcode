@@ -13,7 +13,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { analysisFiles, inRepoMode } from "../src/agents/tools/shared.js";
+import { analysisFiles, inRepoMode } from "../src/agents/analysis-files.js";
 import {
   ARCHIVE_EXTRACT_SCRIPT,
   extractUploadCommand,

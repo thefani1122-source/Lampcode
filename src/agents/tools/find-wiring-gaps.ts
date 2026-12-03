@@ -1,4 +1,5 @@
-import { analysisFiles } from "./shared.js";
+
+import { analysisFiles } from "../analysis-files.js";
 import { findWiringGaps, formatWiringGaps } from "../../verify/wiring.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";

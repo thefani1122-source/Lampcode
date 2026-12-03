@@ -1,8 +1,15 @@
 import { declaredRoutes } from "../../verify/wiring.js";
 import { currentProjectFiles } from "../file-deletion.js";
 import { routesToVisit, formatRenderForAgent, allRoutesOk } from "../../verify/render.js";
-import { formatApiProblems } from "../../verify/api-findings.js";
+import {
+  compareDeclaredObserved,
+  formatApiProblems,
+  formatClientMismatchWarning,
+} from "../../verify/api-findings.js";
+import { buildContract } from "../../verify/http-shape.js";
+import { declaredApiShapes } from "../../verify/declared-shape.js";
 import { recordApiTraffic } from "../api-traffic.js";
+import { analysisFiles } from "../analysis-files.js";
 import { formatInteractions } from "../../verify/interactions.js";
 import { checkInteractions, checkRender } from "../../preview/e2b-service.js";
 import type { ToolExecutionContext } from "../tools.js";
@@ -13,30 +20,6 @@ export const NOT_READY =
   "then read and check afterwards.";
 export const isNoSandbox = (e: unknown): boolean =>
   e instanceof Error && e.message.includes("no live sandbox");
-
-/**
- * The files a READ-ONLY analysis should look at.
- *
- * When a repository has been ingested the question is about the user's code, so
- * that is what every analyser reads. Otherwise it is the generated app, exactly
- * as before.
- *
- * Only ever called from read paths. A write must not be redirected: an
- * `edit_file` aimed at the preview would otherwise land on a clone of someone
- * else's repository, and `write_files` would record a generated file into an
- * ingested project's map. Those tools keep calling `currentProjectFiles`
- * directly, and `scripts/repo-mode.test.ts` asserts the split stays that way.
- */
-export function analysisFiles(ctx: ToolExecutionContext): Record<string, string> {
-  const repo = ctx.repoFiles;
-  if (repo && Object.keys(repo).length > 0) return repo;
-  return currentProjectFiles(ctx.projectFiles, ctx.generatedFiles, ctx.deletedFiles);
-}
-
-/** True when this turn is working on an ingested repository rather than a build. */
-export function inRepoMode(ctx: ToolExecutionContext): boolean {
-  return ctx.repoFiles !== undefined && Object.keys(ctx.repoFiles).length > 0;
-}
 
 export function lineCount(text: string): number {
   if (text === "") return 0;
@@ -155,8 +138,28 @@ export async function runPageSweep(
   // interaction probe or an earlier journey exposed is still reported here.
   // Problems only: the full contract is check_api's job, and this is a warning
   // a build must not be able to finish without having seen.
-  const apiProblems = formatApiProblems(ctx.apiTraffic?.value ?? []);
+  const recorded = ctx.apiTraffic?.value ?? [];
+  const apiProblems = formatApiProblems(recorded);
   if (apiProblems !== "") out += `\n\n${apiProblems}`;
+
+  // And whether the frontend's own types agree with what came back. This is
+  // the comparison that catches `res.data.items` against `{ results: [...] }`
+  // — green on all three gates and broken for the user. Wrapped because it
+  // walks a TypeScript program and a page check must not fail on that.
+  if (recorded.length > 0) {
+    try {
+      const files = analysisFiles(ctx);
+      if (Object.keys(files).length > 0) {
+        const warning = formatClientMismatchWarning(
+          compareDeclaredObserved(declaredApiShapes(files, projectId), buildContract(recorded)),
+        );
+        if (warning !== "") out += `\n\n${warning}`;
+      }
+    } catch {
+      // The traffic report above stands on its own; a failed source walk is
+      // not a reason to lose it.
+    }
+  }
 
   // This tool's result goes to the MODEL and nowhere else, so without this
   // line there is no way to tell from outside whether the sweep ran, how many

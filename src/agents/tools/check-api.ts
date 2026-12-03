@@ -1,4 +1,11 @@
-import { formatApiContract } from "../../verify/api-findings.js";
+import {
+  compareDeclaredObserved,
+  formatApiContract,
+  formatContractMismatches,
+} from "../../verify/api-findings.js";
+import { buildContract } from "../../verify/http-shape.js";
+import { declaredApiShapes } from "../../verify/declared-shape.js";
+import { analysisFiles } from "../analysis-files.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
 
@@ -47,5 +54,40 @@ export const checkApiHandler: ToolHandler = async (
       "browser_interact, which records what it triggers."
     );
   }
-  return formatApiContract(exchanges);
+  const parts = [formatApiContract(exchanges)];
+
+  // ── and what the CLIENT believed it would get ──────────────────────────
+  // The comparison that actually catches the bug, and a correction of the
+  // obvious one: the backend's declared shape against the observed shape is
+  // nearly worthless, because the observed shape IS the result of running the
+  // declared code. The disagreement that breaks apps is between what the
+  // client expects and what the server sends.
+  //
+  // Read from the client's own return types, which the prompt already insists
+  // on (`export async function getRiders(): Promise<Rider[]>`), so no
+  // inference is needed — the expectation is written down.
+  //
+  // Wrapped: this walks a TypeScript program, and check_api must report the
+  // traffic it has even if that walk fails.
+  try {
+    const files = analysisFiles(ctx);
+    if (Object.keys(files).length > 0) {
+      const mismatches = compareDeclaredObserved(
+        declaredApiShapes(files, ctx.projectId),
+        buildContract(exchanges),
+      );
+      const formatted = formatContractMismatches(mismatches);
+      // Mismatches FIRST: they are the actionable part, and a report whose
+      // findings sit under thirty endpoints of correct schema is read to the
+      // end by nobody, least of all a model with a bounded context.
+      if (formatted !== "") parts.unshift(formatted);
+    }
+  } catch {
+    parts.push(
+      "The client's own expectations could not be read from its source this time, so only the " +
+      "observed traffic above is reported — not a comparison against what the code expects.",
+    );
+  }
+
+  return parts.join("\n\n");
 };

@@ -1,4 +1,5 @@
-import { analysisFiles } from "./shared.js";
+
+import { analysisFiles } from "../analysis-files.js";
 import { formatImpact, impactAnalysis } from "../../verify/impact.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
