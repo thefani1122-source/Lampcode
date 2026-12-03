@@ -138,8 +138,17 @@ receive, against what the server actually sent.** A missing field, a wrong
 structure, a wrong type, a field that is nullable in practice but not in the
 type, or a declared call that was never exercised at all.
 
-**Does not prove** anything about traffic that never happened. An endpoint
-nobody called is invisible here.
+It also prints **COVERAGE**: how many declared endpoints a request actually
+reached, and the name of every one that none did. That line appears whether the
+count is good or bad, because the count IS the message — "the API checks
+passed" gets heard as "the API is fine" when three of eight routes were never
+called once. A list route and its `/:id` sibling are counted separately: they
+are different handlers, and one call does not cover both.
+
+**Does not prove** anything about the endpoints on that missed list. The
+findings above it are silent about them, not approving of them. Do not report
+the API as checked while that list is non-empty — open the route that would
+call them, or drive it with `browser_interact`.
 
 ### Does the app check WHO is asking? → `check_authz`
 Replays observed, authenticated GETs with **no credentials**. A 2xx means the
@@ -157,8 +166,17 @@ leaked stack trace or database message, or a 2xx for an id that cannot be
 meaningful (nothing is validating it).
 
 **READ-ONLY, GET only, by design** — a POST fuzz against a generated app could
-fire an email, call a webhook or start a payment. So POST and PUT validation
-stays UNVERIFIED and the report says so. If that matters, read the handlers.
+fire an email, call a webhook or start a payment. So nothing here SENDS a bad
+POST body.
+
+What covers that gap statically is `unvalidated-write` in `find_wiring_gaps`: a
+write handler that reads a request body and stores it with neither a schema
+parse (zod, Joi, ajv, a validator middleware) nor a hand-written check that can
+return a 4xx. It clears on either, so a `if (!name) return 400` you wrote
+yourself counts. Its confidence is `likely`, because the evidence is the
+ABSENCE of a guard — and absence is the one thing a parser can misread. Read
+the handler it names before you believe it, and read it before you disbelieve
+it too.
 
 ### Where is this symbol used? → `code_intel`
 Compiler-resolved definition and references. Use it before changing a shared
@@ -230,7 +248,7 @@ name is worth more than a "verified" you cannot support.
 | Nothing here proves | What it would take |
 |---|---|
 | Two users cannot see each other's data | Two real accounts, one reading the other's rows |
-| POST/PUT reject bad input | Reading the handlers, or a writable test environment |
+| A POST/PUT actually rejects bad input at runtime | A writable test environment — the static rule reads the guard, not the behaviour |
 | A real payment behaves as the code says | A run against the provider's test mode |
 | Email, SMS or a third-party webhook actually fires | A real send, observed at the other end |
 | It works under load | Load |
