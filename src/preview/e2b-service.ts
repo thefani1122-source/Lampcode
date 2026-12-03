@@ -41,6 +41,12 @@ import {
   planAuthzProbe,
   type AuthzReport,
 } from "../verify/authz-probe.js";
+import {
+  INPUT_FUZZ_SCRIPT,
+  parseFuzzReport,
+  planInputFuzz,
+  type FuzzReport,
+} from "../verify/input-fuzz.js";
 import { parseStorageSnapshot, type StorageSnapshot } from "../verify/storage.js";
 import type { RenderReport } from "../verify/render.js";
 
@@ -1528,6 +1534,47 @@ export async function probeAuthorization(
     logger.warn({ projectId, err }, "[e2b] authorization probe could not run");
     return {
       findings: [], enforced: [], probed: 0,
+      reason: `the probe could not be started in the sandbox: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+/**
+ * Replay observed GETs with malformed ids and query values, inside the sandbox.
+ *
+ * The planning and the judgement are in src/verify/input-fuzz.ts, which is
+ * pure and tested; this is the part that needs a live sandbox.
+ *
+ * Bounded at 120 seconds. Eight endpoints with six mutations each is
+ * forty-eight requests against localhost, each giving up after six seconds, so
+ * the cap only matters when the app is hanging — which is exactly when a build
+ * needs to keep moving.
+ */
+export async function fuzzInputs(
+  projectId: string,
+  exchanges: Exchange[],
+): Promise<FuzzReport | null> {
+  await awaitWarming(projectId);
+  const sandbox = sandboxes.get(projectId);
+  if (!sandbox) return { findings: [], validated: [], probed: 0, reason: "there is no live sandbox for this project" };
+
+  const targets = planInputFuzz(exchanges);
+  if (targets.length === 0) return { findings: [], validated: [], probed: 0 };
+
+  try {
+    const framework = sandboxFrameworks.get(projectId) ?? "react";
+    const r = await runSandboxScriptWithJsonInput(
+      sandbox,
+      "lampcode-fuzz.mjs",
+      INPUT_FUZZ_SCRIPT,
+      { base: `http://localhost:${devPort(framework)}`, targets },
+      120_000,
+    );
+    return parseFuzzReport(r.stdout);
+  } catch (err) {
+    logger.warn({ projectId, err }, "[e2b] input probe could not run");
+    return {
+      findings: [], validated: [], probed: 0,
       reason: `the probe could not be started in the sandbox: ${err instanceof Error ? err.message : String(err)}`,
     };
   }

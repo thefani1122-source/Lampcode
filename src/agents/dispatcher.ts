@@ -699,6 +699,7 @@ export class AgentDispatcher {
     // Once per build — see ToolContext.interactionsProbed.
     const interactionsProbed = { value: false };
     const authzProbed = { value: false };
+    const inputsProbed = { value: false };
     // Every API request the app makes this build, from all three browser runs.
     // Created HERE and not per tool call: a contract is a property of the
     // build, and without this store recordApiTraffic has nowhere to put
@@ -1025,6 +1026,7 @@ export class AgentDispatcher {
                 journeyEvidence,
                 interactionsProbed,
                 authzProbed,
+                inputsProbed,
                 apiTraffic,
                 pendingImages,
                 writeCounter,

@@ -11,8 +11,9 @@ import { declaredApiShapes } from "../../verify/declared-shape.js";
 import { recordApiTraffic } from "../api-traffic.js";
 import { analysisFiles } from "../analysis-files.js";
 import { formatInteractions } from "../../verify/interactions.js";
-import { checkInteractions, checkRender, probeAuthorization } from "../../preview/e2b-service.js";
+import { checkInteractions, checkRender, fuzzInputs, probeAuthorization } from "../../preview/e2b-service.js";
 import { formatAuthzReport, planAuthzProbe } from "../../verify/authz-probe.js";
+import { formatFuzzReport, planInputFuzz } from "../../verify/input-fuzz.js";
 import type { ToolExecutionContext } from "../tools.js";
 
 export const NOT_READY =
@@ -183,6 +184,18 @@ export async function runPageSweep(
           `request. Whether one signed-in user can read another's rows is still UNVERIFIED — ` +
           `that needs two accounts.`;
       }
+    }
+  }
+
+  // ── and what it does when the input is wrong ───────────────────────────
+  // Also once per build, also unasked, and for the same reason: a 500 on a
+  // malformed id is not something a build should be able to ship in silence.
+  // Read-only — nothing here replays a write.
+  if (ctx.inputsProbed && !ctx.inputsProbed.value && planInputFuzz(recorded).length > 0) {
+    const report = await fuzzInputs(projectId, recorded);
+    if (report !== null && report.reason === undefined) {
+      ctx.inputsProbed.value = true;
+      if (report.findings.length > 0) out += `\n\n${formatFuzzReport(report)}`;
     }
   }
 

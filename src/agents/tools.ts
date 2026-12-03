@@ -15,7 +15,7 @@ import type { JourneyReport, JourneyStep } from "../verify/journey.js";
 import type { AgentDispatcher } from "./dispatcher.js";
 import type { ConnectedServiceSummary } from "../server/routes/integrations.js";
 
-const SANDBOX_REQUIRED = new Set(["delete_file", "write_files", "edit_file", "list_files", "read_file", "fetch_reference", "read_logs", "check_page", "run_tests", "check_types", "look_at_page", "shell", "browser_interact", "ingest_repo", "check_authz"]);
+const SANDBOX_REQUIRED = new Set(["delete_file", "write_files", "edit_file", "list_files", "read_file", "fetch_reference", "read_logs", "check_page", "run_tests", "check_types", "look_at_page", "shell", "browser_interact", "ingest_repo", "check_authz", "check_inputs"]);
 
 // ── Tool definitions (Anthropic tool-use shape) ─────────────────────────────
 
@@ -507,6 +507,21 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
       },
       required: [],
     },
+  },
+  {
+    name: "check_inputs",
+    description:
+      "What this app does when the input is WRONG. Replays GETs with a non-numeric id, a negative " +
+      "id, an enormous one, and query values of the wrong type.\n" +
+      "Every other check reads traffic the app produced with values the app chose. The inputs that " +
+      "break handlers are the ones nobody sent. A handler that throws answers 500 — usually with a " +
+      "stack trace in the body, which tells a caller what to aim at — and a handler that answers " +
+      "2xx for a meaningless id is validating nothing and working with whatever it was given.\n" +
+      "READ-ONLY: no POST, PUT, PATCH or DELETE is ever replayed, because in a generated app that " +
+      "could fire an email, call a webhook or start a payment. It says so in its report rather " +
+      "than letting you assume those were covered.\n" +
+      "Call it after check_page.",
+    input_schema: { type: "object", properties: {} },
   },
   {
     name: "check_authz",
@@ -1180,6 +1195,14 @@ export interface ToolExecutionContext {
    *  anything. Before that a dead button is indistinguishable from a page that
    *  never loaded. */
   interactionsProbed?: { value: boolean } | undefined;
+  /**
+   * Whether malformed input has been tried yet this build.
+   *
+   * ONCE, for the same reasons as authzProbed: dozens of real requests, and an
+   * answer that rarely changes twice. It runs automatically because a 500 on a
+   * malformed id is not something a build should be able to ship in silence.
+   */
+  inputsProbed?: { value: boolean } | undefined;
   /**
    * Whether authorization has been probed yet this build.
    *

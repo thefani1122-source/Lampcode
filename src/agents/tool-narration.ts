@@ -88,6 +88,7 @@ const PHRASES: Record<string, Phrase> = {
   ingest_repo: { past: "Loaded the repository", present: "Loading the repository" },
   check_api: { past: "Checked the API contract", present: "Checking the API contract" },
   check_authz: { past: "Probed authorization", present: "Probing authorization" },
+  check_inputs: { past: "Tried malformed input", present: "Trying malformed input" },
   check_render: { past: "Checked every page renders", present: "Checking every page renders" },
 
   read_logs: { past: "Read the logs", present: "Reading the logs" },

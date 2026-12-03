@@ -28,6 +28,7 @@ import { JOURNEY_SCRIPT } from "../src/verify/journey.js";
 import { STORAGE_BROWSER_SNIPPET } from "../src/verify/storage-script.js";
 import { INTERACTION_SCRIPT } from "../src/verify/interactions.js";
 import { AUTHZ_PROBE_SCRIPT } from "../src/verify/authz-probe.js";
+import { INPUT_FUZZ_SCRIPT } from "../src/verify/input-fuzz.js";
 import { ARCHIVE_EXTRACT_SCRIPT } from "../src/ingest/clone.js";
 
 let failures = 0;
@@ -57,6 +58,7 @@ try {
     // that actually ships, so it is the form worth parsing.
     { name: "INTERACTION_SCRIPT", source: INTERACTION_SCRIPT, sentinel: "clearTimeout(watchdog)" },
     { name: "AUTHZ_PROBE_SCRIPT", source: AUTHZ_PROBE_SCRIPT, sentinel: 'console.log("LAMPCODE_AUTHZ:"' },
+    { name: "INPUT_FUZZ_SCRIPT", source: INPUT_FUZZ_SCRIPT, sentinel: 'console.log("LAMPCODE_FUZZ:"' },
   ];
 
   for (const { name, source, sentinel } of jsScripts) {
