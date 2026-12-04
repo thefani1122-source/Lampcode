@@ -84,13 +84,17 @@ const COLLECTION_KEYS = ["data", "items", "results", "rows", "records", "list", 
  * Owner scoping, as it is actually written. A Supabase filter, a Drizzle or
  * Prisma where, raw SQL, or an RLS policy using the session's own id.
  *
+ * Exported because payment-rules.ts asks the same question of a refund
+ * handler — "does this code limit itself to the caller's own rows" — and two
+ * copies of this list would drift apart within a month.
+ *
  * Regex here on purpose, and it is the one place in this file that is not
  * reading structured data. This is a CORROBORATING signal, not the finding:
  * its job is to decide between "likely" and "exact", and for that a window
  * search for the expression is enough. A missed match costs a downgrade, never
  * a false alarm.
  */
-const OWNER_SCOPE_RE = new RegExp(
+export const OWNER_SCOPE_RE = new RegExp(
   [
     // supabase-js: .eq("user_id", …) / .match({ user_id })
     String.raw`\.\s*(?:eq|match|filter)\s*\(\s*["'\x60](?:user_id|userId|owner_id|ownerId|customer_id|tenant_id|account_id|org_id|created_by|author_id)["'\x60]`,

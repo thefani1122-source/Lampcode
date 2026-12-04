@@ -261,7 +261,7 @@ name is worth more than a "verified" you cannot support.
 |---|---|
 | A row can still be fetched BY ID across accounts | Two real accounts, one reading the other's row. A leaking *listing* is now caught; a leaking by-id read is not |
 | A POST/PUT actually rejects bad input at runtime | A writable test environment — the static rule reads the guard, not the behaviour |
-| A real payment behaves as the code says | A run against the provider's test mode |
+| A real payment behaves as the code says | A run against the provider's test mode. The static rules now cover the amount, the entitlement field, webhook signature, idempotency, raw body, and who may refund — but none of them calls a provider |
 | Email, SMS or a third-party webhook actually fires | A real send, observed at the other end |
 | It works under load | Load |
 | The app does what the USER meant | Their words, checked requirement by requirement |

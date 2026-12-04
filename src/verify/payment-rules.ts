@@ -1,7 +1,8 @@
 import ts from "typescript";
+import { OWNER_SCOPE_RE } from "./tenant-isolation.js";
 
 /**
- * Payments: the four bugs that cost money rather than uptime.
+ * Payments: the bugs that cost money rather than uptime.
  *
  * This file exists because, measured 2026-12-03, nothing in this repo checked
  * anything about payments. `security.ts` scans for a leaked `sk_live_` key and
@@ -33,7 +34,9 @@ export type PaymentKind =
   | "amount-from-client"
   | "webhook-no-signature-check"
   | "webhook-not-idempotent"
-  | "webhook-body-already-parsed";
+  | "webhook-body-already-parsed"
+  | "paid-state-from-client"
+  | "refund-without-ownership-check";
 
 export type PaymentFinding = {
   kind: PaymentKind;
@@ -112,12 +115,47 @@ function readsTheRequest(text: string): boolean {
  * rule that is certain about the common shape over one that is vague about all
  * of them.
  */
+/** Objects a request arrives on. */
+const REQUEST_ROOTS = new Set(["req", "request", "c", "ctx"]);
+
+/**
+ * The identifier an expression is ultimately reached through.
+ *
+ * This is what separates "the client supplied this VALUE" from "the client
+ * supplied an ARGUMENT and the server computed the value", and the difference
+ * is the whole rule. `req.body.amount` is rooted at `req`; so is
+ * `req.body.items.map(...)` and `await req.json()`. But
+ * `await computeRefundCents(req.body.orderId)` is rooted at
+ * `computeRefundCents` — a server function, which is exactly the correct
+ * pattern: take the id from the client, look the money up yourself.
+ */
+function expressionRoot(expr: ts.Expression): string | null {
+  let current: ts.Expression = expr;
+  for (let depth = 0; depth < 24; depth++) {
+    if (ts.isCallExpression(current) || ts.isNewExpression(current)) { current = current.expression; continue; }
+    if (ts.isPropertyAccessExpression(current) || ts.isElementAccessExpression(current)) { current = current.expression; continue; }
+    if (ts.isAwaitExpression(current) || ts.isParenthesizedExpression(current)) { current = current.expression; continue; }
+    if (ts.isNonNullExpression(current) || ts.isAsExpression(current)) { current = current.expression; continue; }
+    break;
+  }
+  return ts.isIdentifier(current) ? current.text : null;
+}
+
 function clientTaintedNames(fn: ts.Node, source: ts.SourceFile): Set<string> {
   const tainted = new Set<string>();
   walk(fn, (node) => {
     if (!ts.isVariableDeclaration(node) || !node.initializer) return;
     const initializer = node.initializer.getText(source);
     if (!readsTheRequest(initializer)) return;
+    // The text mentions the request, but that is not enough: a server function
+    // CALLED with a value off the request returns whatever the server computed,
+    // and treating that as client data would report the correct pattern as the
+    // bug. Measured by an existing negative case —
+    // `const amount = await computeRefundCents(req.body.orderId)` — which
+    // started failing the moment shorthand properties were handled, because
+    // until then no spelling in the tests reached this path.
+    const root = expressionRoot(node.initializer);
+    if (root === null || !REQUEST_ROOTS.has(root)) return;
     if (ts.isIdentifier(node.name)) {
       tainted.add(node.name.text);
       return;
@@ -128,6 +166,22 @@ function clientTaintedNames(fn: ts.Node, source: ts.SourceFile): Set<string> {
       }
     }
   });
+  return tainted;
+}
+
+/** The tainted names of the function around a node, computed once per function. */
+function taintedAround(
+  node: ts.Node,
+  source: ts.SourceFile,
+  cache: Map<ts.Node, Set<string>>,
+): Set<string> {
+  const fn = enclosingFunction(node);
+  if (fn === undefined) return new Set();
+  let tainted = cache.get(fn);
+  if (tainted === undefined) {
+    tainted = clientTaintedNames(fn, source);
+    cache.set(fn, tainted);
+  }
   return tainted;
 }
 
@@ -158,6 +212,34 @@ function amountFromClient(path: string, source: ts.SourceFile): PaymentFinding[]
   const taintCache = new Map<ts.Node, Set<string>>();
 
   walk(source, (node) => {
+    // `{ amount }` — the most idiomatic spelling in JavaScript, and the one
+    // this rule missed until its own test caught it. A shorthand property is
+    // NOT a PropertyAssignment in the AST, so the walk below never saw it: the
+    // flagship payment rule was blind to `const { amount } = req.body` followed
+    // by `create({ amount })`, which is how most code actually reads.
+    if (ts.isShorthandPropertyAssignment(node)) {
+      const field = node.name.text;
+      if (!AMOUNT_FIELD_RE.test(field)) return;
+      const charge = chargeCallAround(node, source);
+      if (charge === undefined) return;
+      if (!taintedAround(node, source, taintCache).has(field)) return;
+      out.push({
+        kind: "amount-from-client",
+        path,
+        line: lineOf(source, node),
+        confidence: "exact",
+        detail:
+          `the \`${field}\` passed to \`${charge.expression.getText(source)}\` is not computed on ` +
+          `the server — \`${field}\` was taken from the request body earlier in this function and ` +
+          `passed straight through by shorthand (\`{ ${field} }\`). Whoever is holding the browser ` +
+          `decides what they pay: change the request to \`${field}: 1\` and the charge is one cent. ` +
+          `Nothing here will look broken, because the UI does send the right number and every ` +
+          `test sends the right number too. The server must look the price up itself — read the ` +
+          `product or plan by its id from the database and compute the total from that. Take the ` +
+          `item ids and quantities from the client; never the money.`,
+      });
+      return;
+    }
     if (!ts.isPropertyAssignment(node)) return;
     const field = node.name.getText(source).replace(/['"]/g, "");
     if (!AMOUNT_FIELD_RE.test(field)) return;
@@ -400,11 +482,187 @@ function pyWebhookFindings(path: string, content: string): PaymentFinding[] {
 
 // ───────────────────────────────────────────────────────────────────────────
 
+/**
+ * Fields that decide what someone is entitled to. Setting one of these from
+ * the request body is the same class of bug as taking the amount from the
+ * client, and it skips the payment entirely rather than discounting it.
+ */
+const ENTITLEMENT_FIELD_RE =
+  /^(?:status|payment_status|paymentStatus|paid|is_paid|isPaid|plan|planId|plan_id|tier|role|credits|balance|subscription_status|subscriptionStatus|is_pro|isPro|is_premium|isPremium|premium|entitlement|access_level|accessLevel)$/;
+
+/** Storing a row, in the spellings a generated app uses. */
+const PERSIST_CALL_RE =
+  /\b(?:insert|insertMany|insertOne|update|updateOne|updateMany|upsert|create|createMany|createOne|set|save|put)\b/;
+
+/** The call that persists this object, if there is one above it. */
+function persistCallAround(node: ts.Node, source: ts.SourceFile): ts.CallExpression | undefined {
+  let current: ts.Node | undefined = node.parent;
+  for (let depth = 0; current !== undefined && depth < 8; depth++, current = current.parent) {
+    if (ts.isCallExpression(current) && PERSIST_CALL_RE.test(current.expression.getText(source))) {
+      return current;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Entitlement written from the request body.
+ *
+ * `amount-from-client` catches a user choosing their own price. This catches a
+ * user skipping the price: POST the order with `status: "paid"`, or the
+ * profile with `plan: "pro"`, and the server writes it. The difference matters
+ * because no payment provider is involved at all, so nothing in a Stripe
+ * dashboard ever shows it and the only trace is a row that says paid.
+ *
+ * The same one-hop taint `amount-from-client` uses, because the shape is the
+ * same: a value destructured out of `req.body` and handed to a write.
+ */
+function paidStateFromClient(path: string, source: ts.SourceFile): PaymentFinding[] {
+  const out: PaymentFinding[] = [];
+  const taintCache = new Map<ts.Node, Set<string>>();
+
+  walk(source, (node) => {
+    // `.set({ name, plan })` after `const { plan } = req.body`.
+    if (ts.isShorthandPropertyAssignment(node)) {
+      const field = node.name.text;
+      if (!ENTITLEMENT_FIELD_RE.test(field)) return;
+      if (persistCallAround(node, source) === undefined) return;
+      if (!taintedAround(node, source, taintCache).has(field)) return;
+      out.push({
+        kind: "paid-state-from-client",
+        path,
+        line: lineOf(source, node),
+        confidence: "exact",
+        detail:
+          `\`${field}\` is written to storage from a value the caller supplied — it was taken from ` +
+          `the request body earlier in this function and passed through by shorthand ` +
+          `(\`{ ${field} }\`). This is not a discount, it is a bypass: the request can simply say ` +
+          `\`${field}\` is paid, or pro, or admin, and no payment provider is involved, so nothing ` +
+          `in a Stripe or Paddle dashboard will ever show it. The server must set this field ` +
+          `itself — on a verified webhook, or after its own successful charge — and must never ` +
+          `accept it as input.`,
+      });
+      return;
+    }
+    if (!ts.isPropertyAssignment(node)) return;
+    const field = node.name.getText(source).replace(/['"]/g, "");
+    if (!ENTITLEMENT_FIELD_RE.test(field)) return;
+
+    const persist = persistCallAround(node, source);
+    if (persist === undefined) return;
+
+    const valueText = node.initializer.getText(source);
+    // A literal is the correct shape: `status: "pending"` set by the server is
+    // exactly what this rule wants to see, so it must never be reported.
+    if (ts.isStringLiteralLike(node.initializer) || ts.isNumericLiteral(node.initializer)) return;
+    if (node.initializer.kind === ts.SyntaxKind.TrueKeyword) return;
+    if (node.initializer.kind === ts.SyntaxKind.FalseKeyword) return;
+
+    let reason: string | null = null;
+    if (readsTheRequest(valueText)) {
+      reason = `it is read straight off the request (\`${valueText.slice(0, 80)}\`)`;
+    } else if (ts.isIdentifier(node.initializer) || ts.isPropertyAccessExpression(node.initializer)) {
+      const fn = enclosingFunction(node);
+      if (fn !== undefined) {
+        let tainted = taintCache.get(fn);
+        if (tainted === undefined) {
+          tainted = clientTaintedNames(fn, source);
+          taintCache.set(fn, tainted);
+        }
+        const root = ts.isIdentifier(node.initializer)
+          ? node.initializer.text
+          : rootIdentifier(node.initializer);
+        if (root !== null && tainted.has(root)) {
+          reason = `\`${root}\` was taken from the request body earlier in this function`;
+        }
+      }
+    }
+    if (reason === null) return;
+
+    out.push({
+      kind: "paid-state-from-client",
+      path,
+      line: lineOf(source, node),
+      confidence: "exact",
+      detail:
+        `\`${field}\` is written to storage from a value the caller supplied — ${reason}. This is ` +
+        `not a discount, it is a bypass: the request can simply say \`${field}\` is paid, or pro, ` +
+        `or admin, and no payment provider is involved, so nothing in a Stripe or Paddle ` +
+        `dashboard will ever show it. The only trace is a row claiming to be paid. The server ` +
+        `must set this field itself — on a verified webhook, or after its own successful charge ` +
+        `— and must never accept it as input. Take the item ids from the client; never the ` +
+        `entitlement.`,
+    });
+  });
+  return out;
+}
+
+/** Undoing or ending a payment: the money leaves, or the access does. */
+const REFUND_CALL_RE = new RegExp([
+  String.raw`\brefunds?\s*\.\s*(?:create|issue)\s*\(`,
+  String.raw`\bpaymentIntents\s*\.\s*cancel\s*\(`,
+  String.raw`\bsubscriptions?\s*\.\s*(?:cancel|del|delete)\s*\(`,
+  String.raw`\bcancelSubscription\s*\(`,
+  String.raw`\bcreateRefund\s*\(|\brefundPayment\s*\(|\bissueRefund\s*\(`,
+  String.raw`\bcharges?\s*\.\s*refund\s*\(`,
+].join("|"));
+
+/** A caller checked against something other than their own id. */
+const ADMIN_CHECK_RE =
+  /\b(?:is_?[Aa]dmin|isAdmin|role\s*===?\s*["'\x60](?:admin|owner|staff)|requireAdmin|assertAdmin|ADMIN_EMAILS|hasPermission|can\s*\(|ability\s*\.|authorize\s*\()/;
+
+/**
+ * A refund or cancellation nothing limits to its owner.
+ *
+ * The bug: POST /api/refund with someone else's order id and the server
+ * refunds it, or cancels their subscription. It is the payment-shaped case of
+ * the same omission tenant-isolation.ts looks for on reads, and it is worse on
+ * a write — a leaked read is embarrassing, a refund issued to the wrong person
+ * moves money.
+ *
+ * `likely`, always. The evidence is the ABSENCE of a check, the check may sit
+ * in middleware this never reads, and an admin-only refund console is a
+ * legitimate design. Reported anyway, because the question "who is allowed to
+ * call this" has to be asked out loud about a refund endpoint.
+ */
+function refundWithoutOwnershipCheck(
+  path: string,
+  content: string,
+  source: ts.SourceFile | null,
+): PaymentFinding[] {
+  const match = REFUND_CALL_RE.exec(content);
+  if (match === null) return [];
+  if (!RECEIVES_REQUEST_RE.test(content)) return [];
+  if (OWNER_SCOPE_RE.test(content)) return [];
+  if (ADMIN_CHECK_RE.test(content)) return [];
+
+  const line = source === null
+    ? content.slice(0, match.index).split("\n").length
+    : source.getLineAndCharacterOfPosition(match.index).line + 1;
+
+  return [{
+    kind: "refund-without-ownership-check",
+    path,
+    line,
+    confidence: "likely",
+    detail:
+      `this handler refunds or cancels a payment (\`${match[0].trim()}\`) and contains neither a ` +
+      `check that the caller owns what is being refunded nor an admin check. If the id comes ` +
+      `from the request, anyone can post someone else's and the money or the access moves. ` +
+      `Load the order or subscription scoped to the caller — look it up WITH the owner ` +
+      `condition rather than looking it up and then comparing — or gate the route to an admin. ` +
+      `If the check lives in middleware this file cannot see, say so rather than leaving it ` +
+      `unanswered: a refund route is one worth stating out loud.`,
+  }];
+}
+
 const SEVERITY: Record<PaymentKind, number> = {
   "amount-from-client": 0,
-  "webhook-no-signature-check": 1,
-  "webhook-not-idempotent": 2,
-  "webhook-body-already-parsed": 3,
+  "paid-state-from-client": 1,
+  "webhook-no-signature-check": 2,
+  "refund-without-ownership-check": 3,
+  "webhook-not-idempotent": 4,
+  "webhook-body-already-parsed": 5,
 };
 
 const MAX_PER_KIND = 5;
@@ -422,7 +680,9 @@ export function findPaymentGaps(files: Record<string, string>): PaymentFinding[]
     const source = parse(path, content);
     if (source === null) continue;
     found.push(...amountFromClient(path, source));
+    found.push(...paidStateFromClient(path, source));
     found.push(...webhookFindings(path, content, source));
+    found.push(...refundWithoutOwnershipCheck(path, content, source));
   }
 
   const perKind = new Map<PaymentKind, number>();
