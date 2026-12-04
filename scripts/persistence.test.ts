@@ -228,7 +228,8 @@ const put = (path: string, requestBody: unknown): Exchange =>
 // ── 6. The row the user reads ──────────────────────────────────────────────
 {
   const base: ChecksInput = { checkPage: "pass", checkTypes: "pass", checkTests: "none" };
-  const v = (over: Partial<ChecksInput["verification"] extends infer T ? NonNullable<T>["persistence"] : never>) => ({
+  type Persistence = NonNullable<NonNullable<ChecksInput["verification"]>["persistence"]>;
+  const v = (over: Partial<Persistence>) => ({
     api: { called: true, mismatches: 0, endpointsMissed: 0 },
     authz: { called: true, openEndpoints: 0, probed: 2 },
     inputs: { called: true, findings: 0, probed: 2 },
