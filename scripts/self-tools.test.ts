@@ -50,6 +50,7 @@ import {
   planToolRun,
 } from "../src/verify/tool-run-plan.js";
 import { searchTerms, scoreTool } from "../src/agents/tools/self-tools.js";
+import { buildChecksCard } from "../src/verify/checks-card.js";
 import {
   classifyToolRun,
   envNamesRead,
@@ -503,7 +504,7 @@ const parsed = (over: Record<string, unknown> = {}): ToolManifest => {
 
   const h = readFileSync("src/agents/tools/self-tools.ts", "utf-8");
   ok("nothing is saved unless the self-test passed",
-     /if \(!passed\)/.test(h) && /was NOT saved/.test(h));
+     /if \(!run\.passed\)/.test(h) && /was NOT saved/.test(h));
   ok("the stored hash is re-checked before every run, not just at approval",
      /hash !== tool\.contentHash/.test(h));
   ok("a tool is only ever loaded for its own user and only if self-authored",
@@ -520,6 +521,70 @@ const parsed = (over: Record<string, unknown> = {}): ToolManifest => {
      /refused to write a tool file outside the tools root/.test(svc));
   ok("an unapplied network limit is carried back as a fact, not assumed",
      /networkEnforced = true/.test(svc) && /reported as unverified/.test(svc));
+}
+
+// -- 18. The user is told. This is the part that is usually skipped. ----
+{
+  const card = (selfTools?: { authored: number; testFailed: number; ran: number; unverifiedRuns: number }) =>
+    buildChecksCard({
+      checkPage: "pass", checkTypes: "pass", checkTests: "none",
+      turnsExhausted: false, budgetExhausted: false,
+      wiring: { deadHandlers: 0, bareButtons: 0, formsNoSubmit: 0, deadLinks: 0, missingEndpoints: 0 },
+      wiringRepaired: 0, schemaApply: null,
+      frameworkRules: { exact: 0, likely: 0, total: 0 }, audit: null, auditRepaired: 0,
+      ...(selfTools ? { selfTools } : {}),
+    });
+  const row = (selfTools?: Parameters<typeof card>[0]) =>
+    card(selfTools).rows.find((r) => r.id === "self-tools");
+
+  ok("a build that wrote no tool gets NO row, not a skip row",
+     row(undefined) === undefined && row({ authored: 0, testFailed: 0, ran: 0, unverifiedRuns: 0 }) === undefined,
+     "the question did not apply, and a skip row would read as something that went wrong");
+
+  const used = row({ authored: 1, testFailed: 0, ran: 1, unverifiedRuns: 0 });
+  ok("a tool written and used is a pass", used?.status === "pass");
+  ok("and the row says what the user actually cares about",
+     /passed a test of its own/.test(used?.detail ?? "") && /no access beyond what you approved/.test(used?.detail ?? ""));
+
+  const unused = row({ authored: 1, testFailed: 0, ran: 0, unverifiedRuns: 0 });
+  ok("a tool written but never used is a SKIP, not a pass",
+     unused?.status === "skip" && /never used/.test(unused?.detail ?? ""),
+     "writing a tool is not evidence it helped");
+
+  const unverified = row({ authored: 1, testFailed: 0, ran: 2, unverifiedRuns: 1 });
+  ok("a run whose limits were not in force is a WARN, never a pass",
+     unverified?.status === "warn",
+     "a tick for a run nobody vouched for is the exact lie this card exists to avoid");
+  ok("the warn says it is unverified rather than wrong",
+     /unverified/.test(unverified?.detail ?? "") && /not wrong/.test(unverified?.detail ?? ""));
+
+  ok("a tool run is never reported as the APP being broken",
+     [used, unused, unverified].every((r) => r?.status !== "fail"),
+     "fail means the app is broken for its user; a tool is not the app");
+
+  const reused = row({ authored: 0, testFailed: 0, ran: 1, unverifiedRuns: 0 });
+  ok("a tool written on an earlier build still earns a row when it is used",
+     reused?.status === "pass" && /earlier build/.test(reused?.detail ?? ""),
+     "this is what makes the feature self-evolving rather than a one-off script");
+
+  // The jsonb forward-compatibility rule, which has already bitten once.
+  ok("a stored outcome written before this member existed does not throw",
+     (() => { try { return row(undefined) === undefined; } catch { return false; } })(),
+     "build_outcome is jsonb, so an old row's shape is whatever was current when it was written");
+
+  const wiring = readFileSync("src/agents/tools/self-tools.ts", "utf-8");
+  ok("the unverified count is read from the outcome, not grepped out of the message",
+     /if \(!run\.networkEnforced\) ctx\.selfTools\.unverifiedRuns \+= 1/.test(wiring) &&
+     !/\/exit 0/.test(wiring),
+     "a caller that greps its own prose breaks the moment the wording changes, and the wording is for a person");
+  ok("a failed self-test is counted, so a build that tried and could not is not silent",
+     /ctx\.selfTools\.testFailed \+= 1/.test(wiring));
+
+  const build = readFileSync("src/server/routes/build.ts", "utf-8");
+  ok("the tracker reaches the stored outcome",
+     /selfTools: result\.selfTools/.test(build));
+  ok("and reaches the card from the same object that was stored",
+     /outcome\.selfTools \? \{ selfTools: outcome\.selfTools \}/.test(build));
 }
 
 console.log(failures === 0 ? "\nAll self-tool contract cases passed." : `\n${failures} case(s) failed.`);

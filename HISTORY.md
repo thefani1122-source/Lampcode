@@ -6100,3 +6100,45 @@ tools offered regardless of the flag; hash not re-checked; a failing self-test s
 restore dropped from the `finally`; tools-root check removed from the executor.
 
 Verified: `npm run typecheck` exit 0; `npm test` 0 failing; `npm run build` clean.
+
+### 2026-12-04, same day — and the user is told about it
+
+CLAUDE.md names invisibility as this product's real gap: the strongest checks here were taken out
+of the UI and the measurement kept, so a build can do something notable and the person never
+knows. A feature where the agent writes and runs its own code is the last thing that should be
+invisible, so the tracker pattern was extended one more time —
+`ctx.selfTools` → `DispatchResult` → `BuildOutcome` → `buildChecksCard` — and the card gained a
+row, **"Tools it wrote for this job"**.
+
+Its statuses follow the doctrine rather than convenience:
+
+| Situation | Row |
+|---|---|
+| no tool written, none used | **omitted** — the question did not apply, and a skip row reads as something gone wrong |
+| written and used | `pass` — "each passed a test of its own, and ran with no access beyond what you approved" |
+| written, never used | `skip` — writing a tool is not evidence it helped |
+| a run whose egress limit could not be applied | `warn` — "unverified, not wrong" |
+| anything | **never `fail`** — `fail` means the app is broken for its user, and a tool is not the app |
+
+`unverifiedRuns` is counted separately on purpose: folding it in with the successful runs would
+put a tick on the user's card for something nobody vouched for. It is read from the run OUTCOME,
+not grepped back out of the formatted message — a caller that pattern-matches its own prose
+breaks the moment the wording changes, and that wording is written for a person.
+
+**Two more existing assertions broke, and both were weaker than they looked:**
+
+1. `checks-card-verification.test.ts` asserted `frameworkRules: frameworkTally,` immediately
+   FOLLOWED BY `audit: completionAudit` — an adjacency check, which failed the first time a field
+   was inserted between them. Adjacency was never the point; being an argument to
+   `buildChecksCard` is. It now slices that call and looks inside it, which is strictly stronger.
+2. In the new suite, `/if \(!passed\)/` stopped matching when the local was renamed to
+   `run.passed`. Updated rather than loosened.
+
+**One canary mis-fired and the reason is worth keeping:** flipping the row's `warn` to `fail` by
+replacing `status: "warn",` left the suite green, because that exact line appears THREE times in
+`checks-card.ts` and the replacement landed on a different row. Re-run anchored to the
+`id: "self-tools"` block, it turns two cases red. A canary that edits by a non-unique literal
+proves nothing — the same class of mistake as the `deadCode,` substring collision recorded
+earlier in this file.
+
+Five row canaries, all red once correctly anchored.

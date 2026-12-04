@@ -95,6 +95,13 @@ export interface ChecksInput {
       truncated: boolean;
     };
   } | undefined;
+  /**
+   * What the self-authored tool path did. Optional for the same reason
+   * `verification.persistence` is: this input is also rebuilt from a
+   * `build_outcome` read back out of jsonb, and every row written before this
+   * member existed has no idea about it.
+   */
+  selfTools?: { authored: number; testFailed: number; ran: number; unverifiedRuns: number } | undefined;
   /** Static framework and payment rule findings, split by how certain each is.
    *  `exact` means the code cannot do what it looks like it does. */
   frameworkRules?: { exact: number; likely: number; total: number } | undefined;
@@ -325,6 +332,50 @@ export function buildChecksCard(input: ChecksInput): ChecksCard {
               },
       );
     }
+  }
+
+  // What the build wrote for itself, and whether it was used.
+  //
+  // The row is OMITTED when no tool was written and none was used, rather than
+  // shown as "not checked": the question did not apply to this build, and a
+  // skip row would read as something that went wrong. Same rule the tests row
+  // follows.
+  //
+  // It is never `fail`. A tool that did not work does not mean the app is
+  // broken for its user, and `fail` is reserved for that. An unverified run is
+  // `warn` — a gap in the checking, not a broken app.
+  const st = input.selfTools;
+  if (st !== undefined && (st.authored > 0 || st.ran > 0)) {
+    const label = "Tools it wrote for this job";
+    rows.push(
+      st.unverifiedRuns > 0
+        ? {
+            id: "self-tools",
+            label,
+            status: "warn",
+            detail:
+              `${st.unverifiedRuns} tool run(s) went ahead without the limits the tool was approved ` +
+              "under actually in force, so what they reported is unverified — not wrong, just not vouched for.",
+          }
+        : st.ran > 0
+          ? {
+              id: "self-tools",
+              label,
+              status: "pass",
+              detail:
+                (st.authored > 0
+                  ? `${st.authored} tool(s) were written for this build and used. `
+                  : "A tool written on an earlier build was used. ") +
+                "Each one passed a test of its own before being kept, and ran with no access beyond what you approved.",
+            }
+          : {
+              id: "self-tools",
+              label,
+              status: "skip",
+              detail:
+                `${st.authored} tool(s) were written but never used, so nothing here says they helped.`,
+            },
+    );
   }
 
   // Static rules — no request needed, so this row appears on every build that

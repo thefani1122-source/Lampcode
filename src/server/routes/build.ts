@@ -5710,6 +5710,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       architecture: architectureTally,
       frameworkRules: frameworkTally,
       verification: result.verification,
+      selfTools: result.selfTools,
       ...(previewEvidence.interactions ? { interactions: previewEvidence.interactions } : {}),
       ...(storageEvidence ? { storage: storageEvidence } : {}),
       ...(completionAudit
@@ -5764,6 +5765,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
         ? { verification: outcome.verification }
         : {}),
       frameworkRules: frameworkTally,
+      ...(outcome.selfTools ? { selfTools: outcome.selfTools } : {}),
       audit: completionAudit
         ? { criteria: completionAudit.criteria, verdicts: completionAudit.verdicts }
         : null,

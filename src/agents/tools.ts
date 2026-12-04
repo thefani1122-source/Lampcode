@@ -1341,6 +1341,21 @@ export interface ToolExecutionContext {
    * as a check that passed. `called: false` becomes "not checked" on the card,
    * never a tick.
    */
+  /**
+   * What the self-authored tool path did this build, so the USER is told.
+   *
+   * CLAUDE.md names invisibility as this product's real gap: the strongest
+   * checks here were removed from the UI and the measurement kept, which means
+   * a build could do something notable and the person would never know. A
+   * feature where the agent writes and runs its own code is the last thing
+   * that should be invisible, so it is tracked here and rendered as a row.
+   *
+   * `unverifiedRuns` is the one that must not be collapsed into the others: a
+   * run whose declared egress limit could not be applied is NOT a normal run,
+   * and reporting it as one would be the same lie as a tick for a check that
+   * never happened.
+   */
+  selfTools?: { authored: number; testFailed: number; ran: number; unverifiedRuns: number } | undefined;
   verification?: {
     api: { called: boolean; mismatches: number; endpointsMissed: number };
     authz: { called: boolean; openEndpoints: number; probed: number };

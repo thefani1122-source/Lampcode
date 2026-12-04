@@ -248,6 +248,9 @@ export interface DispatchResult {
   /** What find_dead_code reported, if the model called it. `called: false`
    *  means it never asked — a different fact from "it asked and found none". */
   deadCode: { called: boolean; unusedImports: number; unreferencedExports: number; neverRendered: number };
+  /** What the self-authored tool path did, so the build can put it on the
+   *  user's card. Omitted entirely when the flag is off and nothing ran. */
+  selfTools: { authored: number; testFailed: number; ran: number; unverifiedRuns: number };
   /** What the runtime verification tools did, if the model called them. The
    *  `called` flags matter as much as the counts: these are tools the model
    *  chooses, so "nobody checked" is a common and reportable outcome. */
@@ -728,6 +731,7 @@ export class AgentDispatcher {
     const writeCounter = { value: 0 };
     const churn = { added: 0, removed: 0, created: 0, replaced: 0, edited: 0, deleted: 0 };
     const deadCode = { called: false, unusedImports: 0, unreferencedExports: 0, neverRendered: 0 };
+    const selfTools = { authored: 0, testFailed: 0, ran: 0, unverifiedRuns: 0 };
     const verification = {
       api: { called: false, mismatches: 0, endpointsMissed: 0 },
       authz: { called: false, openEndpoints: 0, probed: 0 },
@@ -1067,6 +1071,7 @@ export class AgentDispatcher {
                 writeCounter,
                 churn,
                 deadCode,
+                selfTools,
                 verification,
                 review,
                 dispatcher: this,
@@ -1345,6 +1350,7 @@ export class AgentDispatcher {
       churn,
       deletedFiles: [...deletedFiles],
       deadCode,
+      selfTools,
       verification,
       review,
       reasoning: "",

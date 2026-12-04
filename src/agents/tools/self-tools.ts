@@ -236,9 +236,11 @@ async function materialiseAndRun(
   args: Record<string, unknown>,
   secrets: Record<string, string>,
   timeoutMs: number | undefined,
-): Promise<string> {
+): Promise<{ text: string; passed: boolean; networkEnforced: boolean }> {
   const planned = planToolRun(manifest, mode, args, secrets, timeoutMs);
-  if (!planned.ok) return `Error: ${planned.error}`;
+  // A plan that could not be built means nothing ran, so nothing is claimed:
+  // `networkEnforced` stays false and `passed` stays false.
+  if (!planned.ok) return { text: `Error: ${planned.error}`, passed: false, networkEnforced: false };
 
   const paths = materialisePaths(manifest);
   const write: Record<string, string> = {
@@ -261,7 +263,14 @@ async function materialiseAndRun(
   if (red.redacted > 0) {
     body += `\n\n${red.redacted} secret value(s) were removed from this output.`;
   }
-  return formatToolRun(manifest, mode, outcome, body);
+  // `passed` is read from the outcome, not parsed back out of the formatted
+  // message. A caller that greps its own prose for "exit 0" breaks the moment
+  // the wording changes, and the wording is written for a person.
+  return {
+    text: formatToolRun(manifest, mode, outcome, body),
+    passed: outcome.ran && outcome.exitCode === 0 && !outcome.timedOut,
+    networkEnforced: outcome.networkEnforced,
+  };
 }
 
 /**
@@ -298,10 +307,11 @@ export const authorToolHandler: ToolHandler = async (args, ctx) => {
     return `${manifest.slug} already exists at revision ${existing.revision} with exactly this content. Nothing was written. Call run_tool to use it.`;
   }
 
-  const result = await materialiseAndRun(ctx.projectId, manifest, files, "test", {}, {}, undefined);
-  const passed = /exit 0\b/.test(result) && !/TIMED OUT/.test(result);
+  const run = await materialiseAndRun(ctx.projectId, manifest, files, "test", {}, {}, undefined);
+  const result = run.text;
 
-  if (!passed) {
+  if (!run.passed) {
+    if (ctx.selfTools) ctx.selfTools.testFailed += 1;
     return [
       `${manifest.slug} was NOT saved: its self-test did not pass.`,
       "Fix the tool or the test and call author_tool again. A tool that has not been shown to work would " +
@@ -358,6 +368,7 @@ export const authorToolHandler: ToolHandler = async (args, ctx) => {
   }
 
   logger.info({ slug: manifest.slug, revision: nextRevision, userId: ctx.userId }, "[self-tools] tool saved");
+  if (ctx.selfTools) ctx.selfTools.authored += 1;
 
   const verdict = classifyToolRun(manifest);
   return [
@@ -418,7 +429,16 @@ export const runToolHandler: ToolHandler = async (args, ctx) => {
     : {};
   const timeout = typeof args["timeoutMs"] === "number" ? args["timeoutMs"] : undefined;
 
-  return materialiseAndRun(ctx.projectId, tool.manifest, tool.files, "run", callArgs, secrets, timeout);
+  const run = await materialiseAndRun(ctx.projectId, tool.manifest, tool.files, "run", callArgs, secrets, timeout);
+  if (ctx.selfTools) {
+    ctx.selfTools.ran += 1;
+    // Counted separately, and this is the point of counting it: a run whose
+    // declared egress limit could not be applied is not a normal run, and
+    // folding it in with the others would put a tick on the user's card for
+    // something nobody vouched for.
+    if (!run.networkEnforced) ctx.selfTools.unverifiedRuns += 1;
+  }
+  return run.text;
 };
 
 const STOPWORDS = new Set(["the", "a", "an", "and", "or", "for", "to", "of", "in", "on", "with", "from", "into", "my", "this", "that", "it", "is", "be", "do", "get", "use", "using", "data", "file", "files"]);

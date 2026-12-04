@@ -161,8 +161,14 @@ const none = {
   ok("the build records it in its own outcome", /verification: result\.verification,/.test(build));
   ok("and sends it to the card ONLY when there is a backend to verify",
      /backendFileCount > 0 && outcome\.verification/.test(build));
+  // Was written as an adjacency check — `frameworkRules` immediately followed
+  // by `audit` — which broke the first time a field was added between them.
+  // Adjacency was never the point: being inside the buildChecksCard call is.
+  const cardCall = build.slice(build.indexOf("buildChecksCard({"));
+  const cardArgs = cardCall.slice(0, cardCall.indexOf("\n    });"));
   ok("the framework and payment tally reaches the card too",
-     /frameworkRules: frameworkTally,\n\s+audit: completionAudit/.test(build));
+     cardArgs.includes("frameworkRules: frameworkTally,") && cardArgs.includes("audit: completionAudit"),
+     "both have to be arguments to the card, wherever they sit in the literal");
 }
 
 console.log(failures === 0 ? "\nAll checks-card verification cases passed." : `\n${failures} case(s) failed.`);
