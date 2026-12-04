@@ -31,8 +31,12 @@ import {
 import type { Exchange } from "../src/verify/http-shape.js";
 
 let failures = 0;
-function ok(name: string, condition: boolean, detail = ""): void {
-  if (condition) { console.log(`✔ ${name}`); return; }
+// `boolean | undefined`, because most subjects here are reached through `?.`
+// on a report that may not have parsed. `undefined` takes the failure branch,
+// which is both the existing behaviour and the right one: a premise that did
+// not hold is not a passing assertion.
+function ok(name: string, condition: boolean | undefined, detail = ""): void {
+  if (condition === true) { console.log(`✔ ${name}`); return; }
   failures++;
   console.log(`✘ ${name}${detail ? `\n    ${detail}` : ""}`);
 }

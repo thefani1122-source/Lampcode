@@ -28,8 +28,14 @@ function check(name: string, got: unknown, want: unknown): void {
   failures++;
   console.log(`✘ ${name}\n    got:  ${JSON.stringify(got)}\n    want: ${JSON.stringify(want)}`);
 }
-function ok(name: string, cond: boolean): void {
-  check(name, cond, true);
+// `detail` is printed only on failure. It used to be absent while ten call
+// sites passed one anyway: TypeScript would have said so, but this file is
+// checked by `npm run typecheck`, not by `tsc -p tsconfig.json`, and the
+// evidence those calls meant to show was being dropped on the floor.
+function ok(name: string, cond: boolean, detail = ""): void {
+  if (cond) { console.log(`✔ ${name}`); return; }
+  failures++;
+  console.log(`✘ ${name}${detail ? `\n    ${detail}` : ""}`);
 }
 
 const kinds = (files: Record<string, string>) =>

@@ -380,7 +380,7 @@ check("an unparseable reply yields nothing, not a crash", parseFindings("sorry",
 const PARTIAL = formatReview({
   findings: [],
   prePass: [],
-  coverage: { total: 40, deep: 4, cheapOnly: 36, unreviewed: 0, truncated: 0 },
+  coverage: { total: 40, deep: 4, cheapOnly: 36, unreviewed: 0, truncated: 0, outOfScope: 0 },
   droppedUncorroborated: 0,
   costUsd: 0.2,
 });
@@ -392,7 +392,7 @@ ok("partial coverage says the rest was skipped, not cleared", PARTIAL.includes("
 const FAILED = formatReview({
   findings: [],
   prePass: [],
-  coverage: { total: 10, deep: 7, cheapOnly: 1, unreviewed: 2, truncated: 0 },
+  coverage: { total: 10, deep: 7, cheapOnly: 1, unreviewed: 2, truncated: 0, outOfScope: 0 },
   droppedUncorroborated: 3,
   costUsd: 0.1,
 });
@@ -405,7 +405,7 @@ ok("dropped claims are surfaced, not hidden", FAILED.includes("3 claim(s) were d
 const TRUNC = formatReview({
   findings: [],
   prePass: [],
-  coverage: { total: 5, deep: 5, cheapOnly: 0, unreviewed: 0, truncated: 2 },
+  coverage: { total: 5, deep: 5, cheapOnly: 0, unreviewed: 0, truncated: 2, outOfScope: 0 },
   droppedUncorroborated: 0,
   costUsd: 0.1,
 });
@@ -419,7 +419,7 @@ ok(
 const NOT_TRUNC = formatReview({
   findings: [],
   prePass: [],
-  coverage: { total: 5, deep: 5, cheapOnly: 0, unreviewed: 0, truncated: 0 },
+  coverage: { total: 5, deep: 5, cheapOnly: 0, unreviewed: 0, truncated: 0, outOfScope: 0 },
   droppedUncorroborated: 0,
   costUsd: 0.1,
 });
