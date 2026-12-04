@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { WORKSPACE_BASE } from "../workspace-base.js";
 import { buildChecksCard } from "../../verify/checks-card.js";
 import { findRegressions, formatRegressionLines, snapshotRows } from "../../verify/regression.js";
+import { EVIDENCE_URL_TTL_SECONDS, EVIDENCE_WAIT_MS, readyWithin, screenshotEvidence } from "../../verify/build-evidence.js";
+import type { BuildEvidence } from "../../verify/build-evidence.js";
 import type { RowSnapshot } from "../../verify/regression.js";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -70,7 +72,8 @@ import { buildBrainSnapshot, contentWithoutDate } from "../../brain/snapshot.js"
 import { getBrainManager } from "../../brain/manager.js";
 import { blockingSecurityFindings, runSecurityChecksSafely, type SecurityCheck, type FileTree } from "../../verify/security.js";
 import { RECOVERABLE_BUILD_STATUSES, hasRecoverableAppEntrypoint } from "../../verify/build-recovery.js";
-import { uploadProjectFiles, downloadProjectFiles, uploadPreviewScreenshot, persistFilesAsWritten } from "../../storage/project-files.js";
+import { uploadProjectFiles, downloadProjectFiles, signPreviewScreenshot,
+  uploadPreviewScreenshot, persistFilesAsWritten } from "../../storage/project-files.js";
 import { classifyBuild, type BuildClassification } from "../../agents/build-classifier.js";
 import { shouldPlan, planBuild, formatPlanForPrompt, formatBuildShapeForPrompt, inferExistingDatabase, shouldUseFullstackEdit, type PlanningBuildShape } from "../../agents/build-planner.js";
 import { findDeadCode, formatDeadCode, tallyDeadCode, type DeadCodeKind } from "../../verify/dead-code.js";
@@ -4165,24 +4168,12 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     // build:file_write as they are written, and the preview URL arrives on its
     // own build:preview_url event the moment the sandbox serves.
 
-    // ── Async preview thumbnail — never blocks the build ──────────────────
-    // Runs after the sandbox has had time to serve the finished app. A failure
-    // here only costs the project card its picture, so every step is optional
-    // and nothing is retried.
-    setImmediate(() => {
-      void (async () => {
-        try {
-          const png = await capturePreviewScreenshot(projectId);
-          if (!png) return;
-          const path = await uploadPreviewScreenshot(projectId, png);
-          if (!path) return;
-          await db.update(projects).set({ previewImage: path }).where(eq(projects.id, projectId));
-          console.log(`[thumbnail] captured preview for project=${projectId} (${png.length} bytes)`);
-        } catch (err) {
-          logger.warn({ projectId, err }, "Preview thumbnail capture failed");
-        }
-      })();
-    });
+    // The preview screenshot used to be captured HERE, and that was wrong for
+    // both of the things it is used for. Every repair loop below this point
+    // mutates the delivered files — the browser-render repair, the interaction
+    // probe, the dead-code cut and the audit repair all do — so a shot taken
+    // now shows an app that is about to be edited. It is taken after the last
+    // of them instead; see "the delivered app, photographed once" below.
 
     // ── The post-generation phase is AWAITED now ────────────────────────────
     // It used to be fire-and-forget. `finishPreview` says so in its own first
@@ -5266,6 +5257,34 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       await revalidateStaleGates();
     }
 
+    // ── The delivered app, photographed once ────────────────────────────────
+    // Here because this is the last line in the build at which the files can
+    // still change: every repair loop is behind us, and the journey below
+    // reads the app without rewriting it. The same shot serves two purposes —
+    // the picture on the project card, and the evidence on the build receipt,
+    // which a CTO reviewing this product asked for by name.
+    //
+    // Started now and collected much later, where the card is built, so its
+    // two or three seconds overlap the journey and the audits instead of being
+    // added to them. Not awaited here and never retried: a receipt without a
+    // picture is a small loss and a build that hangs for one is not.
+    const screenshotCapture: Promise<{ path: string; capturedAtMs: number } | null> =
+      (async () => {
+        try {
+          const png = await capturePreviewScreenshot(projectId);
+          if (!png) return null;
+          const path = await uploadPreviewScreenshot(projectId, png);
+          if (!path) return null;
+          const capturedAtMs = Date.now();
+          await db.update(projects).set({ previewImage: path }).where(eq(projects.id, projectId));
+          console.log(`[thumbnail] captured preview for project=${projectId} (${png.length} bytes)`);
+          return { path, capturedAtMs };
+        } catch (err) {
+          logger.warn({ projectId, err }, "Preview screenshot capture failed");
+          return null;
+        }
+      })();
+
     // ── Independent end-to-end journey on the final delivered files ─────────
     // The model-authored journey is re-run after every repair so its evidence
     // describes the exact code that will be handed to the user, not an earlier
@@ -5713,6 +5732,21 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     // to be in the same write that records this build. Building it twice —
     // once to store, once to show — would let the stored baseline and the card
     // the user reads drift apart silently.
+    // THIS build's capture or nothing. Reading the project's stored
+    // `previewImage` column here would be the obvious implementation and a
+    // lie: on a build whose own capture failed it would show the previous
+    // build's app as evidence for this one.
+    const evidence: BuildEvidence = {};
+    try {
+      const shot = await readyWithin(screenshotCapture, EVIDENCE_WAIT_MS);
+      if (shot) {
+        const url = await signPreviewScreenshot(shot.path, EVIDENCE_URL_TTL_SECONDS);
+        if (url) evidence.screenshot = screenshotEvidence(url, "desktop", shot.capturedAtMs);
+      }
+    } catch (err) {
+      logger.warn({ sessionId, projectId, err }, "Could not attach the build's screenshot to its receipt");
+    }
+
     const checksCard = buildChecksCard({
       checkPage: outcome.checkPage,
       checkTypes: outcome.checkTypes,
@@ -6071,6 +6105,9 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       {
         sessionId,
         ...checksCard,
+        // Omitted entirely when there is no shot, so the receipt renders
+        // without a picture rather than with a broken one.
+        ...(evidence.screenshot ? { evidence } : {}),
       },
     );
 
