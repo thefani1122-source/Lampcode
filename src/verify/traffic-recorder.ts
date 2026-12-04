@@ -30,9 +30,17 @@
  * turns them into shapes, which carry no values and so cannot carry a user's
  * email address or the preview anon key out with them.
  */
+/**
+ * How many exchanges one run records. Exported because a rule that reasons
+ * about what is MISSING from a recording has to know when the recording was
+ * cut short: at the cap, a read-back that really happened may simply not be
+ * here, and reporting its absence would be a false alarm.
+ */
+export const TRAFFIC_MAX_EXCHANGES = 60;
+
 export const TRAFFIC_RECORDER_JS = `
   // ── the app's own API traffic, recorded for a contract ──────────────────
-  const __LC_MAX_EXCHANGES = 60
+  const __LC_MAX_EXCHANGES = ${TRAFFIC_MAX_EXCHANGES}
   const __LC_MAX_BODY = 262144
   page.on("response", (res) => {
     if (__lcPending.length >= __LC_MAX_EXCHANGES) return
@@ -40,8 +48,13 @@ export const TRAFFIC_RECORDER_JS = `
     const type = req.resourceType()
     if (type !== "xhr" && type !== "fetch") return
     let path = ""
-    try { path = new URL(res.url()).pathname } catch { return }
-    const record = { method: req.method(), path, status: res.status() }
+    let hadQuery = false
+    // The query string is deliberately dropped — it carries values. Only
+    // WHETHER there was one is kept, for the same reason as hadAuth below.
+    try { const u = new URL(res.url()); path = u.pathname; hadQuery = u.search !== "" } catch { return }
+    // Stamped HERE, where the response was seen. The record itself is appended
+    // once its body resolves, which is a different order — see Exchange.seq.
+    const record = { method: req.method(), path, status: res.status(), seq: __lcSeq++, hadQuery }
     // WHETHER it carried credentials, never WHAT they were. A boolean is all
     // the authorization probe needs: it replays the call without them and sees
     // whether the server still answers. Recording the token itself would put a
@@ -85,4 +98,5 @@ export const TRAFFIC_DRAIN_JS = `
 export const TRAFFIC_DECLARE_JS = `
 let __lcExchanges = []
 let __lcPending = []
+let __lcSeq = 0
 `;

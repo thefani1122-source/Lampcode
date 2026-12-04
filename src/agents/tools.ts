@@ -1273,6 +1273,13 @@ export interface ToolExecutionContext {
     authz: { called: boolean; openEndpoints: number; probed: number };
     inputs: { called: boolean; findings: number; probed: number };
     tenancy: { called: boolean; findings: number };
+    persistence: {
+      called: boolean;
+      findings: number;
+      neverReadBack: number;
+      confirmed: number;
+      truncated: boolean;
+    };
   } | undefined;
   /** What review_code did, so a review's COVERAGE is recorded and not merely
    *  printed into the conversation. `deep` versus `total` is the number that

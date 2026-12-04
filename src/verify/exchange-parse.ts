@@ -28,6 +28,11 @@ export function parseExchangeList(raw: unknown): Exchange[] {
       ...("responseBody" in e ? { responseBody: e["responseBody"] } : {}),
       ...(e["responseNotJson"] === true ? { responseNotJson: true } : {}),
       ...(typeof e["hadAuth"] === "boolean" ? { hadAuth: e["hadAuth"] } : {}),
+      ...(typeof e["hadQuery"] === "boolean" ? { hadQuery: e["hadQuery"] } : {}),
+      // Order as the recorder SAW it. Dropped when absent rather than
+      // substituted with the array index, because the array is in body-
+      // resolution order and a guessed sequence is worse than none.
+      ...(typeof e["seq"] === "number" && Number.isFinite(e["seq"]) ? { seq: e["seq"] } : {}),
     });
   }
   return out;

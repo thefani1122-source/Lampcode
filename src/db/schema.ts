@@ -414,6 +414,16 @@ export type BuildOutcome = {
     authz: { called: boolean; openEndpoints: number; probed: number };
     inputs: { called: boolean; findings: number; probed: number };
     tenancy: { called: boolean; findings: number };
+    /** Whether a recorded write was found again in a later read of the same
+     *  collection. `neverReadBack` is counted apart from `findings` on
+     *  purpose: a write nothing read back is unknown, not a fault. */
+    persistence: {
+      called: boolean;
+      findings: number;
+      neverReadBack: number;
+      confirmed: number;
+      truncated: boolean;
+    };
   };
   /** This build's checks-card verdicts, so the NEXT build can say what used
    *  to work and does not now. Only id + status: labels are wording and get

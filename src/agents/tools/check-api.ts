@@ -6,6 +6,7 @@ import {
   neverExercised,
 } from "../../verify/api-findings.js";
 import { buildContract } from "../../verify/http-shape.js";
+import { checkPersistence, formatPersistenceReport } from "../../verify/persistence.js";
 import { declaredApiShapes } from "../../verify/declared-shape.js";
 import { backendEndpoints } from "../../verify/wiring.js";
 import { analysisFiles } from "../analysis-files.js";
@@ -62,6 +63,32 @@ export const checkApiHandler: ToolHandler = async (
   // found nothing is a different fact from a tool nobody ran, and the card is
   // only honest if it can tell them apart.
   if (ctx.verification) ctx.verification.api.called = true;
+
+  // ── did what it saved come back? ───────────────────────────────────────
+  // The loop every founder interviewed about agentic coding named: Save
+  // returns 200 and the row is not there. A 400 on Save was already caught by
+  // the contract above; a 200 that persisted nothing looked identical to one
+  // that worked. This needs no database and no extra run — it compares a
+  // recorded write against the reads that followed it.
+  //
+  // Outside the TypeScript walk below on purpose: it reads traffic only, and
+  // must still run on a project whose source cannot be parsed.
+  try {
+    const persistence = checkPersistence(exchanges);
+    if (ctx.verification) {
+      ctx.verification.persistence.called = true;
+      ctx.verification.persistence.findings = persistence.findings.length;
+      ctx.verification.persistence.neverReadBack = persistence.neverReadBack.length;
+      ctx.verification.persistence.confirmed = persistence.confirmed;
+      ctx.verification.persistence.truncated = persistence.recordingTruncated;
+    }
+    parts.push(formatPersistenceReport(persistence));
+  } catch {
+    parts.push(
+      "SAVED DATA READ BACK: could not be worked out this time, so NOTHING here says whether what " +
+      "the app saved comes back when it reads it again.",
+    );
+  }
 
   // ── and what the CLIENT believed it would get ──────────────────────────
   // The comparison that actually catches the bug, and a correction of the

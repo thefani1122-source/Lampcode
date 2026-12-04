@@ -194,6 +194,25 @@ export interface Exchange {
    * no authentication at all.
    */
   hadAuth?: boolean;
+  /**
+   * Whether the request carried a query string — NEVER what was in it.
+   *
+   * The path alone cannot tell a full list from a filtered or paginated one,
+   * and a rule that reads a list to decide whether a row is missing has to
+   * know the difference: a `?status=active` list legitimately leaves out a
+   * row that was just created as pending. A boolean is enough to decline.
+   */
+  hadQuery?: boolean;
+  /**
+   * The order this response arrived in, counted by the recorder as it saw it.
+   *
+   * NOT the position in this array. Bodies are awaited after the run, so the
+   * recorder appends each record when its body resolves — a small GET can land
+   * ahead of a large POST that was sent before it. Any rule that depends on
+   * "this happened after that" has to read `seq`, and must decline to answer
+   * when it is missing rather than fall back to array order.
+   */
+  seq?: number;
 }
 
 export interface ObservedEndpoint {

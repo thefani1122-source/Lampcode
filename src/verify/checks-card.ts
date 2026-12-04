@@ -79,6 +79,21 @@ export interface ChecksInput {
     authz: { called: boolean; openEndpoints: number; probed: number };
     inputs: { called: boolean; findings: number; probed: number };
     tenancy: { called: boolean; findings: number };
+    /**
+     * Optional, and it has to be: this input is also built from a
+     * `build_outcome` read back out of jsonb, which an older build of this
+     * product wrote before this member existed. Declaring it required made
+     * the card throw on exactly those rows — the stored shape is whatever was
+     * current when it was written, not whatever the type says today. Any
+     * member added here later needs the same treatment.
+     */
+    persistence?: {
+      called: boolean;
+      findings: number;
+      neverReadBack: number;
+      confirmed: number;
+      truncated: boolean;
+    };
   } | undefined;
   /** Static framework and payment rule findings, split by how certain each is.
    *  `exact` means the code cannot do what it looks like it does. */
@@ -273,6 +288,43 @@ export function buildChecksCard(input: ChecksInput): ChecksCard {
               detail: `${v.inputs.probed} endpoint${v.inputs.probed === 1 ? "" : "s"} refused every bad value sent to ${v.inputs.probed === 1 ? "it" : "them"}`,
             },
     );
+
+    // The row for the complaint named most often about agentic coding: Save
+    // says it worked and the data is not there.
+    //
+    // Four states, and three of them are NOT a pass. A write nothing read
+    // back is the common case on a build that only loaded pages, and calling
+    // that a tick would be the worst lie on this card — it is the exact
+    // sentence the user was told by the last tool that got this wrong.
+    const p = v.persistence;
+    if (p !== undefined && p.called && !p.truncated && (p.findings > 0 || p.confirmed > 0 || p.neverReadBack > 0)) {
+      const label = "What you save comes back";
+      rows.push(
+        p.findings > 0
+          ? {
+              id: "persistence",
+              label,
+              status: "fail",
+              detail: `${p.findings} save${p.findings === 1 ? "" : "s"} reported success, and reading the same list again did not show ${p.findings === 1 ? "it" : "them"}`,
+            }
+          : p.confirmed > 0
+            ? {
+                id: "persistence",
+                label,
+                status: "pass",
+                detail: `${p.confirmed} save${p.confirmed === 1 ? " was" : "s were"} found again when the app re-read the list` +
+                  (p.neverReadBack > 0
+                    ? `, though ${p.neverReadBack} other${p.neverReadBack === 1 ? "" : "s"} ${p.neverReadBack === 1 ? "was" : "were"} never re-read`
+                    : ""),
+              }
+            : {
+                id: "persistence",
+                label,
+                status: "skip",
+                detail: `${p.neverReadBack} save${p.neverReadBack === 1 ? "" : "s"} went through, but nothing read the data back afterwards, so nothing here says it stuck`,
+              },
+      );
+    }
   }
 
   // Static rules — no request needed, so this row appears on every build that

@@ -255,6 +255,13 @@ export interface DispatchResult {
     authz: { called: boolean; openEndpoints: number; probed: number };
     inputs: { called: boolean; findings: number; probed: number };
     tenancy: { called: boolean; findings: number };
+    persistence: {
+      called: boolean;
+      findings: number;
+      neverReadBack: number;
+      confirmed: number;
+      truncated: boolean;
+    };
   };
   /** What review_code did, if the model called it. `deep` out of `total` is the
    *  figure that makes a review's coverage checkable instead of asserted. */
@@ -725,6 +732,7 @@ export class AgentDispatcher {
       authz: { called: false, openEndpoints: 0, probed: 0 },
       inputs: { called: false, findings: 0, probed: 0 },
       tenancy: { called: false, findings: 0 },
+      persistence: { called: false, findings: 0, neverReadBack: 0, confirmed: 0, truncated: false },
     };
     const review = {
       called: false, deep: 0, total: 0, unreviewed: 0, findings: 0, dropped: 0, costUsd: 0,
