@@ -405,6 +405,16 @@ export type BuildOutcome = {
     likely: number;
     total: number;
   };
+  /** What the runtime verification tools did, if the model called them. The
+   *  `called` flags are the point: these are tools the model chooses to call,
+   *  so a build where nobody checked the API is a RECORDED state, not a
+   *  silence — and a check missing from a report reads as one that passed. */
+  verification?: {
+    api: { called: boolean; mismatches: number; endpointsMissed: number };
+    authz: { called: boolean; openEndpoints: number; probed: number };
+    inputs: { called: boolean; findings: number; probed: number };
+    tenancy: { called: boolean; findings: number };
+  };
   hollowTests?: {
     noAssertions: number;
     literalAssertions: number;

@@ -5688,6 +5688,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       hollowTests: previewEvidence.hollow ?? hollowTally,
       architecture: architectureTally,
       frameworkRules: frameworkTally,
+      verification: result.verification,
       ...(previewEvidence.interactions ? { interactions: previewEvidence.interactions } : {}),
       ...(storageEvidence ? { storage: storageEvidence } : {}),
       ...(completionAudit
@@ -6018,6 +6019,13 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
           wiringRepaired,
           ...(journeyVerification ? { journey: journeyVerification } : {}),
           schemaApply,
+          // Only on a build that HAS a backend. A frontend-only app has no API
+          // to verify, and four "not checked" rows about one would read as four
+          // things that went wrong.
+          ...(backendFileCount > 0 && outcome.verification
+            ? { verification: outcome.verification }
+            : {}),
+          frameworkRules: frameworkTally,
           audit: completionAudit
             ? { criteria: completionAudit.criteria, verdicts: completionAudit.verdicts }
             : null,

@@ -32,5 +32,11 @@ export const checkInputsHandler: ToolHandler = async (
       "or a button."
     );
   }
-  return formatFuzzReport(await fuzzInputs(projectId, exchanges));
+  const report = await fuzzInputs(projectId, exchanges);
+  if (ctx.verification) {
+    ctx.verification.inputs.called = true;
+    ctx.verification.inputs.findings = report?.findings.length ?? 0;
+    ctx.verification.inputs.probed = report?.probed ?? 0;
+  }
+  return formatFuzzReport(report);
 };

@@ -247,6 +247,15 @@ export interface DispatchResult {
   /** What find_dead_code reported, if the model called it. `called: false`
    *  means it never asked — a different fact from "it asked and found none". */
   deadCode: { called: boolean; unusedImports: number; unreferencedExports: number; neverRendered: number };
+  /** What the runtime verification tools did, if the model called them. The
+   *  `called` flags matter as much as the counts: these are tools the model
+   *  chooses, so "nobody checked" is a common and reportable outcome. */
+  verification: {
+    api: { called: boolean; mismatches: number; endpointsMissed: number };
+    authz: { called: boolean; openEndpoints: number; probed: number };
+    inputs: { called: boolean; findings: number; probed: number };
+    tenancy: { called: boolean; findings: number };
+  };
   /** What review_code did, if the model called it. `deep` out of `total` is the
    *  figure that makes a review's coverage checkable instead of asserted. */
   review: {
@@ -711,6 +720,12 @@ export class AgentDispatcher {
     const writeCounter = { value: 0 };
     const churn = { added: 0, removed: 0, created: 0, replaced: 0, edited: 0, deleted: 0 };
     const deadCode = { called: false, unusedImports: 0, unreferencedExports: 0, neverRendered: 0 };
+    const verification = {
+      api: { called: false, mismatches: 0, endpointsMissed: 0 },
+      authz: { called: false, openEndpoints: 0, probed: 0 },
+      inputs: { called: false, findings: 0, probed: 0 },
+      tenancy: { called: false, findings: 0 },
+    };
     const review = {
       called: false, deep: 0, total: 0, unreviewed: 0, findings: 0, dropped: 0, costUsd: 0,
     };
@@ -1032,6 +1047,7 @@ export class AgentDispatcher {
                 writeCounter,
                 churn,
                 deadCode,
+                verification,
                 review,
                 dispatcher: this,
               }
@@ -1309,6 +1325,7 @@ export class AgentDispatcher {
       churn,
       deletedFiles: [...deletedFiles],
       deadCode,
+      verification,
       review,
       reasoning: "",
       toolCalls: allToolCalls,

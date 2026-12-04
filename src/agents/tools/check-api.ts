@@ -3,6 +3,7 @@ import {
   formatApiContract,
   formatContractMismatches,
   formatCoverage,
+  neverExercised,
 } from "../../verify/api-findings.js";
 import { buildContract } from "../../verify/http-shape.js";
 import { declaredApiShapes } from "../../verify/declared-shape.js";
@@ -57,6 +58,10 @@ export const checkApiHandler: ToolHandler = async (
     );
   }
   const parts = [formatApiContract(exchanges)];
+  // Called, whatever the comparison below manages to do. A tool that ran and
+  // found nothing is a different fact from a tool nobody ran, and the card is
+  // only honest if it can tell them apart.
+  if (ctx.verification) ctx.verification.api.called = true;
 
   // ── and what the CLIENT believed it would get ──────────────────────────
   // The comparison that actually catches the bug, and a correction of the
@@ -93,12 +98,17 @@ export const checkApiHandler: ToolHandler = async (
       }
       const coverage = formatCoverage(declared, exchanges);
       if (coverage !== "") parts.push(coverage);
+      if (ctx.verification) {
+        ctx.verification.api.called = true;
+        ctx.verification.api.endpointsMissed = neverExercised(declared, exchanges).length;
+      }
 
       const mismatches = compareDeclaredObserved(
         declaredApiShapes(files, ctx.projectId),
         buildContract(exchanges),
       );
       const formatted = formatContractMismatches(mismatches);
+      if (ctx.verification) ctx.verification.api.mismatches = mismatches.length;
       // Mismatches FIRST: they are the actionable part, and a report whose
       // findings sit under thirty endpoints of correct schema is read to the
       // end by nobody, least of all a model with a bounded context.

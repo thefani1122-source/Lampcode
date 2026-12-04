@@ -1258,6 +1258,22 @@ export interface ToolExecutionContext {
    *  `called: false` is its own fact — the same distinction build_outcome keeps
    *  between a gate that failed and a gate nobody ran. */
   deadCode?: { called: boolean; unusedImports: number; unreferencedExports: number; neverRendered: number } | undefined;
+  /**
+   * What the RUNTIME verification tools did, so the build can tell the user.
+   *
+   * These are tools the model chooses to call, not gates the build runs, which
+   * means the honest answer for each one is often "nobody checked". That is
+   * precisely why it has to be recorded: the strongest checks in this product
+   * were invisible on the user's card, and a check missing from a report reads
+   * as a check that passed. `called: false` becomes "not checked" on the card,
+   * never a tick.
+   */
+  verification?: {
+    api: { called: boolean; mismatches: number; endpointsMissed: number };
+    authz: { called: boolean; openEndpoints: number; probed: number };
+    inputs: { called: boolean; findings: number; probed: number };
+    tenancy: { called: boolean; findings: number };
+  } | undefined;
   /** What review_code did, so a review's COVERAGE is recorded and not merely
    *  printed into the conversation. `deep` versus `total` is the number that
    *  makes "I reviewed it" checkable. */

@@ -49,14 +49,25 @@ export const checkAuthzHandler: ToolHandler = async (
       "are recorded. An unprobed app is not a safe one."
     );
   }
-  const parts = [formatAuthzReport(await probeAuthorization(projectId, exchanges))];
+  const report = await probeAuthorization(projectId, exchanges);
+  if (ctx.verification) {
+    ctx.verification.authz.called = true;
+    ctx.verification.authz.openEndpoints = report?.findings.length ?? 0;
+    ctx.verification.authz.probed = report?.probed ?? 0;
+  }
+  const parts = [formatAuthzReport(report)];
 
   // The tenancy half. Wrapped because it walks response bodies and reads the
   // project's source, and check_authz must still report the replay even if
   // that walk fails — a missing second opinion is not a reason to lose the
   // first.
   try {
-    parts.push(formatTenantLeaks(findTenantLeaks(exchanges, analysisFiles(ctx))));
+    const leaks = findTenantLeaks(exchanges, analysisFiles(ctx));
+    if (ctx.verification) {
+      ctx.verification.tenancy.called = true;
+      ctx.verification.tenancy.findings = leaks.length;
+    }
+    parts.push(formatTenantLeaks(leaks));
   } catch {
     parts.push(
       "TENANT ISOLATION: could not be read this time, so NOTHING here says whether one user can " +

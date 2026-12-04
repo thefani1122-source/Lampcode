@@ -64,6 +64,25 @@ export interface ChecksInput {
     reason?: string;
   };
   schemaApply?: { ran: boolean; ok: boolean; error?: string } | null;
+  /**
+   * What the RUNTIME verification tools did. Absent on a build with no backend
+   * to verify, in which case none of these rows appear.
+   *
+   * These are tools the model chooses to call, so `called: false` is a normal
+   * outcome and becomes "nobody checked this" — never a tick. That is the
+   * whole reason they are on the card: the product's strongest checks were
+   * invisible here, and a check missing from a report is read as a check that
+   * passed.
+   */
+  verification?: {
+    api: { called: boolean; mismatches: number; endpointsMissed: number };
+    authz: { called: boolean; openEndpoints: number; probed: number };
+    inputs: { called: boolean; findings: number; probed: number };
+    tenancy: { called: boolean; findings: number };
+  } | undefined;
+  /** Static framework and payment rule findings, split by how certain each is.
+   *  `exact` means the code cannot do what it looks like it does. */
+  frameworkRules?: { exact: number; likely: number; total: number } | undefined;
   audit?: { criteria: AcceptanceCriterion[]; verdicts: CriterionVerdict[] } | null;
   auditRepaired?: number;
 }
@@ -156,6 +175,129 @@ export function buildChecksCard(input: ChecksInput): ChecksCard {
         detail: "the tables could not be created",
       });
     }
+  }
+
+  // ── what the app DID, not what it looks like ────────────────────────────
+  // Everything above this point can pass on an app that is broken for its
+  // user: the page renders, the types compile, the tests import their modules
+  // directly and never go over HTTP. These rows are the ones built from real
+  // requests the app itself made in a real browser.
+  const v = input.verification;
+  if (v) {
+    rows.push(
+      !v.api.called
+        ? {
+            id: "api",
+            label: "The app's own API calls return what the code expects",
+            status: "skip",
+            detail: "not checked",
+          }
+        : v.api.mismatches === 0 && v.api.endpointsMissed === 0
+          ? {
+              id: "api",
+              label: "The app's own API calls return what the code expects",
+              status: "pass",
+              detail: "every request matched what the code reads from it",
+            }
+          : {
+              id: "api",
+              label: "The app's own API calls return what the code expects",
+              // A mismatch breaks the app for its user; an endpoint nothing
+              // called is a gap in the checking, not a defect in the app, so
+              // the two must not look the same.
+              status: v.api.mismatches > 0 ? "fail" : "warn",
+              detail: [
+                v.api.mismatches > 0
+                  ? `${v.api.mismatches} response${v.api.mismatches === 1 ? "" : "s"} did not match what the code reads`
+                  : "",
+                v.api.endpointsMissed > 0
+                  ? `${v.api.endpointsMissed} endpoint${v.api.endpointsMissed === 1 ? " was" : "s were"} never called, so nothing was checked about ${v.api.endpointsMissed === 1 ? "it" : "them"}`
+                  : "",
+              ].filter(Boolean).join("; "),
+            },
+    );
+
+    rows.push(
+      !v.authz.called
+        ? { id: "authz", label: "Private data needs a login", status: "skip", detail: "not checked" }
+        : v.authz.openEndpoints > 0
+          ? {
+              id: "authz",
+              label: "Private data needs a login",
+              status: "fail",
+              detail: `${v.authz.openEndpoints} endpoint${v.authz.openEndpoints === 1 ? " answers" : "s answer"} with data to anyone, with no login at all`,
+            }
+          : {
+              id: "authz",
+              label: "Private data needs a login",
+              status: "pass",
+              detail: `${v.authz.probed} call${v.authz.probed === 1 ? "" : "s"} replayed without credentials and refused`,
+            },
+    );
+
+    if (v.tenancy.called) {
+      rows.push(
+        v.tenancy.findings > 0
+          ? {
+              id: "tenancy",
+              label: "One person's data stays with that person",
+              status: "fail",
+              detail: `${v.tenancy.findings} place${v.tenancy.findings === 1 ? "" : "s"} where a logged-in user was shown rows belonging to more than one account`,
+            }
+          : {
+              id: "tenancy",
+              label: "One person's data stays with that person",
+              status: "pass",
+              // Deliberately not "isolation verified". A clean result here means
+              // no listing leaked; it cannot prove a row is safe when asked for
+              // BY ID, which needs a second real account.
+              detail: "no list of records came back carrying another account's rows",
+            },
+      );
+    }
+
+    rows.push(
+      !v.inputs.called
+        ? { id: "inputs", label: "Bad input is refused, not crashed on", status: "skip", detail: "not checked" }
+        : v.inputs.findings > 0
+          ? {
+              id: "inputs",
+              label: "Bad input is refused, not crashed on",
+              status: "warn",
+              detail: `${v.inputs.findings} endpoint${v.inputs.findings === 1 ? "" : "s"} crashed, leaked an internal error, or accepted a value that cannot mean anything`,
+            }
+          : {
+              id: "inputs",
+              label: "Bad input is refused, not crashed on",
+              status: "pass",
+              detail: `${v.inputs.probed} endpoint${v.inputs.probed === 1 ? "" : "s"} refused every bad value sent to ${v.inputs.probed === 1 ? "it" : "them"}`,
+            },
+    );
+  }
+
+  // Static rules — no request needed, so this row appears on every build that
+  // has code. Only `exact` findings are counted as a failure: a `likely` is
+  // evidence that something is MISSING, which is the one thing a parser can
+  // misread, and a build marked broken on a maybe teaches the user to ignore
+  // the card.
+  const fr = input.frameworkRules;
+  if (fr && fr.total > 0) {
+    rows.push(
+      fr.exact > 0
+        ? {
+            id: "known-mistakes",
+            label: "No known framework or payment mistakes",
+            status: "fail",
+            detail: `${fr.exact} definite ${fr.exact === 1 ? "problem" : "problems"}` +
+              (fr.likely > 0 ? `, and ${fr.likely} more worth a look` : ""),
+          }
+        : {
+            id: "known-mistakes",
+            label: "No known framework or payment mistakes",
+            status: "warn",
+            detail: `${fr.likely} thing${fr.likely === 1 ? "" : "s"} worth a look — each one may be fine`,
+          },
+    );
   }
 
   const missing = (input.audit?.verdicts ?? [])
