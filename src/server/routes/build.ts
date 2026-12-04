@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { WORKSPACE_BASE } from "../workspace-base.js";
 import { buildChecksCard } from "../../verify/checks-card.js";
+import { findRegressions, formatRegressionLines, snapshotRows } from "../../verify/regression.js";
+import type { RowSnapshot } from "../../verify/regression.js";
 import { Hono } from "hono";
 import { z } from "zod";
 import { and, eq, desc, isNotNull, inArray } from "drizzle-orm";
@@ -5705,6 +5707,60 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       ...(auditRepair ? { auditRepair } : {}),
     };
 
+    // ── What used to work, and does not now ─────────────────────────────────
+    // The card is built HERE rather than at the emit below, for one reason:
+    // its rows are the baseline the NEXT build compares against, so they have
+    // to be in the same write that records this build. Building it twice —
+    // once to store, once to show — would let the stored baseline and the card
+    // the user reads drift apart silently.
+    const checksCard = buildChecksCard({
+      checkPage: outcome.checkPage,
+      checkTypes: outcome.checkTypes,
+      checkTests: outcome.checkTests,
+      turnsExhausted: outcome.turnsExhausted,
+      budgetExhausted: outcome.budgetExhausted === true,
+      wiring: wiringTally,
+      wiringRepaired,
+      ...(journeyVerification ? { journey: journeyVerification } : {}),
+      schemaApply,
+      // Only on a build that HAS a backend. A frontend-only app has no API
+      // to verify, and four "not checked" rows about one would read as four
+      // things that went wrong.
+      ...(backendFileCount > 0 && outcome.verification
+        ? { verification: outcome.verification }
+        : {}),
+      frameworkRules: frameworkTally,
+      audit: completionAudit
+        ? { criteria: completionAudit.criteria, verdicts: completionAudit.verdicts }
+        : null,
+      auditRepaired: auditRepair?.fixed ?? 0,
+    });
+
+    // The baseline is the most recent build of this project that got far
+    // enough to produce rows — not necessarily the previous one. A build that
+    // crashed before the card has none, and letting it erase the baseline
+    // would mean one failed build hides every regression in the build after
+    // it. Six rows back is enough for that and still one indexed query.
+    let priorRows: readonly RowSnapshot[] | undefined;
+    try {
+      const recent = await db
+        .select({ id: buildSessions.id, buildOutcome: buildSessions.buildOutcome })
+        .from(buildSessions)
+        .where(eq(buildSessions.projectId, projectId))
+        .orderBy(desc(buildSessions.createdAt))
+        .limit(6);
+      priorRows = recent.find(
+        (row) => row.id !== sessionId && (row.buildOutcome?.checkRows?.length ?? 0) > 0,
+      )?.buildOutcome?.checkRows;
+    } catch (err) {
+      // A comparison nobody can make is reported as no comparison. It must
+      // never fail the build, and it must never silently become "no
+      // regressions found" — findRegressions with no baseline says
+      // hadBaseline: false, and the summary then says nothing at all.
+      logger.warn({ projectId, sessionId, err }, "Could not read a previous build's checks to compare against");
+    }
+    const regressionReport = findRegressions(priorRows, checksCard.rows);
+
     // The projection refuses to invent what it was not told, so a stream that
     // lost its rows would throw rather than report zeroes as measurements —
     // which is why the terminal event is flushed before this point and why a
@@ -5785,7 +5841,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
         outputDir,
         creditsUsed,
         usageUsd,
-        buildOutcome: outcome,
+        buildOutcome: { ...outcome, checkRows: snapshotRows(checksCard.rows) },
         completedAt: new Date(),
       })
       .where(eq(buildSessions.id, sessionId));
@@ -5998,6 +6054,11 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       );
     }
 
+    // Before the summary is joined: a thing that used to work and does not now
+    // outranks every other closing note, because it is the one line that says
+    // THIS build is what changed.
+    closingLines.unshift(...formatRegressionLines(regressionReport));
+
     const finalSummary = [buildSummary, ...closingLines].filter(Boolean).join("\n");
 
     // The build's verdict on its own work, in the user's words. Nothing here
@@ -6009,28 +6070,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       "build:checks",
       {
         sessionId,
-        ...buildChecksCard({
-          checkPage: outcome.checkPage,
-          checkTypes: outcome.checkTypes,
-          checkTests: outcome.checkTests,
-          turnsExhausted: outcome.turnsExhausted,
-          budgetExhausted: outcome.budgetExhausted === true,
-          wiring: wiringTally,
-          wiringRepaired,
-          ...(journeyVerification ? { journey: journeyVerification } : {}),
-          schemaApply,
-          // Only on a build that HAS a backend. A frontend-only app has no API
-          // to verify, and four "not checked" rows about one would read as four
-          // things that went wrong.
-          ...(backendFileCount > 0 && outcome.verification
-            ? { verification: outcome.verification }
-            : {}),
-          frameworkRules: frameworkTally,
-          audit: completionAudit
-            ? { criteria: completionAudit.criteria, verdicts: completionAudit.verdicts }
-            : null,
-          auditRepaired: auditRepair?.fixed ?? 0,
-        }),
+        ...checksCard,
       },
     );
 

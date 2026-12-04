@@ -415,6 +415,12 @@ export type BuildOutcome = {
     inputs: { called: boolean; findings: number; probed: number };
     tenancy: { called: boolean; findings: number };
   };
+  /** This build's checks-card verdicts, so the NEXT build can say what used
+   *  to work and does not now. Only id + status: labels are wording and get
+   *  reworded, the id is the contract between two builds. Absent on builds
+   *  that ended before the card was built, which is why a missing baseline
+   *  must read as "nothing to compare", never as "nothing regressed". */
+  checkRows?: Array<{ id: string; status: "pass" | "fail" | "warn" | "skip" }>;
   hollowTests?: {
     noAssertions: number;
     literalAssertions: number;
