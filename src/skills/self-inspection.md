@@ -154,9 +154,21 @@ call them, or drive it with `browser_interact`.
 Replays observed, authenticated GETs with **no credentials**. A 2xx means the
 endpoint answers anyone.
 
-**Read its limit, it states it every time:** proving cross-user isolation needs
-two real accounts, and this has one. A clean result means "not open to
-anonymous callers", never "authorization is correct".
+It then answers half of the harder question, from data already in hand. The
+replay says whether an endpoint is open to anyone. It cannot say whether one
+logged-in user is being shown another's rows — with one account, a row that
+comes back may be that account's own. **But a listing that answered this user
+with rows carrying more than one owner id has already proved it.** No second
+account, no extra request: the response the app itself received states it. That
+is the most common multi-tenant bug a generated app reaches by omission — a
+forgotten `.eq("user_id", user.id)` — and it is reported `exact` when the
+handler also turns out to have no owner filter, `likely` on either half alone.
+
+**The limit it prints every time:** this can prove a listing leaked. It CANNOT
+prove the opposite. An app whose listing correctly returns only your own rows
+may still serve someone else's row by id, and that needs a second real account.
+A clean result means "no listing was seen carrying more than one owner" — never
+"authorization is correct".
 
 ### What happens on input nobody sent? → `check_inputs`
 Every recorded call used values the app itself chose. This mutates the ids and
@@ -247,7 +259,7 @@ name is worth more than a "verified" you cannot support.
 
 | Nothing here proves | What it would take |
 |---|---|
-| Two users cannot see each other's data | Two real accounts, one reading the other's rows |
+| A row can still be fetched BY ID across accounts | Two real accounts, one reading the other's row. A leaking *listing* is now caught; a leaking by-id read is not |
 | A POST/PUT actually rejects bad input at runtime | A writable test environment — the static rule reads the guard, not the behaviour |
 | A real payment behaves as the code says | A run against the provider's test mode |
 | Email, SMS or a third-party webhook actually fires | A real send, observed at the other end |
