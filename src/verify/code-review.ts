@@ -75,6 +75,13 @@ export type ReviewCoverage = {
    *  `deep` alone said it was. This is the one number that keeps "reviewed N
    *  of N" from being the overstatement the module exists to prevent. */
   truncated: number;
+  /** Units deliberately left outside this review because a `focus` was given —
+   *  a pull request's changed files, say. They were not looked at AT ALL, not
+   *  even by the free checks, and that is a different fact from "reviewed and
+   *  clean". Reported for the same reason every other number here is: the one
+   *  claim this module exists to prevent is "I reviewed it" over files nobody
+   *  opened. Zero on a normal review, which stays whole-project. */
+  outOfScope: number;
 };
 
 export type ReviewResult = {
@@ -209,6 +216,21 @@ export type ReviewOptions = {
   provider: "anthropic" | "modal";
   maxUnits?: number;
   maxCostUsd?: number;
+  /**
+   * Narrow the deep pass to these files and the files that import them.
+   *
+   * For a pull request or a single change: reviewing a 300-file project to
+   * judge a 4-file diff spends the whole budget on code the change never
+   * touched, and the budget is what decides how carefully the changed code is
+   * read. The importers come too, because a change's bugs usually land in its
+   * callers rather than in itself.
+   *
+   * Left out on purpose when the ask is "review my code", "find the weak
+   * points" or "understand this system" — those are questions about the whole
+   * project, and narrowing them would answer a different question than the one
+   * asked. Undefined or empty means the whole project, unchanged.
+   */
+  focus?: readonly string[];
   /** Called with each unit as it starts, so a long review can report progress
    *  instead of going quiet for two minutes. */
   onProgress?: (done: number, total: number, path: string) => void;
@@ -222,10 +244,52 @@ export type ReviewOptions = {
  * silently treating it as clean is the failure this whole module exists to
  * prevent.
  */
+/** Paths compare equal whatever the caller prefixed them with. */
+function samePath(a: string, b: string): boolean {
+  const strip = (p: string): string => p.replace(/^\.?\//, "");
+  return strip(a) === strip(b);
+}
+
+/**
+ * The units a focused review looks at: the focus files themselves, then
+ * everything that imports one of them.
+ *
+ * Order matters as much as membership. The changed files come first, so a
+ * budget that runs out runs out on the blast radius rather than on the diff
+ * itself.
+ *
+ * A focus naming nothing in the project returns the whole project rather than
+ * nothing. Reviewing zero files and reporting "clean" is the worst outcome
+ * available here, and a stale path from a diff is an ordinary mistake.
+ */
+export function focusedUnits(
+  units: readonly ReviewUnit[],
+  focus?: readonly string[],
+): { units: ReviewUnit[]; outOfScope: number } {
+  if (focus === undefined || focus.length === 0) return { units: [...units], outOfScope: 0 };
+
+  const direct = units.filter((u) => focus.some((f) => samePath(f, u.path)));
+  if (direct.length === 0) return { units: [...units], outOfScope: 0 };
+
+  const radius = new Set<string>();
+  for (const unit of direct) for (const importer of unit.importedBy) radius.add(importer);
+
+  const nearby = units.filter(
+    (u) => !direct.includes(u) && [...radius].some((r) => samePath(r, u.path)),
+  );
+  const chosen = [...direct, ...nearby];
+  return { units: chosen, outOfScope: Math.max(0, units.length - chosen.length) };
+}
+
 export async function reviewProject(opts: ReviewOptions): Promise<ReviewResult> {
   const graph = buildImportGraph(opts.files);
-  const units = enumerateUnits(opts.files, graph);
+  const allUnits = enumerateUnits(opts.files, graph);
+  // The free findings always cover the WHOLE project: they cost nothing, and a
+  // focused review that hid them would make a narrow scope silently lose
+  // findings it never had to pay for.
   const allPrePass = prePass(opts.files, graph);
+  const scoped = focusedUnits(allUnits, opts.focus);
+  const units = scoped.units;
   const maxUnits = opts.maxUnits ?? DEFAULT_MAX_UNITS;
   const maxCost = opts.maxCostUsd ?? DEFAULT_MAX_COST_USD;
 
@@ -296,11 +360,14 @@ export async function reviewProject(opts: ReviewOptions): Promise<ReviewResult> 
     findings,
     prePass: allPrePass,
     coverage: {
-      total: units.length,
+      // The whole project, so a narrow scope can never flatter the ratio:
+      // total = deep + cheapOnly + unreviewed + outOfScope, always.
+      total: allUnits.length,
       deep,
       cheapOnly: Math.max(0, units.length - deep - unreviewed),
       unreviewed,
       truncated,
+      outOfScope: scoped.outOfScope,
     },
     droppedUncorroborated: dropped,
     costUsd,
@@ -337,6 +404,16 @@ export function formatReview(result: ReviewResult): string {
     lines.push(
       "The budget ran out before the rest. They are ranked riskiest first, so what was skipped " +
       "is the lower-risk end — but it was skipped, not cleared.",
+    );
+  }
+  if (c.outOfScope > 0) {
+    // Stated as plainly as the rest, because this is the number a focused
+    // review could most easily be read as having covered.
+    lines.push(
+      `${c.outOfScope} file(s) were OUTSIDE this review's scope and were not read at all. This ` +
+      `was a focused review of specific files and the files that import them — it says nothing ` +
+      `about the rest of the project. For a whole-project answer ("review my code", "find the ` +
+      `weak points", "understand this system"), run it again with no file list.`,
     );
   }
 

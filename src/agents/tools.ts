@@ -438,7 +438,15 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
       "It reads every file, ranks them by how many other files depend on them and whether " +
       "anything tests them, then looks at them ONE AT A TIME — which is why it finds things a " +
       "single pass over forty files does not. It costs real money and takes a while, so call " +
-      "it once and act on what it reports.",
+      "it once and act on what it reports.\n" +
+      "SCOPE, and get this the right way round. Omit `paths` when the person asks about the " +
+      "project: \"review my code\", \"find the weak points\", \"find bugs\", \"understand this " +
+      "system\", or anything about a repository they just handed you. Those are questions about " +
+      "the whole thing, and a narrow review answers a different question than the one asked. " +
+      "Pass `paths` ONLY when the subject is a specific change: a pull request (its changed " +
+      "files come from github_query get_pull_request_files) or files you just edited. On a big " +
+      "pull request this is the difference between a careful look at the diff and a thin look " +
+      "at everything, because the budget is what decides how closely the changed code is read.",
     input_schema: {
       type: "object",
       properties: {
@@ -447,6 +455,15 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
           description:
             "How many files to look at in depth, riskiest first. Omit for the default. The " +
             "report always states how many were skipped.",
+        },
+        paths: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Narrow the deep pass to these files AND the files that import them. For a pull " +
+            "request or a specific change only — omit it for any question about the project as " +
+            "a whole. The free checks still cover every file either way, and the report states " +
+            "how many files were left out of scope entirely.",
         },
       },
       required: [],

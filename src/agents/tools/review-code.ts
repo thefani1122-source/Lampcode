@@ -14,6 +14,12 @@ export const reviewCodeHandler: ToolHandler = async (args: Record<string, unknow
       const maxUnits = typeof args["max_files"] === "number" && args["max_files"] > 0
         ? Math.min(Math.floor(args["max_files"]), 60)
         : undefined;
+      // A focused review, for a pull request or a specific change. Absent for
+      // every question about the project as a whole, which is the default and
+      // the common case.
+      const focus = Array.isArray(args["paths"])
+        ? (args["paths"] as unknown[]).filter((p): p is string => typeof p === "string" && p.trim() !== "")
+        : [];
       const result = await reviewProject({
         dispatcher: ctx.dispatcher,
         files,
@@ -22,6 +28,7 @@ export const reviewCodeHandler: ToolHandler = async (args: Record<string, unknow
         projectId: ctx.projectId ?? "",
         provider: ctx.provider ?? "modal",
         ...(maxUnits === undefined ? {} : { maxUnits }),
+        ...(focus.length === 0 ? {} : { focus }),
         onProgress: (done, total, path) =>
           ctx.onLog?.(`Reviewing ${done}/${total}: ${path}`),
       });
