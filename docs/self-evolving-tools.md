@@ -107,8 +107,16 @@ A bare script is not a tool. What makes it one is the contract around it.
         test.ts
 ```
 
-`shell-policy.ts` must allow this path by name, and must REFUSE a tool writing into
-`/home/user/app`.
+**Revised 2026-12-04, and it is the opposite of the first sketch.** That sketch said
+`shell-policy.ts` should *allow* this path by name. It should not. `shell` is the one tool that
+can do something nobody designed, and widening it is the wrong direction: if `shell` can write
+into `.lampcode-skills`, then the manifest, the self-test and the approved hash are all
+bypassable by a single `sed -i`, and the contract is decoration.
+
+So `.lampcode-skills` is added to `OUT_OF_BOUNDS` alongside `.lampcode-tools`, and the ONLY way
+in is `author_tool`, which is gated. Narrower, fewer lines, and it makes the hash mean something.
+A tool writing into `/home/user/app` stays refused for the reason it always was: a tool is not
+part of the user's app.
 
 ### Where it is saved
 
@@ -143,9 +151,56 @@ questions, two gates. Collapsing them is the mistake `shell-policy.ts`'s own doc
 | Runtime | Node (tsx) default; Python available | Both already in the template; the Python path is real and must not be removed (CLAUDE.md) |
 | Dependencies | v1: only what the template already ships | `npm install` at tool-author time is a supply-chain door |
 | Network | Off by default; named hosts in the manifest, on approval | Egress is the exfiltration channel |
-| Secrets | None by default | See below |
+| Secrets | None by default; when one is genuinely needed, by REFERENCE only | §3.5 |
 | Filesystem | Its own `<slug>/` plus a scratch dir; writing to `/home/user/app` refused | — |
 | Timeout | Hard, every run | Resource exhaustion |
+
+### 3.5 Secrets — the manifest holds the NAME, never the value
+
+Forced out by the second worked example: a user asks for a tool that reads their own account on
+some third-party service. The tool cannot work without a token, and "no secrets by default"
+answers what the default is, not what happens when the default does not apply.
+
+The value must never reach the model. Not once — a secret that enters a tool result is in the
+model's context, the websocket, the chat transcript and `build_messages` simultaneously, and
+there is no taking it back. That is the same reasoning `shell-policy.ts` already applies to
+`.env`, and it does not get weaker because the user asked for the tool.
+
+```
+manifest:  { "capabilities": { "secrets": ["<name>"] } }     <- a NAME
+user:      enters the value in a UI field                     <- never in chat
+storage:   project_env_vars, encrypted                        <- existing mechanism
+run:       injected into the tool process's env by the runner  <- the model never sees it
+output:    existing redaction still applies                    <- covers an accidental print
+```
+
+Three consequences worth stating, because each is a thing to get wrong:
+
+- **A named secret makes approval mandatory, not optional.** The user asking for the tool is
+  consent to the tool; it is not informed consent to which host it reaches and which credential
+  it carries. Those are what the card is for.
+- **The runner injects, the author does not read.** `author_tool` must never be able to resolve
+  a secret name to its value — otherwise the authoring step becomes the exfiltration step.
+- **A network tool's self-test cannot prove the live call works.** It can prove two things: that
+  the tool parses a recorded response, and that it fails cleanly with no credential. That limit
+  must be PRINTED, the way `formatTenantLeaks` prints its own — a test that proves less than it
+  appears to is worse than no test.
+
+### 3.6 Two outcomes, not one: ephemeral and promoted
+
+Also forced out by the examples. `author_tool` finishing is not the same event as a tool joining
+the library, and collapsing them is how a self-evolving agent ends up with a library of guesses.
+
+| | Ephemeral | Promoted |
+|---|---|---|
+| When | one-off work; or no test can be written | reusable, and the self-test passes |
+| Bar | it runs, then it is gone with the sandbox | manifest + passing test + approval + hash pinned |
+| Risk | bounded to this build | runs in EVERY later build for that user |
+
+The high bar belongs on **promotion**, not on authoring. Putting it on authoring makes the agent
+unable to do one-off work at all; leaving it off promotion makes every later build carry whatever
+the model wrote once on a bad day. This is also what keeps `search_tools` useful: a catalogue
+that accumulates everything returns noise, and the ceiling in §4.5 leaves no room for noise.
 
 ---
 
@@ -182,7 +237,7 @@ questions, two gates. Collapsing them is the mistake `shell-policy.ts`'s own doc
 
 **Build:**
 
-1. `.lampcode-skills/` and its rules in `shell-policy.ts`
+1. `.lampcode-skills/`, and `shell` REFUSED from reaching it (§3, revised)
 2. The manifest shape, and materialising resources from the DB onto the sandbox (closes Gap 1)
 3. `run_tool` — its own gate, not `shell`; timeout, no env, no network
 4. `author_tool` — write, run the self-test, **no save without a passing test**
@@ -196,7 +251,10 @@ questions, two gates. Collapsing them is the mistake `shell-policy.ts`'s own doc
   trust-boundary problem, not a feature.
 - Network on by default — exfiltration.
 - Saving without a passing self-test — it would build a library of guesses, which contradicts the
-  whole product.
+  whole product. Note this bars PROMOTION, not an ephemeral run; see §3.6.
+- Sharing a tool between PROJECTS of the same user — `user_skills` is keyed on the user, so this
+  is allowed by the schema and is probably right, but it has not been thought through and is not
+  being relied on in v1.
 
 The regression layer shipped in `fb5efe9` applies directly here: when a tool stops working at
 revision 2, the baseline already exists — "this worked before and does not now".

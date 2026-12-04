@@ -5968,3 +5968,56 @@ What the investigation established, so nobody looks again:
 - **The security issue most often missed** is not the model turning malicious. It is that a tool's
   `description` goes into the system prompt, so a crafted description is an injected instruction
   in every later build for that user. Descriptions are data, not trusted text.
+
+## 2026-12-04 — Self-evolving tools, slice 1: the contract and its two gates
+
+Design is in `docs/self-evolving-tools.md`. This is the first code: `src/agents/tool-manifest.ts`
+(what a tool is allowed to BE) and `src/verify/tool-policy.ts` (may this artifact run, with these
+declared capabilities). 69 cases in `scripts/self-tools.test.ts`. Nothing is wired into a build
+yet — no `author_tool`, no `run_tool`, no `search_tools`, nothing materialised into a sandbox.
+
+**One design decision was reversed from the doc's first sketch, and the reversal is the point.**
+The sketch said `shell-policy.ts` should ALLOW `.lampcode-skills` by name. It now REFUSES it,
+alongside `.lampcode-tools`. Reason: if a general-purpose command can edit a tool's files, then
+the manifest, the passing self-test and the approved `contentHash` are all bypassable by one
+`sed -i`, and the contract is decoration. `author_tool` becomes the only door, and it is gated.
+Narrower, fewer lines, and it is what makes the hash mean anything.
+
+**Two sections were added to the design doc** because the worked examples forced them out:
+
+- **§3.5 secrets by REFERENCE.** The manifest holds a NAME; the user enters the value in a UI
+  field, never in chat; it is stored encrypted in `project_env_vars`; the runner injects it at
+  run time. The realistic failure here is not an attack, it is a model pasting the token it was
+  just handed into the manifest — which is why a value-shaped entry is REFUSED rather than
+  trimmed, and why the refusal message does not echo the value back (the error is itself a tool
+  result). A named secret makes approval mandatory, not optional: asking for a tool is consent
+  to the tool, not informed consent to which host it reaches.
+- **§3.6 ephemeral vs promoted.** Authoring finishing is not the same event as joining the
+  library. The high bar belongs on PROMOTION. Putting it on authoring stops one-off work;
+  leaving it off promotion is how a self-evolving agent ends up with a library of guesses, and
+  the prompt ceiling (bite #12) leaves no room for a catalogue of noise.
+
+### What the canaries found, including the two that did not fire
+
+Eight canaries; six went red as intended. The two that stayed green were both worth the time:
+
+1. **A wildcard host is refused TWICE** — the hostname-shape check catches `*.example.com`
+   anyway. So deleting the wildcard branch left the suite green while the model lost the one
+   message that tells it what to write instead. The test now asserts the guidance, not just the
+   rejection.
+2. **The hash canary was my own escaping bug** (`\u0000` in a `python -c` single-quoted string
+   becomes a NUL, so the anchor never matched). But chasing it surfaced a real gap: the claim
+   "lengths are hashed, so a character cannot move across a file boundary" was attached to the
+   wrong mechanism — the SEPARATOR defends that. What the length actually defends is a file whose
+   own body contains the separator bytes, and that case was untested. Both are now cases, and the
+   corrected canary bites.
+
+**And the push was blocked by GitHub's own secret scanning**, on a FAKE fixture in
+`scripts/self-tools.test.ts` shaped like a Shopify access token — which is the shape the test
+exists to refuse. The fixtures are now assembled from parts at run time rather than written out.
+Not fussiness, and the allow-this-secret link was deliberately not used: a token-shaped literal
+in the repository is precisely what this feature exists to prevent, and teaching the habit of
+clicking through push protection is worse than the five minutes. Joining the parts exercises the
+same regexes with nothing scannable on disk.
+
+Verified: `npm run typecheck` exit 0; `npm test` **3988 checks, 0 failing**.

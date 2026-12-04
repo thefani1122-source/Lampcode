@@ -75,6 +75,12 @@ const OUT_OF_BOUNDS = [
   /\brm\b[^;|&]*-[a-z]*r[a-z]*f[^;|&]*\s\/(?:\s|$)/,
   /\b(?:rm|mv|cp|chmod|chown|truncate|dd)\b[^;|&]*\s\/(?:etc|usr|bin|sbin|lib|boot|dev|proc|sys|var|root)\b/,
   /\.lampcode-tools\b/,
+  // Self-authored tools live here, and `shell` is deliberately NOT the way in.
+  // The whole contract — manifest, passing self-test, approved hash — is
+  // bypassable by one `sed -i` if a general-purpose command can edit these
+  // files, which would make the hash decoration. `author_tool` is the only
+  // door, and it is gated. See docs/self-evolving-tools.md §3.
+  /\.lampcode-skills\b/,
   /\b(?:mkfs|fdisk|parted)\b/,
   /\bdd\b[^;|&]*of=\/dev\//,
   /~\/\.ssh\b|\/root\b/,
