@@ -1089,6 +1089,79 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
   },
 ];
 
+/**
+ * Self-authored tools, behind SELF_TOOLS_ENABLED.
+ *
+ * Three tools, and the descriptions are kept deliberately short because every
+ * one of them is sent on every request of every build where the flag is on.
+ * The long version of each decision is in docs/self-evolving-tools.md; what
+ * belongs here is only what the model needs in order to choose correctly.
+ *
+ * `search_tools` comes FIRST on purpose. The order a model reads definitions
+ * in is not a guarantee, but the wording can be: every description points back
+ * to searching before writing, because the failure mode of this whole feature
+ * is a catalogue that fills up with six slightly different spreadsheet parsers.
+ */
+export const SELF_AUTHORED_TOOLS: ToolDefinition[] = [
+  {
+    name: "search_tools",
+    description:
+      "Find a tool this user already has for a task your other tools do not cover. " +
+      "Call this BEFORE author_tool, every time — writing a second tool for a job one already " +
+      "does makes the catalogue useless. Returns a short list, or says nothing matched.",
+    input_schema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "What the task needs, in a few words, e.g. \"parse xlsx spreadsheet\"." },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "author_tool",
+    description:
+      "Write a small tool for a job none of your tools and no installed skill can do, when the job " +
+      "will come up again. Declare what it may touch FIRST: `capabilities.network` is a list of exact " +
+      "hosts ([] for none), `capabilities.secrets` is a list of credential NAMES — never values, never " +
+      "a token you were shown — and `capabilities.writes` is \"scratch\" or \"none\".\n" +
+      "It is tested before it is saved, with no network and no credentials, on a fixture the test " +
+      "carries itself — NOT on the user's data, because a test that needs their data cannot tell a " +
+      "broken tool from bad input. A failing test means nothing is saved.\n" +
+      "Not for one-off work: use the tools you have, or shell.",
+    input_schema: {
+      type: "object",
+      properties: {
+        manifest: {
+          type: "string",
+          description:
+            "JSON object: slug (lowercase, hyphens), name, description (ONE line — it is all a later " +
+            "build sees), runtime (\"node\" or \"python\"), inputs, outputs, capabilities.",
+        },
+        code: { type: "string", description: "The whole tool. Reads its arguments from scratch/input.json and prints a short summary." },
+        test: { type: "string", description: "Its self-test. Builds its own fixture, takes no arguments, exits non-zero on failure." },
+      },
+      required: ["manifest", "code", "test"],
+    },
+  },
+  {
+    name: "run_tool",
+    description:
+      "Run a saved tool by slug. Large results stay in the sandbox: a tool reports a summary, so read " +
+      "its output rather than asking it for everything. A tool that needs internet or a credential " +
+      "pauses the build for the user to approve.",
+    input_schema: {
+      type: "object",
+      properties: {
+        slug: { type: "string", description: "From search_tools or author_tool." },
+        args: { type: "object", description: "Its declared inputs. Handed over as a file, so no quoting is needed." },
+        timeoutMs: { type: "number", description: "Optional, default 30000, capped at 120000." },
+      },
+      required: ["slug"],
+    },
+  },
+];
+
+
 export type GateOutcome = "pass" | "fail" | "unavailable";
 /** run_tests has a fourth answer the other gates cannot give: it ran, and the
  *  project has no tests. That is not a pass — an agent told "tests passed"

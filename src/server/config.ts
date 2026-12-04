@@ -232,6 +232,23 @@ const envSchema = z.object({
     .optional()
     .transform((v) => (v === undefined || v === "" ? true : !(v === "false" || v === "0")))
     .pipe(z.boolean()),
+  // Self-authored tools: the model may write a tool for a task nothing else
+  // covers, prove it with a self-test, and keep it for later builds. See
+  // docs/self-evolving-tools.md and src/agents/tool-manifest.ts.
+  //
+  // Default OFF, and unlike AGENTIC_BUILD_ENABLED this one is opt-in rather
+  // than a kill switch. Two reasons, both about what "off" has to mean. It
+  // runs code the model wrote, so an operator should have to say yes once
+  // rather than discover it in a changelog. And it costs model turns — author,
+  // test, maybe fix, then run — on builds that may not need it at all, so a
+  // default of on would spend money on every project to benefit a few.
+  // Only an explicit "true"/"1" enables it; "false" and "0" are off, and so is
+  // anything else, which is the fail-closed direction for a feature like this.
+  SELF_TOOLS_ENABLED: z
+    .string()
+    .optional()
+    .transform((v) => v === "true" || v === "1")
+    .pipe(z.boolean()),
   // Hard ceiling on model turns inside one agentic build. The cost guard is
   // the real budget limit; this is the belt-and-braces stop so a model that
   // never says "done" can't spin.

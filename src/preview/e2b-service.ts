@@ -49,6 +49,8 @@ import {
 } from "../verify/input-fuzz.js";
 import { parseStorageSnapshot, type StorageSnapshot } from "../verify/storage.js";
 import type { RenderReport } from "../verify/render.js";
+import { SELF_TOOL_ROOT } from "../agents/tool-manifest.js";
+import type { ToolRunPlan, ToolRunOutcome } from "../verify/tool-run-plan.js";
 
 /**
  * E2B cloud sandbox preview for fullstack builds.
@@ -1605,6 +1607,115 @@ export async function runShellCommand(
     }
     logger.warn({ projectId, err }, "[e2b] shell command could not run");
     return { ran: false, exitCode: null, stdout: "", stderr: "", secrets };
+  }
+}
+
+// -- Self-authored tools ----------------------------------------------------
+
+/**
+ * Run one self-authored tool, under the limits its manifest declared.
+ *
+ * Plumbing only. `src/verify/tool-run-plan.ts` decided the files, the command,
+ * the environment and the egress setting; this writes them, applies the
+ * setting, runs, and puts the network back. Three things are done here that
+ * are not negotiable and are easy to get wrong elsewhere:
+ *
+ *  - every path written is checked to be under SELF_TOOL_ROOT, here, again.
+ *    The planner already builds them from a validated slug, but a write to an
+ *    absolute path is the one operation in this file where being wrong is
+ *    unrecoverable, so it does not inherit anyone else's validation.
+ *  - the egress change is reported as a FACT (`networkEnforced`), not assumed.
+ *    A run whose limits could not be applied must be reported as unverified
+ *    rather than quietly treated as a normal run.
+ *  - the restore runs in a `finally`, because a sandbox left with egress
+ *    denied breaks the next `npm install` in the same build, and that failure
+ *    is almost untraceable back to here.
+ */
+export async function runSelfAuthoredTool(
+  projectId: string,
+  materialise: Record<string, string>,
+  plan: ToolRunPlan,
+): Promise<ToolRunOutcome & { secrets: string[] }> {
+  await awaitWarming(projectId);
+  const sandbox = sandboxes.get(projectId);
+  const secrets = [...(sandboxSecrets.get(projectId) ?? [])];
+  const blank: ToolRunOutcome & { secrets: string[] } = {
+    ran: false, exitCode: null, stdout: "", stderr: "",
+    networkEnforced: false, restoreFailed: false, timedOut: false,
+    timeoutMsUsed: plan.timeoutMs, missingSecretsReported: plan.missingSecrets, secrets,
+  };
+  if (!sandbox) {
+    logger.warn({ projectId, gate: "runSelfAuthoredTool" }, "[e2b] tool run skipped — no live sandbox");
+    return blank;
+  }
+
+  const files = { ...materialise, ...plan.write };
+  for (const path of Object.keys(files)) {
+    if (!path.startsWith(`${SELF_TOOL_ROOT}/`) || path.includes("..")) {
+      // Not a refusal to report to the model as a tool problem: it means the
+      // planner and this function disagree, which is a bug here.
+      logger.error({ projectId, path }, "[e2b] refused to write a tool file outside the tools root");
+      return blank;
+    }
+  }
+
+  try {
+    await sandbox.commands.run(`mkdir -p '${plan.scratchDir}'`, { timeoutMs: 15_000 });
+    await Promise.all(Object.entries(files).map(([path, content]) => sandbox.files.write(path, content)));
+  } catch (err) {
+    logger.warn({ projectId, err }, "[e2b] could not materialise a tool into the sandbox");
+    return blank;
+  }
+
+  let networkEnforced = false;
+  try {
+    await sandbox.updateNetwork(plan.network);
+    networkEnforced = true;
+  } catch (err) {
+    // Deliberately NOT fatal, and deliberately not silent. The caller decides
+    // what to do with a run it cannot vouch for; what must not happen is the
+    // run being reported as if the limits held.
+    logger.warn({ projectId, err }, "[e2b] could not apply a tool's network limits — run will be reported as unverified");
+  }
+
+  let out: ToolRunOutcome & { secrets: string[] } = { ...blank, ran: true, networkEnforced };
+  try {
+    const r = await sandbox.commands.run(plan.command, {
+      timeoutMs: plan.timeoutMs,
+      ...(Object.keys(plan.env).length > 0 ? { envs: plan.env } : {}),
+    });
+    out = { ...out, exitCode: r.exitCode ?? 0, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+  } catch (err) {
+    const e = err as { exitCode?: number; stdout?: string; stderr?: string; message?: string; name?: string };
+    const message = String(e?.message ?? "");
+    const timedOut = e?.name === "TimeoutError" || /timed?\s*out/i.test(message);
+    if (typeof e?.exitCode === "number" || typeof e?.stdout === "string") {
+      // A non-zero exit arrives as a throw and is a RESULT, not a failure —
+      // a self-test that fails is exactly what the caller asked to see.
+      out = { ...out, exitCode: e.exitCode ?? 1, stdout: e.stdout ?? "", stderr: e.stderr ?? message, timedOut };
+    } else {
+      out = { ...out, exitCode: null, stderr: message, timedOut, ran: !timedOut ? false : true };
+    }
+  } finally {
+    try {
+      await sandbox.updateNetwork(plan.restore);
+    } catch (err) {
+      out = { ...out, restoreFailed: true };
+      logger.error({ projectId, err }, "[e2b] could not restore the sandbox network after a tool run");
+    }
+  }
+
+  return out;
+}
+
+/** Remove a tool's materialised copy. Best effort: the sandbox is ephemeral anyway. */
+export async function discardSelfAuthoredTool(projectId: string, slug: string): Promise<void> {
+  const sandbox = sandboxes.get(projectId);
+  if (!sandbox || !/^[a-z][a-z0-9-]*$/.test(slug)) return;
+  try {
+    await sandbox.commands.run(`rm -rf '${SELF_TOOL_ROOT}/${slug}'`, { timeoutMs: 15_000 });
+  } catch (err) {
+    logger.warn({ projectId, slug, err }, "[e2b] could not discard a tool's files");
   }
 }
 

@@ -1,7 +1,8 @@
 # Self-evolving tools — design, 2026-12-04
 
-**Status: DESIGN ONLY. Nothing here is built.** Approval pending on the first slice and on
-whether to verify E2B isolation now or later.
+**Status, updated 2026-12-04: the first slice is BUILT, behind `SELF_TOOLS_ENABLED`
+(opt-in, default off).** `search_tools`, `author_tool` and `run_tool` exist, are gated, and are
+covered by cases in `scripts/self-tools.test.ts`. What is NOT built is listed in §6.
 
 The ask: when Lampcode is given a task it has no tool or MCP server for, it should write a tool
 for that task, run it, and finish the job — and keep the tool for next time. Also the explicit
@@ -77,6 +78,28 @@ A third directory is required. That is the first design decision, forced by the 
 - States: Running → Paused (`pause`) → Running (`connect`); Running → Snapshotting
   (`createSnapshot`) → Running; → Killed (terminal).
 
+**E2B can change a RUNNING sandbox's egress** — verified 2026-12-04 by reading the installed
+SDK's own types, `node_modules/e2b/dist/index.d.ts`:
+
+- `Sandbox.updateNetwork(network: SandboxNetworkUpdate)` — *"Update the network configuration of
+  the sandbox. Replaces the current egress configuration atomically — fields that are omitted are
+  cleared on the server."*
+- `allowInternetAccess?: boolean` — *"When set to `false`, it behaves the same as specifying
+  `denyOut: ['0.0.0.0/0']` in the network config."*
+- `allowOut?: string[]` / `denyOut?: string[]`, and an egress proxy that can be set *"on a
+  sandbox that is already running, with no restart"*.
+
+**This is what turns "no internet" from a claim into an enforced limit**, with no second sandbox
+and therefore no extra cost. It also forces two things into the design: the restore must be
+written out IN FULL (an omitted field is cleared, not kept), and it must run in a `finally` —
+a sandbox left with egress denied breaks the next `npm install` in the same build, which is
+almost untraceable back to here.
+
+Two limits of it, stated because they are real: the setting is SANDBOX-wide, so while a tool
+runs with egress denied nothing else in that sandbox can reach the network either (tool runs are
+sequential within a turn, and the timeout is capped at 120s to keep the window short); and if the
+update fails, the run is reported as **unverified** rather than treated as a normal run.
+
 **NOT verified, and must be before launch:** whether E2B isolates with Firecracker microVMs.
 Running agent-authored code rests entirely on that isolation, so it is not to be asserted from
 memory.
@@ -133,12 +156,27 @@ materialised to run.
 ### How it runs
 
 ```
-read resources from DB
+read resources from DB                      (the DB is the source of truth)
+  -> re-hash and compare to contentHash     (approved describes the ARTIFACT, not a moment)
   -> write to /home/user/.lampcode-skills/<slug>/
-  -> verify contentHash (what was approved is what runs)
-  -> sandbox.commands.run(..., { timeoutMs })
-  -> redact output on the way out (reuse the existing redaction)
+  -> write the caller's arguments to scratch/input.json   (NEVER onto a command line)
+  -> sandbox.updateNetwork(declared hosts, or deny all)   (enforced, see §2)
+  -> sandbox.commands.run(cwd = the tool's dir, { timeoutMs, envs: declared secrets only })
+  -> finally: sandbox.updateNetwork({ allowInternetAccess: true })
+  -> redact output on the way out, then cap it
 ```
+
+**Arguments go in a file, never on a command line.** The model supplies them, so interpolating
+them into a command is a shell injection with the model as the delivery mechanism — and it would
+be invisible to `shell-policy.ts`, which never sees this command. A file has no quoting rules to
+get wrong.
+
+**A SELF-TEST GETS NEITHER THE NETWORK NOR THE SECRETS**, whatever the manifest declared. If the
+test could reach the host, then "the self-test passed" on the card would be a claim about a third
+party's live API rather than about the tool — and it would spend the user's rate limit, and
+possibly cause a real side effect, before they had approved anything. If the test could read the
+credential, the authoring step would be the first thing to touch it. So what a pass proves is
+bounded, and `formatToolRun` prints that bound instead of implying more.
 
 **Not through `shell`.** `shell`'s policy answers "is this COMMAND safe?". A tool run answers a
 different question: "may THIS KNOWN ARTIFACT run with THESE DECLARED CAPABILITIES?" Two
@@ -152,6 +190,7 @@ questions, two gates. Collapsing them is the mistake `shell-policy.ts`'s own doc
 | Dependencies | v1: only what the template already ships | `npm install` at tool-author time is a supply-chain door |
 | Network | Off by default; named hosts in the manifest, on approval | Egress is the exfiltration channel |
 | Secrets | None by default; when one is genuinely needed, by REFERENCE only | §3.5 |
+| Environment | Nothing is ADDED beyond declared secrets. Not claimed to be empty | E2B's `envs` adds to the sandbox's own environment rather than replacing it, so an empty environment is not something this can promise. The code screen refuses whole-environment enumeration, which is the mitigation that is actually in force |
 | Filesystem | Its own `<slug>/` plus a scratch dir; writing to `/home/user/app` refused | — |
 | Timeout | Hard, every run | Resource exhaustion |
 
@@ -235,14 +274,20 @@ that accumulates everything returns noise, and the ceiling in §4.5 leaves no ro
 
 ## 5. First slice, and what is deliberately excluded
 
-**Build:**
+**Built, 2026-12-04:**
 
-1. `.lampcode-skills/`, and `shell` REFUSED from reaching it (§3, revised)
-2. The manifest shape, and materialising resources from the DB onto the sandbox (closes Gap 1)
-3. `run_tool` — its own gate, not `shell`; timeout, no env, no network
-4. `author_tool` — write, run the self-test, **no save without a passing test**
-5. `source: "self-authored"`, with the hash pinned at approval
-6. `search_tools` for the catalogue instead of a listing (forced by the ceiling)
+1. ✅ `.lampcode-skills/`, and `shell` REFUSED from reaching it (§3, revised)
+2. ✅ The manifest shape (`src/agents/tool-manifest.ts`), and resources materialised from the DB
+   onto the sandbox — Gap 1 closed
+3. ✅ `run_tool` — its own gate (`src/verify/tool-policy.ts`), capped timeout, enforced egress
+4. ✅ `author_tool` — write, self-test, **no save without a passing test**
+5. ✅ `source: "self-authored"`, hash pinned at save and **re-checked before every run**
+6. ✅ `search_tools` instead of a listing (forced by the ceiling)
+
+All of it behind **`SELF_TOOLS_ENABLED`, opt-in and default off** — and opt-in rather than a kill
+switch on purpose. It runs code the model wrote, so an operator should say yes once rather than
+find out from a changelog; and it costs model turns (author, test, maybe fix, then run) on builds
+that may not need it, so a default of on would spend money on every project to benefit a few.
 
 **Excluded from v1, with the reason:**
 
@@ -258,3 +303,30 @@ that accumulates everything returns noise, and the ceiling in §4.5 leaves no ro
 
 The regression layer shipped in `fb5efe9` applies directly here: when a tool stops working at
 revision 2, the baseline already exists — "this worked before and does not now".
+
+---
+
+## 6. What is NOT built, and what each omission costs
+
+Named so that nobody has to read the code to find out.
+
+| Not built | Consequence today |
+|---|---|
+| The **ephemeral** path of §3.6 | v1 implements only the promoted path: a tool must pass its self-test and be saved before `run_tool` will touch it. Case A still works end to end, because authoring and running happen in the same build. What is missing is the one-off whose test cannot be written. |
+| Anything on the **build receipt** | A promoted tool is logged and returned in the tool result, but the user sees no row on the checks card saying a tool was written. The next piece of work, and the smallest. |
+| The **secret-entry UI** of §3.5 | The runner reads the value from `project_env_vars` and injects it, which is the whole mechanism; what is missing is a field in the product that puts it there for THIS purpose. Until then a declared secret reports as missing, by name, with the instruction never to ask for it in chat. |
+| **`npm install`** at author time | A tool may use only what the template ships. Deliberate: a tool that needs a package needs a supply chain, which is a separate decision. |
+| **Firecracker verification** (§2) | Unchanged, and still required before launch. |
+| Sharing tools **between users** | Unchanged: a trust-boundary problem, not a feature. |
+
+### Things that would be easy to get wrong later
+
+- **`shell` must stay out of `.lampcode-skills`.** The moment a general command can edit those
+  files, the hash stops meaning anything. There is a case for it.
+- **A tool's `description` is DATA.** It reaches the system prompt. It is flattened, stripped of
+  invisible characters and capped on the way in, and that is not cosmetic.
+- **The static code screen is NOT the security boundary** and `formatToolScreen` says so on every
+  report, including clean ones. What holds is the sandbox, the enforced egress, the capped
+  timeout, the cwd and the path rules.
+- **`author_tool` must never resolve a secret name to its value.** Only the runner does, and only
+  for a real run.

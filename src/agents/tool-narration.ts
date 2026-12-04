@@ -98,6 +98,13 @@ const PHRASES: Record<string, Phrase> = {
   list_skills: { past: "Checked your Skills Library", present: "Checking your Skills Library" },
   load_skill: { past: "Loaded extra guidance", present: "Loading extra guidance" },
   install_skill_from_github: { past: "Installed a GitHub skill", present: "Installing a GitHub skill" },
+  // Self-authored tools. Worded for the person watching the build, who has not
+  // read any of this: "a tool" means nothing to them, so each phrase says what
+  // the tool is FOR. The authoring phrase deliberately mentions the test,
+  // because that is the part that makes the whole thing trustworthy.
+  search_tools: { past: "Looked for a tool it already has", present: "Looking for a tool it already has" },
+  author_tool: { past: "Wrote and tested a new tool", present: "Writing a new tool, then testing it" },
+  run_tool: { past: "Used a tool it wrote earlier", present: "Using a tool it wrote earlier" },
   install_plugin_from_github: { past: "Installed a GitHub plugin", present: "Installing a GitHub plugin" },
   list_plugins: { past: "Checked your installed plugins", present: "Checking your installed plugins" },
   load_plugin_capability: { past: "Loaded plugin guidance", present: "Loading plugin guidance" },

@@ -338,6 +338,11 @@ const getArrayNames = (sourceFile: ts.SourceFile, variableName: string): string[
 const staticToolNames = [
   ...getArrayNames(parsedDefinitions, "TOOL_DEFINITIONS"),
   ...getArrayNames(parsedDefinitions, "AGENTIC_BUILD_TOOLS"),
+  // Flag-gated at dispatch (SELF_TOOLS_ENABLED), but its handlers are in the
+  // same static REGISTRY, so it belongs in this comparison. Leaving it out is
+  // how a handler reachable by name ends up with no definition anywhere — and
+  // this pair of cases caught exactly that when the array was first added.
+  ...getArrayNames(parsedDefinitions, "SELF_AUTHORED_TOOLS"),
 ];
 const registryDeclaration = parsedRegistry.statements
   .flatMap((statement) => ts.isVariableStatement(statement) ? [...statement.declarationList.declarations] : [])

@@ -41,6 +41,16 @@ import {
 } from "../src/agents/tool-manifest.js";
 import { classifyShellCommand } from "../src/verify/shell-policy.js";
 import {
+  DEFAULT_TOOL_TIMEOUT_MS,
+  INPUT_FILE,
+  MAX_INPUT_BYTES,
+  MAX_TOOL_TIMEOUT_MS,
+  formatToolRun,
+  materialisePaths,
+  planToolRun,
+} from "../src/verify/tool-run-plan.js";
+import { searchTerms, scoreTool } from "../src/agents/tools/self-tools.js";
+import {
   classifyToolRun,
   envNamesRead,
   formatToolCard,
@@ -358,6 +368,158 @@ const parsed = (over: Record<string, unknown> = {}): ToolManifest => {
      classifyShellCommand("ls /home/user/.lampcode-tools").tier === "refused");
   ok("an ordinary project command still runs without asking",
      classifyShellCommand("ls src").tier === "read");
+}
+
+// -- 14. The run plan: what is enforced, and what is only claimed --------
+{
+  const loud = parsed({ capabilities: { network: ["api.example.com"], secrets: ["SHOPIFY_ADMIN_TOKEN"], writes: "scratch" } });
+  const secrets = { SHOPIFY_ADMIN_TOKEN: "value-the-model-never-sees" };
+
+  const test = planToolRun(loud, "test", { file: "x.xlsx" }, secrets);
+  ok("a self-test runs with the network DENIED even when hosts are declared",
+     test.ok && test.plan.network.allowInternetAccess === false && test.plan.network.allowOut === undefined,
+     "otherwise `self-test passed` on the card would be a claim about a third party's live API");
+  ok("a self-test is given NO credentials even when the manifest declares them",
+     test.ok && Object.keys(test.plan.env).length === 0,
+     "the authoring step must not be the first thing to touch the credential");
+  ok("a self-test reports no missing secrets, because it asked for none",
+     test.ok && test.plan.missingSecrets.length === 0);
+  ok("a self-test is handed no arguments at all",
+     test.ok && test.plan.write[`${toolScratchDir(loud.slug)}/${INPUT_FILE}`] === "{}",
+     "a test that can read the caller's data cannot tell a broken tool from bad input");
+  ok("a self-test runs the TEST file",
+     test.ok && test.plan.command.includes("test.ts") && !test.plan.command.includes("run.ts"));
+
+  const run = planToolRun(loud, "run", { file: "x.xlsx" }, secrets);
+  ok("a real run gets the declared host and nothing else",
+     run.ok && run.plan.network.allowInternetAccess === true && run.plan.network.allowOut?.join() === "api.example.com");
+  ok("a real run gets the declared credential",
+     run.ok && run.plan.env["SHOPIFY_ADMIN_TOKEN"] === "value-the-model-never-sees");
+  ok("a real run runs the ENTRY file", run.ok && run.plan.command.includes("run.ts"));
+
+  const missing = planToolRun(loud, "run", {}, {});
+  ok("an unsupplied credential is named, not guessed at",
+     missing.ok && missing.plan.missingSecrets.join() === "SHOPIFY_ADMIN_TOKEN" && Object.keys(missing.plan.env).length === 0);
+
+  const quiet = planToolRun(parsed(), "run", {}, {});
+  ok("a tool with no declared hosts runs with outbound traffic actually denied",
+     quiet.ok && quiet.plan.network.allowInternetAccess === false,
+     "this is the line between an enforced limit and a card that only says so");
+
+  // Arguments never touch a command line.
+  const args = { file: "'; rm -rf / #", sheet: "$(whoami)" };
+  const inj = planToolRun(parsed(), "run", args, {});
+  ok("arguments are handed over in a FILE, never interpolated into the command",
+     inj.ok && !inj.plan.command.includes("rm -rf") && !inj.plan.command.includes("whoami"),
+     inj.ok ? inj.plan.command : "did not plan");
+  ok("and the file holds them verbatim",
+     inj.ok && JSON.parse(inj.plan.write[`${toolScratchDir("xlsx-to-json")}/${INPUT_FILE}`] ?? "{}").file === args.file);
+
+  ok("arguments too large to be arguments are refused with the remedy",
+     planToolRun(parsed(), "run", { file: "x".repeat(MAX_INPUT_BYTES + 1) }, {}).ok === false);
+  ok("a value that cannot cross into a sandbox is refused",
+     planToolRun(parsed(), "run", { file: () => 1 } as unknown as Record<string, unknown>, {}).ok === false);
+
+  const slow = planToolRun(parsed(), "run", {}, {}, 10_000_000);
+  ok("the timeout is capped", slow.ok && slow.plan.timeoutMs === MAX_TOOL_TIMEOUT_MS);
+  ok("a nonsense timeout falls back to the default rather than to zero",
+     (() => { const p = planToolRun(parsed(), "run", {}, {}, Number.NaN); return p.ok && p.plan.timeoutMs === DEFAULT_TOOL_TIMEOUT_MS; })());
+
+  ok("the restore is written out in FULL, because an omitted field is cleared",
+     run.ok && run.plan.restore.allowInternetAccess === true && Object.keys(run.plan.restore).length === 1,
+     "a sandbox left with egress denied breaks the next npm install in the same build");
+  ok("the command runs from the tool's own directory",
+     run.ok && run.plan.command.startsWith(`cd '${toolDir(loud.slug)}'`),
+     "a bare specifier resolves relative to the importing file, not the process cwd");
+
+  const py = planToolRun(parsed({ runtime: "python", slug: "csv-stats" }), "run", {}, {});
+  ok("python tools get python", py.ok && py.plan.command.includes("python3") && py.plan.command.includes("run.py"));
+
+  const paths = materialisePaths(parsed());
+  ok("every materialised path is under the tools root, and none is the app",
+     [paths.manifest, paths.entry, paths.test].every((x) => x.startsWith("/home/user/.lampcode-skills/")) &&
+     ![paths.manifest, paths.entry, paths.test].some((x) => x.includes("/home/user/app")));
+}
+
+// -- 15. A run says which guarantees actually held -----------------------
+{
+  const m = parsed();
+  const base = { ran: true, exitCode: 0, stdout: "", stderr: "", networkEnforced: true, restoreFailed: false, timedOut: false };
+
+  ok("an unenforced network limit is reported as unverified, not as a normal run",
+     /WARNING/.test(formatToolRun(m, "run", { ...base, networkEnforced: false }, "out")) &&
+     /NOT in force/.test(formatToolRun(m, "run", { ...base, networkEnforced: false }, "out")),
+     "the same rule as a gate that did not run being skip and never pass");
+  ok("a denied network is stated on a normal run",
+     /denied for this run/.test(formatToolRun(m, "run", base, "out")));
+  ok("a failed restore warns, and names the symptom someone would otherwise chase",
+     /npm install/.test(formatToolRun(m, "run", { ...base, restoreFailed: true }, "out")));
+  ok("a timeout says what it means for the work already done",
+     /TIMED OUT/.test(formatToolRun(m, "run", { ...base, timedOut: true, timeoutMsUsed: 30000 }, "out")));
+  ok("no sandbox is reported as nothing happening, not as a failure of the tool",
+     /did not run/.test(formatToolRun(m, "run", { ...base, ran: false }, "out")));
+
+  const netTool = parsed({ capabilities: { network: ["api.example.com"], secrets: [], writes: "scratch" } });
+  const testMsg = formatToolRun(netTool, "test", base, "out");
+  ok("a network tool's self-test prints what the pass does NOT prove",
+     /NOT that the live call works/.test(testMsg),
+     "a test that proves less than it appears to is worse than no test");
+  ok("and it does not claim the declared host was reachable",
+     !/limited to: api\.example\.com/.test(testMsg));
+
+  const missing = formatToolRun(netTool, "run", { ...base, missingSecretsReported: ["SHOPIFY_ADMIN_TOKEN"] }, "out");
+  ok("a missing credential is named and the user is not told to paste it into chat",
+     /SHOPIFY_ADMIN_TOKEN/.test(missing) && /never ask them to paste it into the chat/.test(missing));
+}
+
+// -- 16. Searching, never listing --------------------------------------
+{
+  ok("stopwords and short words are dropped",
+     searchTerms("parse the data in my xlsx file").join(",") === "parse,xlsx");
+  ok("a slug match outranks a description match",
+     scoreTool(["xlsx"], "xlsx-to-json", "Reader", "nothing") > scoreTool(["xlsx"], "other", "Reader", "handles xlsx"));
+  ok("an unrelated query scores zero, so the caller can say nothing matched",
+     scoreTool(searchTerms("send an invoice by email"), "xlsx-to-json", "Read a spreadsheet", "parses xlsx into rows") === 0);
+  ok("an empty query matches nothing rather than everything",
+     scoreTool(searchTerms("the a an"), "xlsx-to-json", "x", "y") === 0);
+}
+
+// -- 17. The wiring, and the default ----------------------------------
+{
+  const cfg = readFileSync("src/server/config.ts", "utf-8");
+  ok("the flag is opt-in: only an explicit true or 1 turns it on",
+     /SELF_TOOLS_ENABLED[\s\S]{0,200}v === "true" \|\| v === "1"/.test(cfg),
+     "z.coerce.boolean() would read the string \"false\" as true — the mistake this file already records");
+  const disp = readFileSync("src/agents/dispatcher.ts", "utf-8");
+  ok("the tools are offered only on the agentic path AND only with the flag on",
+     /agenticBuild && config\.SELF_TOOLS_ENABLED \? SELF_AUTHORED_TOOLS/.test(disp));
+  // Proximity is not nesting: the two branches sit a few hundred characters
+  // apart, so a distance-based regex matched the ELSE branch and read as a
+  // failure. Cut the queryMode branch out and look inside it instead.
+  const queryBranch = disp.slice(disp.indexOf("options.queryMode"), disp.indexOf('"code_review_query"'));
+  ok("a code review is never offered a tool-authoring tool",
+     queryBranch.length > 0 && !queryBranch.includes("SELF_AUTHORED_TOOLS"),
+     "a review that can write and run its own tools is not a review");
+
+  const h = readFileSync("src/agents/tools/self-tools.ts", "utf-8");
+  ok("nothing is saved unless the self-test passed",
+     /if \(!passed\)/.test(h) && /was NOT saved/.test(h));
+  ok("the stored hash is re-checked before every run, not just at approval",
+     /hash !== tool\.contentHash/.test(h));
+  ok("a tool is only ever loaded for its own user and only if self-authored",
+     /eq\(userSkills\.userId, userId\)/.test(h) && /eq\(userSkills\.source, SELF_TOOL_SOURCE\)/.test(h));
+  ok("output is redacted on the way back even for a tool with no secrets",
+     /redactShellOutput/.test(h));
+  ok("a decrypt failure is treated as absent rather than fatal",
+     /could not be decrypted/.test(h));
+
+  const svc = readFileSync("src/preview/e2b-service.ts", "utf-8");
+  ok("the sandbox executor restores the network in a finally",
+     /} finally \{[\s\S]{0,200}updateNetwork\(plan\.restore\)/.test(svc));
+  ok("it refuses to write outside the tools root, on its own, again",
+     /refused to write a tool file outside the tools root/.test(svc));
+  ok("an unapplied network limit is carried back as a fact, not assumed",
+     /networkEnforced = true/.test(svc) && /reported as unverified/.test(svc));
 }
 
 console.log(failures === 0 ? "\nAll self-tool contract cases passed." : `\n${failures} case(s) failed.`);

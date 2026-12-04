@@ -27,6 +27,7 @@ import { handleAgentStream, type StreamChunk as HandlerStreamChunk, type StreamR
 import {
   TOOL_DEFINITIONS,
   AGENTIC_BUILD_TOOLS,
+  SELF_AUTHORED_TOOLS,
   executeTool,
   type GateOutcome,
   type TestGateOutcome,
@@ -798,7 +799,18 @@ export class AgentDispatcher {
                 "code_review_query",
                 readToolDefs.map((tool) => tool.name),
               )
-            : [...TOOL_DEFINITIONS, ...writeProxyDefs, ...readToolDefs, ...(agenticBuild ? AGENTIC_BUILD_TOOLS : [])]
+            // Self-authored tools ride with the agentic path and only with the
+            // flag on: they are useless without a sandbox to test in, and they
+            // cost model turns, so a build that is not driving its own tools
+            // should not be offered them. Never in queryMode — a code review
+            // has no business writing a tool.
+            : [
+                ...TOOL_DEFINITIONS,
+                ...writeProxyDefs,
+                ...readToolDefs,
+                ...(agenticBuild ? AGENTIC_BUILD_TOOLS : []),
+                ...(agenticBuild && config.SELF_TOOLS_ENABLED ? SELF_AUTHORED_TOOLS : []),
+              ]
           : undefined,
       };
       // What the model was ACTUALLY offered this round. Three different models

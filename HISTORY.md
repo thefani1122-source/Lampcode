@@ -6021,3 +6021,82 @@ clicking through push protection is worse than the five minutes. Joining the par
 same regexes with nothing scannable on disk.
 
 Verified: `npm run typecheck` exit 0; `npm test` **3988 checks, 0 failing**.
+
+## 2026-12-04 — Self-evolving tools: the first slice is BUILT, behind SELF_TOOLS_ENABLED
+
+`search_tools`, `author_tool`, `run_tool`. Opt-in, default OFF. Design and the full list of what
+is deliberately missing: `docs/self-evolving-tools.md` §5 and §6.
+
+| File | What it decides |
+|---|---|
+| `src/agents/tool-manifest.ts` | what a tool may BE — slug, flattened description, secret NAMES, exact hosts, closed file set, pinned hash |
+| `src/verify/tool-policy.ts` | may THIS artifact run with THESE capabilities; the static code screen; the approval card |
+| `src/verify/tool-run-plan.ts` | what happens on a run — files, command, env, egress, restore (pure, so it is all testable) |
+| `src/agents/tools/self-tools.ts` | plumbing to the DB, the secret store, the sandbox and the approval gate |
+| `src/preview/e2b-service.ts` | `runSelfAuthoredTool` / `discardSelfAuthoredTool` |
+
+### The find that changed the design: egress is ENFORCED, not claimed
+
+Read out of the installed SDK's own types (`node_modules/e2b/dist/index.d.ts`), not from memory:
+`Sandbox.updateNetwork()` changes a RUNNING sandbox's egress with no restart, and
+`allowInternetAccess: false` is documented as equivalent to `denyOut: ['0.0.0.0/0']`.
+
+This matters because without it, "Internet: no" on the approval card would have been a sentence
+this product cannot stand behind — the same failure as a tick for a check that never ran. With
+it, a tool declaring no hosts runs with outbound traffic actually denied, at **no extra cost**:
+no second sandbox, no restart. Two consequences are baked in because the docs say so:
+the restore is written out IN FULL (*"fields that are omitted are cleared on the server"*), and
+it runs in a `finally` — a sandbox left with egress denied breaks the next `npm install` in the
+same build, and that is nearly untraceable back to here. A failed update makes the run report
+itself **unverified** rather than normal.
+
+### Rules that are enforced, each because the obvious alternative is worse
+
+- **Arguments go in a file, never a command line.** The model supplies them, so interpolating
+  them is a shell injection with the model as the delivery mechanism — and invisible to
+  `shell-policy.ts`, which never sees this command.
+- **A self-test gets neither the network nor the secrets**, whatever the manifest declared.
+  Otherwise "self-test passed" is a claim about a third party's live API, charged to the user
+  before they approved anything; and the test would be the first thing to touch the credential.
+  So a network tool's test proves exactly two things, and `formatToolRun` prints that bound.
+- **The hash is re-checked before EVERY run**, not just pinned at save. Without it, "approved"
+  describes a moment rather than an artifact.
+- **`shell` is REFUSED from `.lampcode-skills`** (reversed from the design's first sketch). One
+  `sed -i` would otherwise bypass the manifest, the test and the hash together.
+- **Nothing is saved without a passing self-test.** A saved tool runs in every later build.
+- **Timeout capped at 120s** — not arbitrary: a tool holds the sandbox's egress config while it
+  runs, so a long run is a long window in which nothing else can reach the network.
+
+### What is NOT claimed
+
+`envs` ADDS to the sandbox's environment rather than replacing it, so an empty environment is not
+something this can promise and the doc does not say it does. The mitigation actually in force is
+the screen's refusal of whole-environment enumeration. Likewise the static code screen is not the
+security boundary, and `formatToolScreen` prints that on every report including clean ones.
+
+### What the test suite caught, and it was right to
+
+Registering three handlers broke two existing cases, both correctly:
+
+1. **`scripts/mcp-tools.test.ts`** — "every static tool has a registry entry and the registry has
+   no extras". `SELF_AUTHORED_TOOLS` is a third definitions array it did not know about, so three
+   handlers were reachable by name with no definition anywhere. That pair of cases exists for
+   exactly this; it now reads the new array too.
+2. **`scripts/tool-narration.test.ts`** — every registered tool needs a user-facing phrase.
+   Without one the person watching a build would see a raw tool name.
+
+One of my own assertions was wrong and worth recording: `!/queryMode[\s\S]{0,400}SELF_AUTHORED_TOOLS/`
+read as a failure because **proximity is not nesting** — the two dispatcher branches sit a few
+hundred characters apart, so the regex matched the else branch. It now slices the queryMode
+branch out and looks inside it.
+
+### Canaries
+
+Twelve, all twelve red as intended: self-test given the real network; given the real secrets;
+arguments interpolated into the command; restore no longer written in full; an unenforced limit
+reported as a normal run; timeout cap removed; the flag turned into `Boolean(v)` (which reads the
+string "false" as true — the mistake this file already records for `AGENTIC_BUILD_ENABLED`);
+tools offered regardless of the flag; hash not re-checked; a failing self-test saved anyway;
+restore dropped from the `finally`; tools-root check removed from the executor.
+
+Verified: `npm run typecheck` exit 0; `npm test` 0 failing; `npm run build` clean.

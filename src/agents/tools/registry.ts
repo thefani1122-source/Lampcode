@@ -40,6 +40,7 @@ import { readLogsHandler } from "./read-logs.js";
 import { webSearchHandler } from "./web-search.js";
 import { lookAtPageHandler } from "./look-at-page.js";
 import { shellHandler } from "./shell.js";
+import { authorToolHandler, runToolHandler, searchToolsHandler } from "./self-tools.js";
 import { browserInteractHandler } from "./browser-interact.js";
 import { githubQueryHandler } from "./github-query.js";
 import { vercelQueryHandler } from "./vercel-query.js";
@@ -62,6 +63,9 @@ export const DEFERRED_STATIC_HANDLERS = new Set(["ask_user"]);
 
 export const REGISTRY: Map<string, ToolHandler> = new Map([
   ["install_skill_from_github", installSkillFromGitHubHandler],
+  ["search_tools", searchToolsHandler],
+  ["author_tool", authorToolHandler],
+  ["run_tool", runToolHandler],
   ["install_plugin_from_github", installPluginFromGitHubHandler],
   ["list_plugins", listPluginsHandler],
   ["load_plugin_capability", loadPluginCapabilityHandler],
