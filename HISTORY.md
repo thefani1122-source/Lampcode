@@ -5924,3 +5924,47 @@ That is no longer true and the truth matters more: `DEFAULT_BUILD_FRAMEWORK` is 
 `^lampcode-nextjs-ubuntu24(-…)?$`. A wrong value fails every default build before a sandbox
 exists. `selectTemplate("tanstack")` still throws unconditionally, so `TANSTACK_TEMPLATE_ID` is
 dead weight wherever it is set.
+
+---
+
+## 2026-12-04 — Self-evolving tools: investigated, designed, NOT built
+
+The ask: when Lampcode has no tool or MCP server for a task, it should author one, run it,
+finish the job, and keep it for next time.
+
+The design and all the verified data live in **`docs/self-evolving-tools.md`**. It is kept there
+rather than here because it is a design awaiting approval, not a measurement. Read it before
+re-investigating any of this.
+
+What the investigation established, so nobody looks again:
+
+- **Roughly 80% exists already.** `install_skill_from_github` already acquires a capability at
+  runtime; `user_skills` already has userId/slug/name/description/version/revision/content/
+  resources/contentHash/source/enabled with a unique index on `(userId, slug)`; `buildSkillIndex`
+  already does progressive disclosure; `sandbox.commands.run` already executes; `shell-policy.ts`
+  already has a four-tier fail-closed policy and a shared approval gate. **No new table is needed.**
+- **Gap 1: a skill is an instruction, not code.** `user_skills.resources` can hold files and they
+  are NEVER written to the sandbox filesystem — grepped. They only become text in the model's
+  context.
+- **Gap 2: there is nowhere an agent-authored tool may live.** `PROJECT_DIR=/home/user/app` is the
+  user's shipped app, and `/home/user/.lampcode-tools` is in `OUT_OF_BOUNDS` in
+  `shell-policy.ts:77`. A third directory is forced by the code, not chosen.
+- **The prompt ceiling is the binding constraint**, from our own numbers: 30,000 tokens /
+  93,000 chars, and the biggest shape already measures 88,685 chars / ~28,600 tokens — about
+  1,400 tokens of headroom. A growing per-user catalogue listing cannot fit, and breaching the
+  ceiling drops the reference section whole, taking RLS guidance with it. The catalogue has to be
+  reached through a `search_tools` tool.
+- **Anthropic documents this exact pattern** in "Code execution with MCP" (2025-11-04, updated
+  2026-10-18): tools as files, read on demand, 150,000 → 2,000 tokens (98.7%); agents persisting
+  their own code as reusable functions; a SKILL.md turning those into a structured skill; and the
+  caveat that agent-generated code needs real sandboxing, resource limits and monitoring.
+  Cloudflare calls it "Code Mode".
+- **E2B persistence, verified:** `pause()` preserves filesystem AND memory; a paused sandbox is
+  kept indefinitely with no default TTL, killed only explicitly or by a paused retention. Not the
+  right home for the library all the same — the DB is the source of truth, the sandbox is only
+  where a tool is materialised.
+- **NOT verified and needed before launch:** whether E2B isolates with Firecracker microVMs. The
+  whole feature rests on that isolation, so it must not be asserted from memory.
+- **The security issue most often missed** is not the model turning malicious. It is that a tool's
+  `description` goes into the system prompt, so a crafted description is an injected instruction
+  in every later build for that user. Descriptions are data, not trusted text.
