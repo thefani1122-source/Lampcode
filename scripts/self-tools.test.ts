@@ -30,6 +30,7 @@ import {
   MANIFEST_FILE,
   MAX_DESCRIPTION_CHARS,
   MAX_FILE_BYTES,
+  SELF_TOOL_ROOT,
   SELF_TOOL_SOURCE,
   checkFileSet,
   looksLikeSecretValue,
@@ -49,6 +50,12 @@ import {
   materialisePaths,
   planToolRun,
 } from "../src/verify/tool-run-plan.js";
+import {
+  blankToolOutcome,
+  executeToolRun,
+  pathsOutsideToolRoot,
+  type ToolSandbox,
+} from "../src/verify/tool-run-exec.js";
 import { searchTerms, scoreTool } from "../src/agents/tools/self-tools.js";
 import { buildChecksCard } from "../src/verify/checks-card.js";
 import {
@@ -514,13 +521,12 @@ const parsed = (over: Record<string, unknown> = {}): ToolManifest => {
   ok("a decrypt failure is treated as absent rather than fatal",
      /could not be decrypted/.test(h));
 
-  const svc = readFileSync("src/preview/e2b-service.ts", "utf-8");
-  ok("the sandbox executor restores the network in a finally",
-     /} finally \{[\s\S]{0,200}updateNetwork\(plan\.restore\)/.test(svc));
-  ok("it refuses to write outside the tools root, on its own, again",
-     /refused to write a tool file outside the tools root/.test(svc));
-  ok("an unapplied network limit is carried back as a fact, not assumed",
-     /networkEnforced = true/.test(svc) && /reported as unverified/.test(svc));
+  // These three properties — restore in a finally, the path refusal, an
+  // unapplied limit carried back as a fact — used to be asserted as regexes
+  // over `e2b-service.ts`. They are now driven against a fake sandbox in
+  // section 19, which is strictly stronger: it watches the ORDER rather than
+  // the wording. What is still worth asserting about the source is only that
+  // the sequence lives in one place, and that case is down there too.
 }
 
 // -- 18. The user is told. This is the part that is usually skipped. ----
@@ -585,6 +591,218 @@ const parsed = (over: Record<string, unknown> = {}): ToolManifest => {
      /selfTools: result\.selfTools/.test(build));
   ok("and reaches the card from the same object that was stored",
      /outcome\.selfTools \? \{ selfTools: outcome\.selfTools \}/.test(build));
+}
+
+// -- 19. The RUN SEQUENCE, against a fake sandbox ---------------------------
+//
+// Everything above this point is pure. This section covers the one part that
+// is not: the order in which a tool is materialised, limited, run and undone.
+// Order is the whole safety story here — a limit applied after the command
+// protects nothing, and a restore that is skipped on a crash hands the next
+// build whatever egress the tool asked for. None of that can be tested through
+// `e2b-service.ts` (bite #9: importing it hangs, and its sandbox comes from a
+// module-level map), so the sequence lives in `tool-run-exec.ts` and takes its
+// sandbox as an argument. Here it gets a fake one that writes down what it was
+// asked to do, in order.
+{
+  type Ev = string;
+  interface FakeOpts {
+    failNetwork?: boolean;      // the limit cannot be applied
+    failRestore?: boolean;      // the sandbox cannot be put back
+    failWrite?: boolean;
+    throwOnRun?: unknown;       // what the command throws instead of returning
+    result?: { exitCode?: number; stdout?: string; stderr?: string };
+  }
+  const fake = (opts: FakeOpts = {}) => {
+    const events: Ev[] = [];
+    let netCalls = 0;
+    const sandbox: ToolSandbox = {
+      commands: {
+        run: async (command, options) => {
+          events.push(`run:${command}${options?.envs ? ` envs=${Object.keys(options.envs).sort().join(",")}` : ""}`);
+          if (command.startsWith("mkdir")) return { exitCode: 0, stdout: "", stderr: "" };
+          if (opts.throwOnRun !== undefined) throw opts.throwOnRun;
+          return opts.result ?? { exitCode: 0, stdout: "ok", stderr: "" };
+        },
+      },
+      files: {
+        write: async (path) => {
+          events.push(`write:${path}`);
+          if (opts.failWrite) throw new Error("disk");
+          return undefined;
+        },
+      },
+      updateNetwork: async (update) => {
+        netCalls += 1;
+        events.push(`net:${JSON.stringify(update)}`);
+        if (netCalls === 1 && opts.failNetwork) throw new Error("egress api down");
+        if (netCalls === 2 && opts.failRestore) throw new Error("egress api down");
+        return undefined;
+      },
+    };
+    return { sandbox, events };
+  };
+  const logs: string[] = [];
+  const log = {
+    warn: (_f: Record<string, unknown>, m: string) => { logs.push(`warn:${m}`); },
+    error: (_f: Record<string, unknown>, m: string) => { logs.push(`error:${m}`); },
+  };
+  const planned = (mode: "test" | "run", over: Record<string, unknown> = {}, secrets: Record<string, string> = {}) => {
+    const r = planToolRun(parsed(over), mode, {}, secrets);
+    if (!r.ok) throw new Error(`fixture plan failed: ${r.error}`);
+    return r.plan;
+  };
+  const files = { [`${SELF_TOOL_ROOT}/xlsx-to-json/run.ts`]: "export {};" };
+
+  // The one that matters most.
+  {
+    const { sandbox, events } = fake();
+    const plan = planned("run", { capabilities: { network: ["api.example.com"], secrets: [], writes: "scratch" } });
+    const out = await executeToolRun(sandbox, files, plan, log);
+    const limit = events.findIndex((e) => e.startsWith("net:") && e.includes("allowOut"));
+    const command = events.findIndex((e) => e.startsWith("run:") && !e.startsWith("run:mkdir"));
+    ok("the egress limit is applied BEFORE the command runs",
+       limit >= 0 && command >= 0 && limit < command,
+       "a limit applied afterwards protects nothing, and the approval card would be claiming something untrue");
+    ok("and the sandbox is put back afterwards",
+       events[events.length - 1] === `net:${JSON.stringify(plan.restore)}`,
+       "the egress setting is sandbox-WIDE, so a tool's limit left in place silently applies to the build that follows");
+    ok("the restore is written out in full, not as a patch",
+       JSON.stringify(plan.restore) === JSON.stringify({ allowInternetAccess: true }),
+       "an omitted field is CLEARED on the server, so a partial restore is a partial network");
+    ok("the scratch directory exists before anything is written into it",
+       events.findIndex((e) => e.startsWith("run:mkdir")) < events.findIndex((e) => e.startsWith("write:")));
+    ok("a clean run reports what it is", out.ran && out.exitCode === 0 && out.networkEnforced && !out.restoreFailed);
+  }
+
+  // The restore is not conditional on the run going well.
+  {
+    const { sandbox, events } = fake({ throwOnRun: Object.assign(new Error("boom"), { exitCode: 2, stdout: "partial", stderr: "bad input" }) });
+    const out = await executeToolRun(sandbox, files, planned("test"), log);
+    ok("a command that throws still ends with the network restored",
+       events[events.length - 1]?.startsWith("net:") === true && events.filter((e) => e.startsWith("net:")).length === 2,
+       "the restore lives in a finally for exactly this case");
+    ok("a non-zero exit is a RESULT, not a failure to run",
+       out.ran && out.exitCode === 2 && out.stdout === "partial" && out.stderr === "bad input",
+       "a self-test that fails is precisely what the caller asked to find out");
+    ok("and it is not mistaken for a timeout", out.timedOut === false);
+  }
+  {
+    const { sandbox, events } = fake({ throwOnRun: Object.assign(new Error("command timed out"), { name: "TimeoutError" }) });
+    const out = await executeToolRun(sandbox, files, planned("test"), log);
+    ok("a timeout is a run that happened and was cut off",
+       out.timedOut && out.ran && out.exitCode === null);
+    ok("a timeout still restores the network",
+       events.filter((e) => e.startsWith("net:")).length === 2,
+       "a tool that hangs is the most likely way to leave a sandbox with the wrong egress");
+    ok("the bound that was actually used is reported",
+       out.timeoutMsUsed === DEFAULT_TOOL_TIMEOUT_MS,
+       "so the message can name a real number instead of a guess");
+  }
+  {
+    const { sandbox } = fake({ throwOnRun: { message: "transport closed" } });
+    const out = await executeToolRun(sandbox, files, planned("test"), log);
+    ok("an error with no exit code and no output never ran",
+       out.ran === false && out.exitCode === null,
+       "reporting that as a failed self-test would blame the tool for the platform");
+  }
+
+  // The two honest limits, both of which must be visible rather than silent.
+  {
+    const before = logs.length;
+    const { sandbox, events } = fake({ failNetwork: true });
+    const out = await executeToolRun(sandbox, files, planned("test"), log);
+    ok("a limit that could not be applied does NOT stop the run",
+       out.ran === true && events.some((e) => e.startsWith("run:") && !e.startsWith("run:mkdir")));
+    ok("but the run is reported as unverified",
+       out.networkEnforced === false,
+       "this single boolean is what stops the receipt claiming a limit that was never in force");
+    ok("and it is written down",
+       logs.slice(before).some((l) => l.startsWith("warn:") && /unverified/.test(l)));
+  }
+  {
+    const before = logs.length;
+    const { sandbox } = fake({ failRestore: true });
+    const out = await executeToolRun(sandbox, files, planned("test"), log);
+    ok("a sandbox left with the wrong network says so",
+       out.restoreFailed === true,
+       "this one is worse than an unverified run: it affects everything that comes after");
+    ok("and it is logged as an error, not a warning",
+       logs.slice(before).some((l) => l.startsWith("error:") && /restore/.test(l)));
+  }
+  {
+    const { sandbox, events } = fake({ failWrite: true });
+    const out = await executeToolRun(sandbox, files, planned("test"), log);
+    ok("a tool that could not be written is not run",
+       out.ran === false && !events.some((e) => e.startsWith("run:") && !e.startsWith("run:mkdir")));
+    ok("and the network is never touched when nothing ran",
+       !events.some((e) => e.startsWith("net:")),
+       "a limit applied and then abandoned leaves the sandbox changed for no reason");
+  }
+
+  // The path refusal: a disagreement between the planner and the runner.
+  {
+    ok("a path outside the tools root is named",
+       pathsOutsideToolRoot({ "/home/user/app/src/main.tsx": "x" }).length === 1);
+    ok("so is a traversal that starts inside it",
+       pathsOutsideToolRoot({ [`${SELF_TOOL_ROOT}/a/../../app/x`]: "x" }).length === 1,
+       "startsWith alone is satisfied by a path that climbs straight back out");
+    ok("a legitimate tool path is not",
+       pathsOutsideToolRoot(files).length === 0);
+
+    const { sandbox, events } = fake();
+    const out = await executeToolRun(sandbox, { "/etc/passwd": "x" }, planned("test"), log);
+    ok("and a refused path writes NOTHING — not the other files either",
+       events.length === 0 && out.ran === false,
+       "a partial materialisation is the worst outcome: half a tool, and a sandbox that was touched");
+  }
+
+  // Isolation during a self-test, enforced here rather than merely planned.
+  {
+    const { sandbox, events } = fake();
+    const plan = planned("test", { capabilities: { network: ["api.example.com"], secrets: ["SOME_API_KEY"], writes: "scratch" } }, { SOME_API_KEY: "v" });
+    await executeToolRun(sandbox, files, plan, log);
+    ok("a self-test runs with the internet off even when the tool declares a host",
+       events.some((e) => e === `net:${JSON.stringify({ allowInternetAccess: false })}`),
+       "the test is the one run the user has not approved yet");
+    ok("and with no secret in its environment",
+       events.some((e) => e.startsWith("run:") && !e.startsWith("run:mkdir") && !e.includes("envs=")),
+       "a tool proves its SHAPE before it is trusted with a credential");
+  }
+  {
+    const { sandbox, events } = fake();
+    const plan = planned("run", { capabilities: { network: [], secrets: ["SOME_API_KEY"], writes: "scratch" } }, { SOME_API_KEY: "v" });
+    await executeToolRun(sandbox, files, plan, log);
+    ok("an approved run does get its declared secret",
+       events.some((e) => e.includes("envs=SOME_API_KEY")));
+    ok("and only the declared one",
+       !events.some((e) => /envs=[^ ]*,/.test(e)),
+       "the environment is ADDED to, so anything extra here is permanent for that sandbox");
+  }
+
+  // The outcome of a run that never happened still has to explain itself.
+  {
+    const plan = planned("run", { capabilities: { network: [], secrets: ["MISSING_KEY"], writes: "scratch" } });
+    const blank = blankToolOutcome(plan);
+    ok("a run that never started still names the missing secrets",
+       (blank.missingSecretsReported ?? []).includes("MISSING_KEY") && blank.ran === false,
+       "otherwise the only message available is 'it did not work'");
+    ok("and never carries a value, only a name",
+       JSON.stringify(blank).includes("MISSING_KEY") && !JSON.stringify(blank).includes("\"v\""));
+  }
+
+  // And the split itself, so the seam is not quietly re-absorbed.
+  {
+    const svc = readFileSync("src/preview/e2b-service.ts", "utf-8");
+    ok("e2b-service delegates the sequence instead of repeating it",
+       /executeToolRun\(sandbox, materialise, plan, logger/.test(svc) &&
+       !/await sandbox\.updateNetwork\(plan\.network\)/.test(svc),
+       "two copies of this order is the bug this split exists to prevent");
+    const exec = readFileSync("src/verify/tool-run-exec.ts", "utf-8");
+    ok("and the sequence imports no sandbox client of its own",
+       !/^import[\s\S]*?from "(e2b|[^"]*e2b-service[^"]*)"/m.test(exec),
+       "the moment it does, it stops being testable and this whole section goes dark");
+  }
 }
 
 console.log(failures === 0 ? "\nAll self-tool contract cases passed." : `\n${failures} case(s) failed.`);

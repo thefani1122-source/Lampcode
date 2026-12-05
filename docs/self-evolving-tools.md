@@ -313,11 +313,46 @@ Named so that nobody has to read the code to find out.
 | Not built | Consequence today |
 |---|---|
 | The **ephemeral** path of §3.6 | v1 implements only the promoted path: a tool must pass its self-test and be saved before `run_tool` will touch it. Case A still works end to end, because authoring and running happen in the same build. What is missing is the one-off whose test cannot be written. |
-| Anything on the **build receipt** | A promoted tool is logged and returned in the tool result, but the user sees no row on the checks card saying a tool was written. The next piece of work, and the smallest. |
 | The **secret-entry UI** of §3.5 | The runner reads the value from `project_env_vars` and injects it, which is the whole mechanism; what is missing is a field in the product that puts it there for THIS purpose. Until then a declared secret reports as missing, by name, with the instruction never to ask for it in chat. |
 | **`npm install`** at author time | A tool may use only what the template ships. Deliberate: a tool that needs a package needs a supply chain, which is a separate decision. |
 | **Firecracker verification** (§2) | Unchanged, and still required before launch. |
+| A run against a **real sandbox** | The sequence — limit applied before the command, restore in a `finally`, a path outside the tools root refused, a non-zero exit read as a result, a timeout told apart from a crash — is covered against a FAKE sandbox (`src/verify/tool-run-exec.ts`, driven in `scripts/self-tools.test.ts` §19), which is why it lives apart from `e2b-service.ts`. What a fake cannot prove is that the real client behaves as its types say: `updateNetwork` on a running sandbox, an absolute-path `files.write`, and the `tsx` invocation have never executed live. That needs a real build, which is real money. |
 | Sharing tools **between users** | Unchanged: a trust-boundary problem, not a feature. |
+
+## 7. Does this design survive a change of sandbox?
+
+Worth asking now rather than after launch, because the approval card's "Internet: no" is not a
+label — it is a claim that something enforces it. If the sandbox cannot enforce egress per
+sandbox, at run time, the card has to stop making that claim.
+
+Checked against OpenSandbox (Apache-2.0, self-hosted: Docker locally, Kubernetes in production)
+on 2026-12-05, from its own `docs/architecture/network/egress.md`:
+
+| Property this design needs | What that project documents |
+|---|---|
+| Per-sandbox egress policy | Yes — declared at create time as `networkPolicy`, or by the platform |
+| Changeable while the sandbox runs | Yes — *"Your policy is set per sandbox and can be mutated at runtime (add, replace, remove by target) through the API the SDKs expose"* |
+| Allow by hostname, not just IP | Yes — FQDN rules, wildcards, IP or CIDR, optionally scoped to TCP ports |
+| Not bypassable from inside | A sidecar in the sandbox's own network namespace, so *"every outbound packet passes it — no application configuration, and no way around it from inside"*; DNS filtering plus default-deny `nftables` |
+| Honest about failure | Stronger than what is relied on here: *"If enforcement cannot be installed, the sidecar exits — it never runs as a no-op"* |
+| A TypeScript client | Yes, `@alibaba-group/opensandbox`, alongside Python, Java/Kotlin, C#/.NET and Go |
+
+So the design is not E2B-shaped by accident of one vendor; the property it depends on exists in
+at least one other place, and `ToolSandbox` in `src/verify/tool-run-exec.ts` is already the
+three-method surface a second implementation would satisfy.
+
+Two things that project's docs say which would have to be handled, not assumed, before any such
+move:
+
+- **Pre-warmed pools cannot take a per-request policy.** *"Pre-warmed pods cannot gain a sidecar
+  per request — put required controls in the Pool template (per-request `networkPolicy` + pool
+  references are rejected)."* This platform keeps sandboxes warm, so a per-tool limit and a warm
+  pool are in tension there in a way they are not on the current client.
+- **Established connections survive a tightening by default**, unless the policy change asks for
+  them to be dropped. A tool that already has a socket open keeps it.
+
+This is a recorded comparison, not a decision. Moving the sandbox is a hosting change with its
+own cost (a cluster to run, or a daemon per host), and nothing here is blocked on it.
 
 ### Things that would be easy to get wrong later
 

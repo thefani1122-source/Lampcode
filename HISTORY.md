@@ -6142,3 +6142,76 @@ proves nothing — the same class of mistake as the `deadCode,` substring collis
 earlier in this file.
 
 Five row canaries, all red once correctly anchored.
+
+## 2026-12-05 — The tool-run SEQUENCE made testable, and the sandbox question answered
+
+Two things, both the cheapest remaining work on self-evolving tools: cover the riskiest untested
+code without spending anything, and answer whether the design depends on one vendor.
+
+### The seam
+
+Everything about a self-authored tool was covered except the one part that decides whether the
+approval card tells the truth: the ORDER of operations. The egress limit has to be applied
+*before* the command, the restore has to happen even when the command throws, a path outside the
+tools root has to stop the write before any file lands, a non-zero exit has to arrive as a
+RESULT, and a timeout has to be told apart from a crash.
+
+None of that could be tested, for two reasons that compound:
+
+- `runSelfAuthoredTool` read its sandbox from a module-level map, so there was nothing to
+  substitute; and
+- a test cannot import `e2b-service.ts` at all (CLAUDE.md bite #9 — it hangs, pulling in config,
+  Redis and the E2B SDK).
+
+So the sequence moved to `src/verify/tool-run-exec.ts` and takes its sandbox as an argument,
+described by the narrowest interface that fits: `ToolSandbox` = `commands.run`, `files.write`,
+`updateNetwork`. Deliberately NOT E2B's type — it is the subset this logic uses, so a change in
+the SDK points the compiler at the one line in `e2b-service.ts` that passes the real client
+rather than at this logic. The real sandbox satisfied it structurally with **no cast**, which is
+what keeps that drift detector alive. `e2b-service.ts` keeps only the plumbing: warm-up, the map
+lookup, the secret list. Same split the codebase already uses for `shell-policy.ts` / `shell.ts`.
+
+`scripts/self-tools.test.ts` §19 drives it with a fake sandbox that records what it was asked to
+do, in order: 28 new cases. Suite 4044 → **4072, 0 failing**; typecheck 0; build clean.
+
+**Three older cases were DELETED, not fixed.** They asserted the same three properties as regexes
+over `e2b-service.ts` (`} finally {` near `updateNetwork(plan.restore)`, the refusal string, the
+`networkEnforced = true` line). The behavioural cases are strictly stronger — they watch the
+order rather than the wording — so keeping both would have meant two things to update and one of
+them testing prose.
+
+**Canaries: 5 real ones, all 5 bite.** The limit applied after the command instead of before → 6
+red. Restore moved out of the `finally` so it only runs on a clean exit → 2 red. The traversal
+half of the path check dropped → red. `networkEnforced` initialised to `true` → red. A timeout
+counted as a run that never happened → red.
+
+**Two canaries were invalid before they were valid, and both lessons are the same shape as the
+earlier `deadCode,` and `status: "warn",` collisions.** The first was simply a syntax error — a
+crash is not a red test. The second replaced `} finally {` with a bare block, which still ran the
+restore in every case the suite covers, because the `catch` swallows the throw: *moving code out
+of a `finally` is not the same as removing the guarantee*, and a canary has to break the
+behaviour, not the keyword. Re-run as "restore only when `exitCode === 0`", both cases go red.
+
+### Does this design need E2B?
+
+The approval card's "Internet: no" rests entirely on egress being enforceable per sandbox, at run
+time. If that property is vendor-specific, the design is too. Checked against OpenSandbox
+(Apache-2.0, self-hosted, Docker locally / Kubernetes in production) from its own
+`docs/architecture/network/egress.md`, 2026-12-05: it has per-sandbox `networkPolicy`, **runtime
+mutation through the SDKs**, FQDN/wildcard/CIDR rules optionally scoped to TCP ports, enforcement
+by a sidecar inside the sandbox's own network namespace ("no way around it from inside"), and a
+**fail-closed** sidecar that exits rather than running as a no-op — stronger than what is relied
+on here, where a failed `updateNetwork` leaves the run merely *unverified*. There is a TypeScript
+client. Recorded in `docs/self-evolving-tools.md` §7 with the two caveats its docs state: a
+pre-warmed pool cannot take a per-request policy (this platform keeps sandboxes warm), and
+established connections survive a tightening unless the change asks for them to be dropped.
+
+A comparison, not a decision — moving the sandbox is a hosting change with its own cost, and
+nothing is blocked on it. What it settles is that `ToolSandbox` is already the right shape for a
+second implementation.
+
+### Still not done, and still costs money
+
+The real client has never run this code: `updateNetwork` on a running sandbox, the absolute-path
+`files.write`, and the `tsx` invocation are typed-and-faked, not executed. That needs a real
+build.
