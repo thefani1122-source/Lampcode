@@ -6265,3 +6265,66 @@ nothing was probed and nothing was spent, and exits 2. Run here, it did exactly 
 
 Suite 4072 → **4076, 0 failing**; typecheck 0; build clean. Still unrun: the probe itself, for
 want of a key in this container.
+
+## 2026-12-05 (later) — The frontend gaps closed, and the isolation question answered
+
+### The approval card was not an omission, it was a defect
+
+A self-authored tool's approval arrives on the SAME socket event as a write to a connected MCP
+service, and the card was written for that case only. So the user was shown:
+
+> Allow **run tool** on your **sandbox** account? · This changes something outside the preview
+> and cannot be undone from here. · `card: View (6 lines, 180 chars)`
+
+Three wrong things, and the third is the one that matters. There is no "sandbox account". Nothing
+outside the preview changes — the tool reads and writes its own scratch folder. And the limits —
+`Internet: no` or the exact hosts, which of the user's keys, whether the self-test passed — were
+**folded behind a "View" link**, because the generic rule treats any multi-line value as a large
+payload. The whole backend design exists to make "Internet: no" an enforced claim rather than a
+label, and the UI was hiding it by default while asking for permission.
+
+`tierNote` was dropped by the socket handler too (`workspace.$projectId.tsx`), so the backend's
+specific reason — which host, which credential — never reached the screen at all.
+
+Now: its own heading ("Allow a tool this build **wrote for itself** to run?"), `tierNote` as the
+second line when present, and the limits card rendered **open**. The connected-account wording is
+untouched, because for that case it is true.
+
+### The key field
+
+`ProjectKeysPanel.tsx`, following `BusinessContextPanel`'s shape. The server side needed nothing:
+`POST /api/projects/:id/env` already encrypted with AES-256-GCM behind an owner check, and
+`resolveSecrets` already read every environment for the project. Nothing in the app had ever
+called it, so a tool declaring a credential could only ever report it missing.
+
+What the panel deliberately cannot do is show a value — the list endpoint returns names and dates
+only, so there is no read path to undo, not even for the person who typed it. A duplicate name
+comes back 409 and the button becomes an explicit "Replace value of X" rather than overwriting
+quietly. Frontend typecheck clean, production build clean (`ed89847` in `vibe-coder-suite`).
+
+A note on lint: that route carries a 785-error prettier baseline and CI marks repository lint
+*"advisory; existing baseline violations"*. The new component is prettier-clean; the two edited
+files keep their local style, because reformatting an 2,500-line route would be an 800-line
+drive-by in a change about three things.
+
+### E2B's isolation — the launch blocker, closed
+
+The one item marked "must be verified before launch" since this started. From E2B's own security
+page, 2026-12-05: *"Every E2B sandbox runs in its own Firecracker microVM with its own kernel.
+Isolation is at the hypervisor boundary, not the container or process boundary, which is what
+makes it safe to run untrusted or AI-generated code. Sandboxes never share a kernel, a
+filesystem, or memory with another customer's sandboxes."* SOC 2 Type II and HIPAA are stated
+there as well.
+
+Two details that land on decisions already taken here: egress is controlled *"by IP, CIDR, and
+domain"*, which is why a manifest can name hosts at all; and the platform *"blocks cloud metadata
+access by default"*, so the manifest's refusal of `169.254.169.254` and `metadata.google.internal`
+sits **on top of** a platform default instead of being the only thing in the way.
+
+### What is left, and why each one is left
+
+- **A live run.** `scripts/probe-self-tool-sandbox.ts` is written and needs only `E2B_API_KEY`.
+- **The ephemeral path** (§3.6) and **`npm install` at author time** remain deliberately out. Not
+  forgotten: the first would let code run that never passed a test, the second needs a supply-chain
+  decision. Both are design choices to revisit on purpose, not leftovers.
+- **Sharing tools between users** — a trust boundary, not a feature.

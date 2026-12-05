@@ -108,9 +108,23 @@ runs with egress denied nothing else in that sandbox can reach the network eithe
 sequential within a turn, and the timeout is capped at 120s to keep the window short); and if the
 update fails, the run is reported as **unverified** rather than treated as a normal run.
 
-**NOT verified, and must be before launch:** whether E2B isolates with Firecracker microVMs.
-Running agent-authored code rests entirely on that isolation, so it is not to be asserted from
-memory.
+**Now VERIFIED (2026-12-05), from E2B's own security page.** This was the open question the whole
+feature rested on, since running agent-authored code is only as safe as the boundary around it:
+
+> *"Every E2B sandbox runs in its own Firecracker microVM with its own kernel. Isolation is at the
+> hypervisor boundary, not the container or process boundary, which is what makes it safe to run
+> untrusted or AI-generated code. Sandboxes never share a kernel, a filesystem, or memory with
+> another customer's sandboxes."*
+
+Also stated there, and relevant to two decisions taken here: the platform allows or blocks egress
+*"by IP, CIDR, and domain"* — which is why a manifest can name hosts — and it *"blocks cloud
+metadata access by default"*. The manifest's own refusal of `169.254.169.254` and
+`metadata.google.internal` therefore sits on top of a platform default rather than being the only
+thing in the way, which is the right order for a defence nobody should have to get right twice.
+E2B also states SOC 2 Type II and HIPAA compliance.
+
+So the isolation question is closed. What remains unmeasured is not the boundary but our own code
+against the live client — see §6.
 
 ---
 
@@ -321,10 +335,9 @@ Named so that nobody has to read the code to find out.
 | Not built | Consequence today |
 |---|---|
 | The **ephemeral** path of §3.6 | v1 implements only the promoted path: a tool must pass its self-test and be saved before `run_tool` will touch it. Case A still works end to end, because authoring and running happen in the same build. What is missing is the one-off whose test cannot be written. |
-| The **secret-entry field** of §3.5, in the FRONTEND only | Checked 2026-12-05: the backend path is already complete and owner-guarded — `POST /api/projects/:id/env` encrypts a value (AES-256-GCM) into `project_env_vars`, and `resolveSecrets` in `self-tools.ts` reads that project's rows across every environment, so a key stored through the existing route IS found by a tool that declares its name. What is missing is only a field in `vibe-coder-suite` that sends it, labelled for this purpose. Until then a declared secret reports as missing, by name, with the instruction never to ask for it in chat. |
+| The **approval card and the key field** — BUILT 2026-12-05 | Both were frontend-only gaps, and the first was a defect rather than an omission: a self-authored tool's approval arrives on the same socket event as a write to a connected service, so the card read *"Allow run tool on your sandbox account?"*, claimed the action could not be undone, and folded the limits card behind a "View" link — approval requested with the limits hidden. `tierNote` was dropped by the socket handler as well. Fixed in `WriteApprovalPrompt.tsx` (own heading, the backend's own reason, limits rendered open). `ProjectKeysPanel.tsx` is the key field: names and dates only, a write-only value, an explicit "Replace value of X" on a 409, and no read path at all, because the list endpoint returns no values. |
 | A **live run** of a network tool | Its self-test runs with the internet off by design, so the first real call is the first proof that the client works. `scripts/probe-self-tool-sandbox.ts` measures the sandbox's side of that (egress on a running sandbox, a domain in `allowOut`, the `tsx` entry) with no LLM and no build — one short sandbox, about a minute. It needs `E2B_API_KEY` and exits without spending anything when there is none. |
 | **`npm install`** at author time | A tool may use only what the template ships. Deliberate: a tool that needs a package needs a supply chain, which is a separate decision. |
-| **Firecracker verification** (§2) | Unchanged, and still required before launch. |
 | A run against a **real sandbox** | The sequence — limit applied before the command, restore in a `finally`, a path outside the tools root refused, a non-zero exit read as a result, a timeout told apart from a crash — is covered against a FAKE sandbox (`src/verify/tool-run-exec.ts`, driven in `scripts/self-tools.test.ts` §19), which is why it lives apart from `e2b-service.ts`. What a fake cannot prove is that the real client behaves as its types say: `updateNetwork` on a running sandbox, an absolute-path `files.write`, and the `tsx` invocation have never executed live. That needs a real build, which is real money. |
 | Sharing tools **between users** | Unchanged: a trust-boundary problem, not a feature. |
 
