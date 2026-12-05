@@ -101,7 +101,7 @@ export interface ChecksInput {
    * `build_outcome` read back out of jsonb, and every row written before this
    * member existed has no idea about it.
    */
-  selfTools?: { authored: number; testFailed: number; ran: number; unverifiedRuns: number } | undefined;
+  selfTools?: { authored: number; testFailed: number; ran: number; unverifiedRuns: number; refused?: number } | undefined;
   /** Static framework and payment rule findings, split by how certain each is.
    *  `exact` means the code cannot do what it looks like it does. */
   frameworkRules?: { exact: number; likely: number; total: number } | undefined;
@@ -345,10 +345,24 @@ export function buildChecksCard(input: ChecksInput): ChecksCard {
   // broken for its user, and `fail` is reserved for that. An unverified run is
   // `warn` — a gap in the checking, not a broken app.
   const st = input.selfTools;
-  if (st !== undefined && (st.authored > 0 || st.ran > 0)) {
+  const refused = st?.refused ?? 0;
+  if (st !== undefined && (st.authored > 0 || st.ran > 0 || refused > 0)) {
     const label = "Tools it wrote for this job";
     rows.push(
-      st.unverifiedRuns > 0
+      // A refused run is reported FIRST and as a warn, because it is the only
+      // one of these states where the build asked for something and nothing
+      // happened. Staying quiet about it would read as "no tool was needed".
+      refused > 0
+        ? {
+            id: "self-tools",
+            label,
+            status: "warn",
+            detail:
+              `${refused} tool run(s) were stopped before they started: the limit you approved — the ` +
+              "hosts it could reach — could not be applied to the sandbox, so it was not run at all. " +
+              "Nothing ran with more access than you agreed to, and nothing it would have fetched is here.",
+          }
+        : st.unverifiedRuns > 0
         ? {
             id: "self-tools",
             label,

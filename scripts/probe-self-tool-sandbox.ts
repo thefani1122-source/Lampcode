@@ -11,8 +11,9 @@
  *      limit actually bites — "Internet: no" on the card means nothing unless
  *      a request from inside the sandbox fails.
  *   2. `allowOut` accepts a DOMAIN, not only a CIDR, so a manifest's named
- *      hosts can be enforced as written. (The installed types say it does:
- *      "Each entry can be a CIDR block, a bare IP address, or a domain name".)
+ *      hosts can be enforced as written (the installed types say it does), AND
+ *      that it is refused without `denyOut: ["ALL_TRAFFIC"]` — a requirement
+ *      the types do not mention at all, which a live build found the hard way.
  *   3. An absolute-path `files.write` lands where asked, and the entry runs
  *      under `npx --no-install tsx` inside the tools root.
  *
@@ -34,7 +35,7 @@
 
 import { Sandbox } from "e2b";
 import { parseToolManifest, SELF_TOOL_ROOT } from "../src/agents/tool-manifest.js";
-import { planToolRun, materialisePaths } from "../src/verify/tool-run-plan.js";
+import { planToolRun, materialisePaths, DENY_ALL_TRAFFIC } from "../src/verify/tool-run-plan.js";
 import { executeToolRun, type ToolSandbox } from "../src/verify/tool-run-exec.js";
 
 const TEMPLATE = process.env["E2B_TEMPLATE_ID"] ?? "lampcode-vite";
@@ -131,7 +132,7 @@ async function main(): Promise<void> {
        `exitCode=${String(testOut.exitCode)} stderr=${testOut.stderr.slice(0, 400)}`);
     ok("the self-test ran with no internet, and updateNetwork reported success",
        testOut.networkEnforced,
-       "if this is false the whole run is reported as unverified, which is correct but useless");
+       "if this is false the run was REFUSED rather than reported — see notRunReason");
     ok("the network was put back afterwards", testOut.restoreFailed === false);
 
     // Claim 1, the part that the approval card actually rests on: does a
@@ -142,8 +143,28 @@ async function main(): Promise<void> {
        blockedWhenOff,
        "a request from inside the sandbox still succeeded after allowInternetAccess:false");
 
-    // Claim 2: a DOMAIN in allowOut, which is what a manifest declares.
-    await sandbox.updateNetwork({ allowInternetAccess: true, allowOut: [ALLOWED_HOST] });
+    // Claim 2, part one: the platform REFUSES an allowlist that denies nothing.
+    // This is the 400 a live build paid to discover, and it is checked here so
+    // that a future SDK which stops requiring the sentinel is noticed rather
+    // than guessed at. The planner sends the sentinel either way, so a change
+    // in this answer is information, not a break.
+    let bareAllowlistRefused = false;
+    try {
+      await sandbox.updateNetwork({ allowInternetAccess: true, allowOut: [ALLOWED_HOST] } as never);
+    } catch (err) {
+      bareAllowlistRefused = /ALL_TRAFFIC/.test(String((err as Error)?.message ?? err));
+    }
+    ok("an allowOut with no denyOut is refused, naming ALL_TRAFFIC",
+       bareAllowlistRefused,
+       "if this now SUCCEEDS the platform changed: the sentinel is no longer required, and the planner could drop it");
+
+    // Claim 2, part two: a DOMAIN in allowOut, which is what a manifest
+    // declares, in the shape the planner actually sends.
+    await sandbox.updateNetwork({
+      allowInternetAccess: true,
+      allowOut: [ALLOWED_HOST],
+      denyOut: [DENY_ALL_TRAFFIC],
+    } as never);
     const allowedReached = await reaches(sandbox, ALLOWED_HOST);
     const deniedBlocked = !(await reaches(sandbox, DENIED_HOST));
     ok("a named host in allowOut is reachable", allowedReached,

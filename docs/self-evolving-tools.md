@@ -103,10 +103,31 @@ it, with no resolving step of our own. `denyOut` is the asymmetric half: *"Domai
 supported for deny rules."* — which is why this design is an allowlist and could not be a
 denylist.
 
-Two limits of it, stated because they are real: the setting is SANDBOX-wide, so while a tool
-runs with egress denied nothing else in that sandbox can reach the network either (tool runs are
-sequential within a turn, and the timeout is capped at 120s to keep the window short); and if the
-update fails, the run is reported as **unverified** rather than treated as a normal run.
+**An allowlist must deny something, and only a live call says so.** Measured in production on
+2026-12-05, when the first real network tool ran: E2B answered the egress update with
+
+> `400: When specifying allowed domains in allow out, you must include 'ALL_TRAFFIC' in deny out
+> to block all other traffic.`
+
+The sentinel is **not in the installed types** — nothing short of a real request could have found
+it, which is the whole argument for `scripts/probe-self-tool-sandbox.ts`. E2B is also right on the
+merits: an allowlist that denies nothing permits everything, so the shape it insists on is the
+shape this design meant. The planner now always sends `denyOut: ["ALL_TRAFFIC"]` alongside
+`allowOut`, and a tool that declared no hosts still uses `allowInternetAccess: false`, E2B's own
+shorthand for deny-all.
+
+**And a limit that cannot be applied now STOPS the run.** The first version ran the tool anyway
+and marked the result "unverified". That is honest reporting of the wrong behaviour: the user
+approved a tool for one host, the update was refused, and the tool ran with the sandbox's whole
+network — told afterwards. An approval is a limit the user agreed to, not a preference. The run is
+refused (`notRunReason: "network-refused"`), the sandbox is restored anyway, the failure is logged
+at ERROR, and the checks card says the tool was stopped before it started and that nothing ran
+with more access than was agreed to. `networkEnforced` survives as a field only because a future
+platform could report success and not mean it.
+
+One limit remains, stated because it is real: the setting is SANDBOX-wide, so while a tool runs
+with egress denied nothing else in that sandbox can reach the network either (tool runs are
+sequential within a turn, and the timeout is capped at 120s to keep the window short).
 
 **Now VERIFIED (2026-12-05), from E2B's own security page.** This was the open question the whole
 feature rested on, since running agent-authored code is only as safe as the boundary around it:
@@ -336,7 +357,7 @@ Named so that nobody has to read the code to find out.
 |---|---|
 | The **ephemeral** path of §3.6 | v1 implements only the promoted path: a tool must pass its self-test and be saved before `run_tool` will touch it. Case A still works end to end, because authoring and running happen in the same build. What is missing is the one-off whose test cannot be written. |
 | The **approval card and the key field** — BUILT 2026-12-05 | Both were frontend-only gaps, and the first was a defect rather than an omission: a self-authored tool's approval arrives on the same socket event as a write to a connected service, so the card read *"Allow run tool on your sandbox account?"*, claimed the action could not be undone, and folded the limits card behind a "View" link — approval requested with the limits hidden. `tierNote` was dropped by the socket handler as well. Fixed in `WriteApprovalPrompt.tsx` (own heading, the backend's own reason, limits rendered open). `ProjectKeysPanel.tsx` is the key field: names and dates only, a write-only value, an explicit "Replace value of X" on a 409, and no read path at all, because the list endpoint returns no values. |
-| A **live run** of a network tool | Its self-test runs with the internet off by design, so the first real call is the first proof that the client works. `scripts/probe-self-tool-sandbox.ts` measures the sandbox's side of that (egress on a running sandbox, a domain in `allowOut`, the `tsx` entry) with no LLM and no build — one short sandbox, about a minute. It needs `E2B_API_KEY` and exits without spending anything when there is none. |
+| A **live run** of a network tool | **Done once, 2026-12-05, and it found the 400 above.** A real build authored a TMDB client, the approval card rendered as designed, the run was attempted and the egress update was refused. Its self-test runs with the internet off by design, so the first real call is still the first proof that a given client works. `scripts/probe-self-tool-sandbox.ts` measures the sandbox's side (egress on a running sandbox, the refusal without the sentinel, a domain in `allowOut` with it, the `tsx` entry) with no LLM and no build — one short sandbox, about a minute. It needs `E2B_API_KEY` and exits without spending anything when there is none. |
 | **`npm install`** at author time | A tool may use only what the template ships. Deliberate: a tool that needs a package needs a supply chain, which is a separate decision. |
 | A run against a **real sandbox** | The sequence — limit applied before the command, restore in a `finally`, a path outside the tools root refused, a non-zero exit read as a result, a timeout told apart from a crash — is covered against a FAKE sandbox (`src/verify/tool-run-exec.ts`, driven in `scripts/self-tools.test.ts` §19), which is why it lives apart from `e2b-service.ts`. What a fake cannot prove is that the real client behaves as its types say: `updateNetwork` on a running sandbox, an absolute-path `files.write`, and the `tsx` invocation have never executed live. That needs a real build, which is real money. |
 | Sharing tools **between users** | Unchanged: a trust-boundary problem, not a feature. |

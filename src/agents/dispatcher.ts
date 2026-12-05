@@ -731,7 +731,7 @@ export class AgentDispatcher {
     const writeCounter = { value: 0 };
     const churn = { added: 0, removed: 0, created: 0, replaced: 0, edited: 0, deleted: 0 };
     const deadCode = { called: false, unusedImports: 0, unreferencedExports: 0, neverRendered: 0 };
-    const selfTools = { authored: 0, testFailed: 0, ran: 0, unverifiedRuns: 0 };
+    const selfTools = { authored: 0, testFailed: 0, ran: 0, unverifiedRuns: 0, refused: 0 };
     const verification = {
       api: { called: false, mismatches: 0, endpointsMissed: 0 },
       authz: { called: false, openEndpoints: 0, probed: 0 },

@@ -411,7 +411,12 @@ export type BuildOutcome = {
    *  silence — and a check missing from a report reads as one that passed. */
   /** What the self-authored tool path did. Optional: jsonb rows written before
    *  this existed have no such member, and the card must not throw on them. */
-  selfTools?: { authored: number; testFailed: number; ran: number; unverifiedRuns: number };
+  selfTools?: {
+    authored: number; testFailed: number; ran: number; unverifiedRuns: number;
+    /** Runs stopped because an approved limit could not be applied. Added
+     *  later than its siblings, so an older row has no such field. */
+    refused?: number;
+  };
   verification?: {
     api: { called: boolean; mismatches: number; endpointsMissed: number };
     authz: { called: boolean; openEndpoints: number; probed: number };

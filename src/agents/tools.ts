@@ -1363,7 +1363,7 @@ export interface ToolExecutionContext {
    * and reporting it as one would be the same lie as a tick for a check that
    * never happened.
    */
-  selfTools?: { authored: number; testFailed: number; ran: number; unverifiedRuns: number } | undefined;
+  selfTools?: { authored: number; testFailed: number; ran: number; unverifiedRuns: number; refused?: number } | undefined;
   verification?: {
     api: { called: boolean; mismatches: number; endpointsMissed: number };
     authz: { called: boolean; openEndpoints: number; probed: number };

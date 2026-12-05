@@ -46,6 +46,7 @@ import {
   INPUT_FILE,
   MAX_INPUT_BYTES,
   MAX_TOOL_TIMEOUT_MS,
+  DENY_ALL_TRAFFIC,
   formatToolRun,
   materialisePaths,
   planToolRun,
@@ -724,17 +725,53 @@ const parsed = (over: Record<string, unknown> = {}): ToolManifest => {
   }
 
   // The two honest limits, both of which must be visible rather than silent.
+  // Fail-CLOSED, and this is the case a live build paid for. The egress update
+  // was refused by the platform, the old code ran the tool anyway and marked
+  // the result "unverified", and a tool the user had approved for one host ran
+  // with the sandbox's whole network. An approval is a limit, not a preference.
   {
     const before = logs.length;
     const { sandbox, events } = fake({ failNetwork: true });
     const out = await executeToolRun(sandbox, files, planned("test"), log);
-    ok("a limit that could not be applied does NOT stop the run",
-       out.ran === true && events.some((e) => e.startsWith("run:") && !e.startsWith("run:mkdir")));
-    ok("but the run is reported as unverified",
-       out.networkEnforced === false,
-       "this single boolean is what stops the receipt claiming a limit that was never in force");
-    ok("and it is written down",
-       logs.slice(before).some((l) => l.startsWith("warn:") && /unverified/.test(l)));
+    ok("a limit that could not be applied STOPS the run",
+       out.ran === false && !events.some((e) => e.startsWith("run:") && !e.startsWith("run:mkdir")),
+       "running anyway hands the tool more reach than the user agreed to, and says so only afterwards");
+    ok("the reason is carried, not guessed",
+       out.notRunReason === "network-refused",
+       "'the sandbox was not available' would blame the platform for a refusal we chose");
+    ok("the sandbox is still put back",
+       events.filter((e) => e.startsWith("net:")).length === 2,
+       "the update is atomic so nothing should have changed, but assuming that is how a sandbox keeps a limit it never agreed to");
+    ok("and it is logged as an error, not a warning",
+       logs.slice(before).some((l) => l.startsWith("error:") && /could not be applied/.test(l)),
+       "this is a build that did less than it was asked to, which is not a warning-level event");
+
+    const message = formatToolRun(parsed(), "run", out, "");
+    ok("the model is told it did not run, and why",
+       /did NOT run/.test(message) && /more reach than the user agreed to/.test(message),
+       "a vague failure invites a retry loop against a platform fault");
+    ok("and told not to retry it in a loop", /do not retry in a loop/.test(message));
+  }
+
+  // The bug the live build found, in one case. E2B refuses an allowlist that
+  // denies nothing: "When specifying allowed domains in allow out, you must
+  // include 'ALL_TRAFFIC' in deny out to block all other traffic." The types
+  // never mention the sentinel, so only a real call could have found it.
+  {
+    const withHost = planned("run", { capabilities: { network: ["api.example.com"], secrets: [], writes: "scratch" } });
+    ok("an allowlist carries the default-deny that makes it an allowlist",
+       withHost.network.denyOut?.includes(DENY_ALL_TRAFFIC) === true,
+       "without it the platform refuses the whole update, and a refused update is a run with no limits at all");
+    ok("the allowed host is still exactly what the manifest declared",
+       JSON.stringify(withHost.network.allowOut) === JSON.stringify(["api.example.com"]));
+    const noHost = planned("run");
+    ok("a tool that declared no hosts denies everything, with nothing to allow",
+       noHost.network.allowInternetAccess === false &&
+       noHost.network.allowOut === undefined &&
+       noHost.network.denyOut === undefined,
+       "allowInternetAccess:false is E2B's own shorthand for deny-all; adding an empty allowlist to it would be a second way to say the same thing");
+    ok("and the restore never carries a limit of its own",
+       JSON.stringify(withHost.restore) === JSON.stringify({ allowInternetAccess: true }));
   }
   {
     const before = logs.length;

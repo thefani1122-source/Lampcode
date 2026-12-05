@@ -6328,3 +6328,61 @@ sits **on top of** a platform default instead of being the only thing in the way
   forgotten: the first would let code run that never passed a test, the second needs a supply-chain
   decision. Both are design choices to revisit on purpose, not leftovers.
 - **Sharing tools between users** — a trust boundary, not a feature.
+
+## 2026-12-05 — The first live self-authored tool run, and the 400 that changed the design
+
+**What happened.** The owner ran a real build asking for a movie-discovery app backed by TMDB —
+the first production exercise of the self-authored tool path end to end. Most of it worked:
+`search_tools` ran first (the ordering guardrail), `author_tool` wrote and self-tested
+`tmdb-discovery-fetch` and saved revision 1, the approval card rendered with its limits open and
+the backend's own reason, and a second prompt in the same project correctly reused the built-in
+`find_dead_code` instead of authoring a tool for it.
+
+Then `run_tool` failed, in Railway's logs:
+
+```
+SandboxError 400: When specifying allowed domains in allow out, you must include
+'ALL_TRAFFIC' in deny out to block all other traffic.
+  at SandboxApi.updateNetwork ← executeToolRun ← runSelfAuthoredTool
+```
+
+**Root cause, ours not theirs.** `planToolRun` sent `allowOut: [host]` with no `denyOut`. E2B
+refuses that, and is right to: an allowlist that denies nothing permits everything. The
+`"ALL_TRAFFIC"` sentinel appears **nowhere in the installed types** — `NetworkSetting` declares
+`allowOut?: string[]` and `denyOut?: string[]` and says only that deny rules take no domains. No
+amount of reading the types would have produced it; only a real request could, which is the
+clearest argument yet for `scripts/probe-self-tool-sandbox.ts` existing at all.
+
+**The fix, and the behaviour change that matters more.** The planner now always sends
+`denyOut: ["ALL_TRAFFIC"]` with `allowOut`, and `DENY_ALL_TRAFFIC` is exported so the test and
+the probe assert the same constant the planner uses.
+
+The second change was not in the bug report. The old `executeToolRun` ran the tool anyway when
+`updateNetwork` threw, and marked the result `networkEnforced: false` so the receipt would say
+"unverified". That is honest reporting of the wrong behaviour: the user had approved a tool for
+**one host**, the limit was never applied, and the tool would have run with the sandbox's whole
+network — with the user told afterwards. **An approval is a limit the user agreed to, not a
+preference: if it cannot be applied, the honest outcome is that nothing runs.** So a refused
+update now means the command never executes, `notRunReason: "network-refused"`, an ERROR-level
+log, the sandbox restored regardless, and a checks-card warn reported FIRST saying the tool was
+stopped before it started and nothing ran with more access than was agreed to. A new `refused`
+counter carries it from `ctx.selfTools` → dispatcher → `build_outcome` (jsonb, so optional).
+
+**Two tests had to be rewritten, and that is the point.** The §19 cases "a limit that could not
+be applied does NOT stop the run" and "and it is written down" were green and correct for the old
+design. They now assert the opposite, plus: the reason is carried rather than guessed, the restore
+still happens, the log is ERROR not WARN, and the model is told it did not run, why, and not to
+retry in a loop. Four more cases cover the allowlist shape itself — the sentinel present, the
+declared host unchanged, a no-host plan still `allowInternetAccess: false` with nothing to allow,
+and a restore that carries no limit of its own. `scripts/self-tools.test.ts` is at 201 cases.
+
+**The probe now also checks the refusal**, deliberately: if a future SDK stops requiring the
+sentinel, that is information worth having rather than a silent extra field.
+
+**Still open from that build, not caused by this feature.** (1) `TMDB_API_KEY` did not reach the
+generated app's runtime — a separate mechanism from a tool's `resolveSecrets`, set at
+`e2b-service.ts:692`. (2) The model drifted into a review-style answer emitting `output.md`
+content, which traces to an existing harness path at `src/server/routes/build.ts:2497`. (3) The
+planning pass failed and the preview was blank, and `/api/discovery` returned
+`{trending, popular, topRated, upcoming, genres}` while the UI expected `{movies, genres}` — a
+mismatch the API-contract check reported as clean.

@@ -73,7 +73,23 @@ export interface NetworkSetting {
   allowInternetAccess: boolean;
   /** Only ever the manifest's exact hosts, and only when there are some. */
   allowOut?: string[];
+  /**
+   * The default-deny that makes an allowlist an allowlist.
+   *
+   * Measured against the live API on 2026-12-05, not read anywhere: sending
+   * `allowOut` without this is refused outright —
+   *   *"400: When specifying allowed domains in allow out, you must include
+   *   'ALL_TRAFFIC' in deny out to block all other traffic."*
+   * The installed types do not mention the sentinel, so the first build that
+   * used a tool with a declared host had its limits rejected and ran with the
+   * sandbox's full egress. The platform was right and we were wrong: a list of
+   * permitted hosts with nothing denied permits everything.
+   */
+  denyOut?: string[];
 }
+
+/** E2B's sentinel for "everything else", required alongside any `allowOut`. */
+export const DENY_ALL_TRAFFIC = "ALL_TRAFFIC";
 
 export interface ToolRunPlan {
   dir: string;
@@ -187,7 +203,9 @@ export function planToolRun(
   const network: NetworkSetting =
     hosts.length === 0
       ? { allowInternetAccess: false }
-      : { allowInternetAccess: true, allowOut: [...hosts] };
+      // The deny is not decoration and not belt-and-braces: without it the
+      // whole update is refused, and a refused update is a run with no limits.
+      : { allowInternetAccess: true, allowOut: [...hosts], denyOut: [DENY_ALL_TRAFFIC] };
 
   const bounded = Math.max(1_000, Math.min(MAX_TOOL_TIMEOUT_MS, Math.floor(timeoutMs) || DEFAULT_TOOL_TIMEOUT_MS));
 
@@ -248,7 +266,19 @@ export interface ToolRunOutcome {
    * the message can be specific without a value ever reaching a tool result.
    */
   missingSecretsReported?: string[];
+  /**
+   * Why a run never started. "The sandbox was not available" was the only
+   * message until a run could also be refused for exceeding its approval, and
+   * telling a person the wrong reason is worse than telling them none.
+   */
+  notRunReason?: NotRunReason;
 }
+
+export type NotRunReason =
+  | "no-sandbox"
+  | "materialise-failed"
+  | "path-refused"
+  | "network-refused";
 
 /**
  * What the model is told after a run.
@@ -265,7 +295,22 @@ export function formatToolRun(
   body: string,
 ): string {
   if (!outcome.ran) {
-    return "The sandbox was not available, so the tool did not run. Nothing was changed.";
+    switch (outcome.notRunReason) {
+      case "network-refused":
+        return (
+          `${manifest.slug} did NOT run: the outbound limit it was approved under could not be ` +
+          "applied to the sandbox, and running it anyway would have given it more reach than the " +
+          "user agreed to. Nothing was changed. This is a platform or configuration fault, not a " +
+          "fault in the tool — report it plainly and do not retry in a loop."
+        );
+      case "path-refused":
+        return `${manifest.slug} did NOT run: it asked to write outside its own folder. Nothing was written.`;
+      case "materialise-failed":
+        return `${manifest.slug} did NOT run: its files could not be written into the sandbox. Nothing was changed.`;
+      case "no-sandbox":
+      default:
+        return "The sandbox was not available, so the tool did not run. Nothing was changed.";
+    }
   }
   const what = mode === "test" ? `self-test for ${manifest.slug}` : manifest.slug;
   const lines: string[] = [];

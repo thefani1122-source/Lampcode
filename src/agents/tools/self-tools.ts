@@ -236,11 +236,11 @@ async function materialiseAndRun(
   args: Record<string, unknown>,
   secrets: Record<string, string>,
   timeoutMs: number | undefined,
-): Promise<{ text: string; passed: boolean; networkEnforced: boolean }> {
+): Promise<{ text: string; passed: boolean; networkEnforced: boolean; ran: boolean }> {
   const planned = planToolRun(manifest, mode, args, secrets, timeoutMs);
   // A plan that could not be built means nothing ran, so nothing is claimed:
   // `networkEnforced` stays false and `passed` stays false.
-  if (!planned.ok) return { text: `Error: ${planned.error}`, passed: false, networkEnforced: false };
+  if (!planned.ok) return { text: `Error: ${planned.error}`, passed: false, networkEnforced: false, ran: false };
 
   const paths = materialisePaths(manifest);
   const write: Record<string, string> = {
@@ -270,6 +270,7 @@ async function materialiseAndRun(
     text: formatToolRun(manifest, mode, outcome, body),
     passed: outcome.ran && outcome.exitCode === 0 && !outcome.timedOut,
     networkEnforced: outcome.networkEnforced,
+    ran: outcome.ran,
   };
 }
 
@@ -431,12 +432,18 @@ export const runToolHandler: ToolHandler = async (args, ctx) => {
 
   const run = await materialiseAndRun(ctx.projectId, tool.manifest, tool.files, "run", callArgs, secrets, timeout);
   if (ctx.selfTools) {
-    ctx.selfTools.ran += 1;
-    // Counted separately, and this is the point of counting it: a run whose
-    // declared egress limit could not be applied is not a normal run, and
-    // folding it in with the others would put a tick on the user's card for
-    // something nobody vouched for.
-    if (!run.networkEnforced) ctx.selfTools.unverifiedRuns += 1;
+    if (run.ran) {
+      ctx.selfTools.ran += 1;
+      // Kept for builds recorded before a refused run was possible: back then
+      // a limit that could not be applied let the run proceed, and this is
+      // what stopped the card putting a tick on it. It should now stay at 0.
+      if (!run.networkEnforced) ctx.selfTools.unverifiedRuns += 1;
+    } else if (!run.networkEnforced) {
+      // The run was stopped because the limit the user approved could not be
+      // put in force. Nothing happened, and the card has to say so — silence
+      // here would read as "the tool simply was not used".
+      ctx.selfTools.refused = (ctx.selfTools.refused ?? 0) + 1;
+    }
   }
   return run.text;
 };

@@ -28,7 +28,7 @@
  * in `e2b-service.ts` that passes the real sandbox, instead of at this logic.
  */
 
-import type { ToolRunPlan, ToolRunOutcome, NetworkSetting } from "./tool-run-plan.js";
+import type { ToolRunPlan, ToolRunOutcome, NetworkSetting, NotRunReason } from "./tool-run-plan.js";
 import { SELF_TOOL_ROOT } from "../agents/tool-manifest.js";
 
 /** How long the `mkdir -p` is given. Not a tool's own budget. */
@@ -71,8 +71,9 @@ export interface ToolRunLog {
  * missing secret names survive a run that did not start — the caller still has
  * to be able to say WHY nothing ran.
  */
-export function blankToolOutcome(plan: ToolRunPlan): ToolRunOutcome {
+export function blankToolOutcome(plan: ToolRunPlan, notRunReason: NotRunReason = "no-sandbox"): ToolRunOutcome {
   return {
+    notRunReason,
     ran: false,
     exitCode: null,
     stdout: "",
@@ -138,13 +139,12 @@ export async function executeToolRun(
   log: ToolRunLog,
   context: Record<string, unknown> = {},
 ): Promise<ToolRunOutcome> {
-  const blank = blankToolOutcome(plan);
   const files = { ...materialise, ...plan.write };
 
   const stray = pathsOutsideToolRoot(files);
   if (stray.length > 0) {
     log.error({ ...context, path: stray[0] }, "[e2b] refused to write a tool file outside the tools root");
-    return blank;
+    return blankToolOutcome(plan, "path-refused");
   }
 
   try {
@@ -152,24 +152,47 @@ export async function executeToolRun(
     await Promise.all(Object.entries(files).map(([path, content]) => sandbox.files.write(path, content)));
   } catch (err) {
     log.warn({ ...context, err }, "[e2b] could not materialise a tool into the sandbox");
-    return blank;
+    return blankToolOutcome(plan, "materialise-failed");
   }
 
-  // The limit goes on BEFORE the command. If it cannot be applied the run
-  // still happens — deliberately — but it is reported as unverified, because
-  // the alternative is a run that silently had more reach than was approved.
+  // The limit goes on BEFORE the command, and the command does not run
+  // without it.
+  //
+  // This was the other way round until 2026-12-05: a failed update let the run
+  // proceed and reported it as "unverified". A live build then showed what
+  // that costs. The egress update was refused (a malformed allowlist, see
+  // NetworkSetting.denyOut), so a tool the user had approved for
+  // api.themoviedb.org ran with the sandbox's full network — and the only
+  // trace was a warn row on the receipt, after the fact. An approval is a
+  // limit the user agreed to, not a preference: if it cannot be applied, the
+  // honest outcome is that nothing runs.
   let networkEnforced = false;
   try {
     await sandbox.updateNetwork(plan.network);
     networkEnforced = true;
   } catch (err) {
-    log.warn(
+    log.error(
       { ...context, err },
-      "[e2b] could not apply a tool's network limits — run will be reported as unverified",
+      "[e2b] refused to run a tool whose approved network limits could not be applied",
     );
   }
 
-  let out: ToolRunOutcome = { ...blank, ran: true, networkEnforced };
+  const refused = blankToolOutcome(plan, "network-refused");
+  if (!networkEnforced) {
+    // The restore still runs: the update is atomic, so nothing should have
+    // changed, but putting the sandbox back is cheap and assuming is not.
+    try {
+      await sandbox.updateNetwork(plan.restore);
+    } catch (err) {
+      log.error({ ...context, err }, "[e2b] could not restore the sandbox network after a refused tool run");
+      return { ...refused, restoreFailed: true };
+    }
+    return refused;
+  }
+
+  // Past this point the run happened, so there is no reason it did not.
+  const { notRunReason: _unused, ...ranBlank } = refused;
+  let out: ToolRunOutcome = { ...ranBlank, ran: true, networkEnforced };
   try {
     const r = await sandbox.commands.run(plan.command, {
       timeoutMs: plan.timeoutMs,
