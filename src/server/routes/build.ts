@@ -81,7 +81,7 @@ import { findBrokenImports, formatBrokenImports } from "../../verify/import-grap
 import { findArchitectureGaps, formatArchitectureGaps, type ArchitectureKind } from "../../verify/architecture.js";
 import { findFrameworkGaps, formatFrameworkGaps, tallyFrameworkGaps } from "../../verify/framework-rules.js";
 import { findPaymentGaps, formatPaymentGaps, tallyPaymentGaps } from "../../verify/payment-rules.js";
-import { auditRepairInstruction, describeRepair, formatFilesForRepair, judgeRepair, planAuditRepair, repairStatusLine, whyNoRepair, MAX_REPAIR_BATCHES, type RepairOutcome } from "../../verify/audit-repair.js";
+import { auditRepairInstruction, describeRepair, formatFilesForRepair, judgeRepair, planAuditRepair, repairStatusLine, shouldCorrectTypes, typesDecideOutcome, whyNoRepair, MAX_REPAIR_BATCHES, type RepairOutcome, type RepairTypeCheck } from "../../verify/audit-repair.js";
 import { BuildEventRecorder } from "../build-events.js";
 import { projectOutcome } from "../../verify/outcome-projection.js";
 import {
@@ -5174,9 +5174,103 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
         } else {
           writeApplied = true;
           recorder.record({ type: "repair/applied", kind: "completion-audit" });
-          const typesAfter = await runTypeCheck(projectId).catch(() => null);
+          let typesAfter = await runTypeCheck(projectId).catch(() => null);
 
-          const auditedAfter = await auditCompletion({
+          // ── ONE correction pass, and this is why it exists ──────────────
+          // Measured 2026-12-05 on two live builds: BOTH ended
+          // `outcome=reverted-types attempted=5 fixed=0` and
+          // `attempted=2 fixed=0`. The repair wrote code, its own types came
+          // back red, the loop reverted and stopped — WITHOUT ever showing the
+          // repair what was wrong with it. No engineer works that way, and
+          // `GateResult.reason` exists above for exactly this observation:
+          // "an agent can only repair what it can observe".
+          //
+          // Bounded at one extra dispatch, in the same batch, against the same
+          // cost guard — the same shape as the gateway's max_tokens correction:
+          // it costs one corrected request, not a dead repair. If it is still
+          // red afterwards the revert happens as before, so the worst case is
+          // one dispatch worse than today and the best case is the difference
+          // between a loop that fixes things and one that only tries.
+          const asRepairCheck = (g: typeof typesAfter): RepairTypeCheck | null =>
+            g === null ? null : { ok: g.ok, ...(g.unavailable ? { unavailable: true } : {}), issueCount: g.issues.length };
+
+          // Bound to a const so the messages below are known to exist:
+          // `typesAfter` is reassigned by the correction, so it cannot narrow.
+          const redTypes = shouldCorrectTypes({
+            typesWereGreen: typesBefore?.ok === true,
+            typesAfter: asRepairCheck(typesAfter),
+          })
+            ? typesAfter
+            : null;
+
+          if (redTypes !== null) {
+            const errText = redTypes.issues.map((i) => `${i.source}: ${i.message}`).join("\n");
+            logger.info(
+              { sessionId, batch: repairBatches, errors: redTypes.issues.length },
+              "[build] audit repair broke types — one correction pass before reverting",
+            );
+            server?.thinking(sessionId, {
+              sessionId,
+              text: "My fix had type errors. Correcting them before I keep it…",
+            });
+            try {
+              const correction = await dispatcher.dispatch({
+                agentType: "fix",
+                usageCategory: "build",
+                provider,
+                task: {
+                  description:
+                    "Your previous change introduced TypeScript errors. Fix ONLY these errors. " +
+                    "Do not redesign anything, do not revert your change, and do not touch files " +
+                    "unrelated to these messages — the change itself was wanted, only it does not " +
+                    "compile.\n\nTYPE ERRORS\n" + errText +
+                    "\n\nThe project as it stands:\n\n" + formatFilesForRepair(allFiles),
+                  outputFormat: "code",
+                },
+                sessionId,
+                userId,
+                projectId,
+                enableTools: false,
+                costGuard: { cumulativeUsd: cumulativeCostUsd, maxUsd: MAX_BUILD_COST_USD },
+              });
+              repairCost += correction.costUsd ?? 0;
+              cumulativeCostUsd += correction.costUsd ?? 0;
+
+              const corrected: string[] = [];
+              for (const file of parseFilesFromContent(correction.content ?? "")) {
+                if (file.code.trim().length > 0 && !isTemplateOwnedFile(file.path)) {
+                  allFiles[file.path] = file.code;
+                  corrected.push(file.path);
+                  if (!written.includes(file.path)) written.push(file.path);
+                }
+              }
+              if (corrected.length > 0 && await applyRepairWriteToSandbox("completion-audit", corrected)) {
+                typesAfter = await runTypeCheck(projectId).catch(() => null);
+                logger.info(
+                  { sessionId, batch: repairBatches, typesOk: typesAfter?.ok ?? null },
+                  "[build] audit repair correction applied",
+                );
+              }
+            } catch (err) {
+              // A failed correction is not a failed build: the revert below is
+              // still the outcome, exactly as it was before this existed.
+              logger.warn({ sessionId, err }, "[build] audit repair correction could not run");
+            }
+          }
+
+          // A re-audit cannot change a verdict that types already decided —
+          // `judgeRepair` returns "reverted-types" whatever it says — so do not
+          // pay for one. Both live builds above bought that audit and threw it
+          // away with the repair.
+          const typesDecidedIt = typesDecideOutcome({
+            typesWereGreen: typesBefore?.ok === true,
+            typesAfter: asRepairCheck(typesAfter),
+          });
+
+          // `costUsd: 0` matters: this stands in for an audit that was never
+          // run, and `repairCost` adds `after.costUsd` below. Reusing `before`
+          // as-is would charge the first audit a second time.
+          const auditedAfter = typesDecidedIt ? { ...before, costUsd: 0 } : await auditCompletion({
             dispatcher,
             criteria: before.criteria,
             files: allFiles,

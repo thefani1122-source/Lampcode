@@ -6454,3 +6454,57 @@ Still true and worth saying in the UI: Vite only exposes `VITE_`-prefixed variab
 browser, so a bare `TMDB_API_KEY` reaches the generated app's Node backend only. That is the
 correct posture — an API key does not belong in a browser bundle — but it means a generated app
 has to call such an API from its own backend.
+
+## 2026-12-05 — The audit repair loop fires, and fixed nothing. Why.
+
+The loop was already built (`src/verify/audit-repair.ts` + the batch loop in `build.ts`):
+bounded batches, rollback snapshots, an independent re-audit, and `build_outcome.auditRepair`.
+Two live builds show it firing — and achieving nothing, the same way both times:
+
+```
+TMDB      audit proven=0 unverified=3 contradicted=2 of=5
+          audit repair batch=1/3 outcome=reverted-types attempted=5 fixed=0 remaining=5 cost=$0.1007
+dead-code audit proven=0 unverified=0 contradicted=2 of=2
+          audit repair batch=1/3 outcome=reverted-types attempted=2 fixed=0 remaining=2 cost=$0.0799
+```
+
+`outcome=reverted-types` means the repair wrote code, the repair's own types came back red, and
+the loop reverted and stopped — **without ever showing the repair what was wrong with it.** That
+is not a model unable to fix a type error; it is a loop that never asked. `GateResult.reason`
+already carries this exact lesson from 2026-11-29: *"it then attempted a blind fix, broke
+compilation and reverted — a wasted round that the cause alone would have prevented"*, and
+*"an agent can only repair what it can observe"*.
+
+**Fix 1 — one correction pass.** When a repair turns green types red and there is at least one
+readable message, the messages go back with one more `fix` dispatch, in the same batch, against
+the same cost guard: *"Fix ONLY these errors. Do not redesign anything, do not revert your
+change"*. Still red afterwards and the revert happens exactly as before, so the worst case is one
+dispatch worse than today. Three conditions, each for a reason, and each with a canary: types must
+have been GREEN before (pre-existing errors are not this repair's to rewrite), red NOW, and
+carrying at least one MESSAGE (a retry with nothing to show is the wasted round above).
+
+**Fix 2 — stop paying for an audit that cannot change the answer.** The loop ran the full
+`auditCompletion` over every file even when types were already red, and `judgeRepair` returns
+`reverted-types` whatever that audit says. Both builds above bought one and threw it away with the
+revert. The skipped audit stands in as `{ ...before, costUsd: 0 }` — reusing `before` as-is would
+have charged the first audit twice, since `repairCost += after.costUsd` follows.
+
+Both decisions are pure and exported (`shouldCorrectTypes`, `typesDecideOutcome`) rather than
+inline in a 5,000-line route, and are deliberately NOT the same predicate: a repair with red types
+and no readable messages cannot be corrected, but its verdict is still settled.
+
+**Also found in the same logs: bite #18 had a third call site nobody fixed.**
+`dispatcher.ts:60` carried its own `const WORKSPACE_BASE = join(process.cwd(), "workspace")`.
+Railway runs the app from a read-only `/app`, so every transcript write failed —
+`[dispatcher] Failed to persist full tool-loop transcript: ENOENT ... '/app/workspace/.sessions/
+<id>/agents/audit/<task>.md'` on every single dispatch. No tool-loop transcript has ever been
+kept on the host this actually runs on. It now imports the resolved base from
+`server/workspace-base.ts` like the two routes do.
+
+Suite 4091 → 4101. Three canaries red.
+
+**Still open, and the most visible of all: `page=fail` on BOTH builds** —
+`honest-status ... status=completed page=fail types=pass`. The preview render gate failed and the
+build still reported `completed`. Alongside it, `Backend start check could not run — the sandbox
+did not answer a probe for a backend entrypoint`. That is why the preview was blank, and it is the
+next thing to chase.

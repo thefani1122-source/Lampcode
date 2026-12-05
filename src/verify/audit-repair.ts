@@ -161,6 +161,67 @@ export type RepairOutcome = "kept" | "reverted-types" | "reverted-worse" | "no-f
  *    requirement that WAS proven and no longer is means the repair broke
  *    something that worked, and that is a different thing.
  */
+/**
+ * What a typecheck said about a repair, in the only terms these two decisions
+ * need. Kept separate from `GateResult` so this module stays free of the
+ * sandbox graph (CLAUDE.md bite #9) and both rules can be covered by cases.
+ */
+export type RepairTypeCheck = {
+  ok: boolean;
+  /** The gate could not run. Not the same as red — see judgeRepair. */
+  unavailable?: boolean;
+  /** How many messages there are to hand back. Zero means nothing to show. */
+  issueCount: number;
+};
+
+/** Types were green and this repair turned them red. */
+function repairBrokeTypes(typesWereGreen: boolean, after: RepairTypeCheck | null): boolean {
+  return typesWereGreen && after !== null && after.unavailable !== true && !after.ok;
+}
+
+/**
+ * Give the repair its own type errors and one chance to fix them?
+ *
+ * MEASURED 2026-12-05, two live builds, both the same: `outcome=reverted-types
+ * attempted=5 fixed=0` and `attempted=2 fixed=0`. The repair wrote code, its
+ * types came back red, and the loop reverted and stopped — without ever showing
+ * the repair what was wrong. That is not a model that cannot fix its own type
+ * error; it is a loop that never asked.
+ *
+ * Three conditions, each for its own reason:
+ *  - types were GREEN before, or red types are not this repair's doing and
+ *    handing them over invites it to "fix" pre-existing errors it was not sent
+ *    to touch;
+ *  - types are red NOW, since there is otherwise nothing to correct;
+ *  - there is at least one MESSAGE, because a correction pass with no errors to
+ *    show is a blind retry, which this repo has already measured as a wasted
+ *    round (`GateResult.reason`, 2026-11-29).
+ */
+export function shouldCorrectTypes(opts: {
+  typesWereGreen: boolean;
+  typesAfter: RepairTypeCheck | null;
+}): boolean {
+  return repairBrokeTypes(opts.typesWereGreen, opts.typesAfter) && opts.typesAfter!.issueCount > 0;
+}
+
+/**
+ * Is the outcome already settled by types alone, making a re-audit waste?
+ *
+ * `judgeRepair` returns "reverted-types" whenever a repair turned green types
+ * red, whatever the re-audit says — so running that audit buys a number nobody
+ * reads and throws it away with the revert. Both live builds paid for one.
+ *
+ * Deliberately NOT the same predicate as `shouldCorrectTypes`: a repair with
+ * red types and no readable messages cannot be corrected, but its verdict is
+ * still decided.
+ */
+export function typesDecideOutcome(opts: {
+  typesWereGreen: boolean;
+  typesAfter: RepairTypeCheck | null;
+}): boolean {
+  return repairBrokeTypes(opts.typesWereGreen, opts.typesAfter);
+}
+
 export function judgeRepair(opts: {
   typesWereGreen: boolean;
   typesAreGreen: boolean | null;

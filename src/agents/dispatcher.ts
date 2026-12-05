@@ -55,9 +55,18 @@ import type { RenderReport } from "../verify/render.js";
 import type { Exchange } from "../verify/http-shape.js";
 import type { JourneyReport, JourneyStep } from "../verify/journey.js";
 import type { Checkpoint } from "../verify/checkpoints.js";
+import { WORKSPACE_BASE } from "../server/workspace-base.js";
 
-// Workspace root: one directory per project
-const WORKSPACE_BASE = join(process.cwd(), "workspace");
+// Workspace root: one directory per project.
+//
+// Resolved by `workspace-base.ts`, NOT by `join(process.cwd(), "workspace")`.
+// That is what stood here, and it is the hard-coded shape CLAUDE.md bite #18
+// records: Railway runs the app from a read-only `/app`, so every write under
+// it fails. Both build routes were fixed in 2026-11; this file was missed, and
+// the cost showed up in the live logs of 2026-12-05 as
+// `[dispatcher] Failed to persist full tool-loop transcript: ENOENT ... open
+// '/app/workspace/.sessions/<id>/agents/audit/<task>.md'` on EVERY dispatch —
+// so no transcript was ever kept for triage, on the one host this runs on.
 
 // Max retries per tier before falling back to the next tier
 const RETRIES_PER_TIER = 2;

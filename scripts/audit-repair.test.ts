@@ -22,6 +22,8 @@ import {
   describeRepair,
   formatFilesForRepair,
   judgeRepair,
+  shouldCorrectTypes,
+  typesDecideOutcome,
   planAuditRepair,
   whyNoRepair,
 } from "../src/verify/audit-repair.js";
@@ -215,6 +217,44 @@ console.log("\n— the files —");
 // ── Whether to keep it ─────────────────────────────────────────────────────
 
 console.log("\n— the judgement —");
+// ── One correction pass before a revert ──────────────────────────────────────
+// Measured 2026-12-05: two live builds, both `outcome=reverted-types ... fixed=0`.
+// The repair wrote code, its types came back red, the loop reverted and stopped
+// — without ever showing the repair what was wrong with it.
+{
+  const green = { typesWereGreen: true };
+  ok("a repair that broke the compile gets its errors and one chance",
+     shouldCorrectTypes({ ...green, typesAfter: { ok: false, issueCount: 3 } }),
+     "reverting without showing the model the error is what made fixed=0 the normal outcome");
+  ok("a repair that compiles is not 'corrected'",
+     !shouldCorrectTypes({ ...green, typesAfter: { ok: true, issueCount: 0 } }));
+  ok("red types with NO readable message are not retried blind",
+     !shouldCorrectTypes({ ...green, typesAfter: { ok: false, issueCount: 0 } }),
+     "a retry with nothing to show is the wasted round GateResult.reason was added for");
+  ok("a gate that could not run is not treated as red",
+     !shouldCorrectTypes({ ...green, typesAfter: { ok: false, unavailable: true, issueCount: 4 } }),
+     "unavailable means unknown; spending a dispatch on unknown is how a build pays for nothing");
+  ok("nothing is corrected when the gate returned nothing at all",
+     !shouldCorrectTypes({ ...green, typesAfter: null }));
+  ok("types that were ALREADY red are not this repair's to fix",
+     !shouldCorrectTypes({ typesWereGreen: false, typesAfter: { ok: false, issueCount: 9 } }),
+     "handing over pre-existing errors invites a repair to rewrite files it was never sent to touch");
+
+  // The second decision: don't pay for an audit whose answer cannot matter.
+  ok("a verdict settled by types skips the re-audit",
+     typesDecideOutcome({ ...green, typesAfter: { ok: false, issueCount: 2 } }),
+     "judgeRepair returns reverted-types whatever that audit says, and both live builds bought one");
+  ok("and it is settled even when there is nothing to correct",
+     typesDecideOutcome({ ...green, typesAfter: { ok: false, issueCount: 0 } }) &&
+     !shouldCorrectTypes({ ...green, typesAfter: { ok: false, issueCount: 0 } }),
+     "the two rules are deliberately not the same predicate");
+  ok("a green repair still gets its re-audit",
+     !typesDecideOutcome({ ...green, typesAfter: { ok: true, issueCount: 0 } }),
+     "that audit is the only thing that can say the repair actually fixed anything");
+  ok("an unavailable gate does not settle anything",
+     !typesDecideOutcome({ ...green, typesAfter: { ok: false, unavailable: true, issueCount: 1 } }));
+}
+
 ok("a clean repair is kept", judgeRepair({
   typesWereGreen: true, typesAreGreen: true, provenBefore: 1, provenAfter: 3,
 }) === "kept");
