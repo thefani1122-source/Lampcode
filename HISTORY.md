@@ -6508,3 +6508,48 @@ Suite 4091 → 4101. Three canaries red.
 build still reported `completed`. Alongside it, `Backend start check could not run — the sandbox
 did not answer a probe for a backend entrypoint`. That is why the preview was blank, and it is the
 next thing to chase.
+
+## 2026-12-05 — The browser-render repair had never run on a Next.js build
+
+Found while chasing `page=fail` in the live logs. The render-repair loop chose its files inline:
+
+```ts
+if (allFiles["src/App.tsx"]) affected.add("src/App.tsx");
+for (const p of Object.keys(allFiles))
+  if (p.startsWith("src/") && errText.includes(basename(p))) affected.add(p);
+if (affectedFiles.length === 0) break;
+```
+
+That rule is React/Vite-shaped, and `DEFAULT_BUILD_FRAMEWORK` is **nextjs** (bite #10). A Next.js
+app has `app/page.tsx`, `app/layout.tsx`, `app/api/<name>/route.ts` and nothing under `src/`, so
+the set came back empty on the default build shape and the loop `break`ed out **after logging
+"Browser render issue — dispatching fix" and before dispatching anything.** The log says the
+repair ran; it never did, on the framework most builds use.
+
+What the live build reported, in order: `check_page` found
+`Console errors on load: Failed to load resource: ... 503 (Service Unavailable)`, the render
+repair selected nothing and bailed, and `honest-status` closed with `page=fail`. The user got a
+blank preview with no repair attempted.
+
+`src/verify/render-fix-targets.ts` now picks the targets, framework-agnostically and testably:
+files the error NAMES first (full path beats basename, and a basename shared by several routes —
+`page.tsx` in any Next.js app — identifies none of them and is skipped rather than dragging six
+unrelated routes into one dispatch), then the project's entry point from a candidate list
+covering the App Router, Vite and the Pages Router, so an unattributable console error still has
+somewhere to go. Baked files are excluded through an injected `isBaked` rather than importing
+`e2b-service.ts` (bite #9). Capped at six, because a render fix must return every file it is given
+COMPLETE — an unbounded list is an unbounded output.
+
+An empty result no longer breaks silently: it logs that no file could be attributed and says a
+blind fix was deliberately not dispatched.
+
+Suite 4101 → 4119. Four canaries red, and the baked-file one found a weak FIXTURE first: the
+Next.js sample had no baked *source* file, so `isSourceFile` was doing that exclusion's work by
+accident and the canary stayed green. `next.config.ts` was added, plus a case where the error
+names it.
+
+**Also in those logs, not fixed:** `[e2b] could not hide the Vite error overlay —
+path '/home/user/app/index.html' does not exist`, on every write to a Next.js sandbox.
+`hideViteOverlay` runs from `patchSandboxTypeShims` with no framework check, and Next.js has no
+`index.html`. Harmless — it is caught and logged — but it is noise on every write and the next
+thing to tidy here.

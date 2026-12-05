@@ -81,6 +81,7 @@ import { findBrokenImports, formatBrokenImports } from "../../verify/import-grap
 import { findArchitectureGaps, formatArchitectureGaps, type ArchitectureKind } from "../../verify/architecture.js";
 import { findFrameworkGaps, formatFrameworkGaps, tallyFrameworkGaps } from "../../verify/framework-rules.js";
 import { findPaymentGaps, formatPaymentGaps, tallyPaymentGaps } from "../../verify/payment-rules.js";
+import { pickRenderFixFiles } from "../../verify/render-fix-targets.js";
 import { auditRepairInstruction, describeRepair, formatFilesForRepair, judgeRepair, planAuditRepair, repairStatusLine, shouldCorrectTypes, typesDecideOutcome, whyNoRepair, MAX_REPAIR_BATCHES, type RepairOutcome, type RepairTypeCheck } from "../../verify/audit-repair.js";
 import { BuildEventRecorder } from "../build-events.js";
 import { projectOutcome } from "../../verify/outcome-projection.js";
@@ -4501,13 +4502,24 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
             break;
           }
 
-          const affected = new Set<string>();
-          if (allFiles["src/App.tsx"] !== undefined) affected.add("src/App.tsx");
-          for (const p of Object.keys(allFiles)) {
-            if (p.startsWith("src/") && errText.includes(p.split("/").pop() ?? "")) affected.add(p);
+          // Framework-agnostic on purpose. This used to look only for
+          // `src/App.tsx` and paths under `src/`, and the DEFAULT build shape is
+          // Next.js (bite #10), whose files live under `app/` — so the set came
+          // back empty and this loop broke out without ever dispatching. The
+          // browser-render repair had never run on a Next.js build.
+          const targets = pickRenderFixFiles({
+            files: allFiles,
+            errText,
+            isBaked: isTemplateOwnedFile,
+          });
+          if (targets.length === 0) {
+            logger.warn(
+              { sessionId, projectId, errText: errText.slice(0, 200) },
+              "[build] render issue found but no file could be attributed to it — not dispatching a blind fix",
+            );
+            break;
           }
-          const affectedFiles = Object.entries(allFiles).filter(([p]) => affected.has(p));
-          if (affectedFiles.length === 0) break;
+          const affectedFiles = targets.map((p) => [p, allFiles[p] as string] as const);
 
           const fixDesc =
             `The generated app has a RUNTIME RENDER problem in the browser (not a type error, not a crash on the backend). ` +
@@ -4525,7 +4537,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
               task: {
                 description: fixDesc,
                 requirements: [
-                  `Output the COMPLETE corrected file for each of: ${[...affected].join(", ")}.`,
+                  `Output the COMPLETE corrected file for each of: ${targets.join(", ")}.`,
                   "Fix ONLY what's causing the reported browser error — do not change unrelated logic.",
                   "Use the exact format: ```filename:<path> for each file.",
                 ],
@@ -4537,7 +4549,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
             });
             cumulativeCostUsd += fix.costUsd;
             for (const f of parseFilesFromContent(fix.content)) {
-              if (affected.has(f.path)) { allFiles[f.path] = f.code; fixedCount++; repaired.push(f.path); }
+              if (targets.includes(f.path)) { allFiles[f.path] = f.code; fixedCount++; repaired.push(f.path); }
             }
           } catch (fixErr) {
             logger.error({ sessionId, fixErr }, "Browser-render fix dispatch failed");
