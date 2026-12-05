@@ -1121,7 +1121,15 @@ export const SELF_AUTHORED_TOOLS: ToolDefinition[] = [
     name: "author_tool",
     description:
       "Write a small tool for a job none of your tools and no installed skill can do, when the job " +
-      "will come up again. Declare what it may touch FIRST: `capabilities.network` is a list of exact " +
+      "will come up again. Two jobs this exists for, in order of value:\n" +
+      "(1) A capability that would otherwise need a third-party integration the user has to connect and " +
+      "pay for. A small client for that API — declaring its host, and the NAME of a credential the user " +
+      "has already stored — is usually a better answer than telling them to buy one. The build pauses " +
+      "for their approval before such a tool ever runs.\n" +
+      "(2) Understanding THIS codebase. A script that maps, counts or traces something `read_file` and " +
+      "`search_code` cannot answer in one pass, so a later build asks the question instead of reading " +
+      "the same files again.\n" +
+      "Declare what it may touch FIRST: `capabilities.network` is a list of exact " +
       "hosts ([] for none), `capabilities.secrets` is a list of credential NAMES — never values, never " +
       "a token you were shown — and `capabilities.writes` is \"scratch\" or \"none\".\n" +
       "It is tested before it is saved, with no network and no credentials, on a fixture the test " +

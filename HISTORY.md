@@ -6215,3 +6215,53 @@ second implementation.
 The real client has never run this code: `updateNetwork` on a running sandbox, the absolute-path
 `files.write`, and the `tsx` invocation are typed-and-faked, not executed. That needs a real
 build.
+
+## 2026-12-05 — The point of the feature, written where the model reads it; and a probe that needs no build
+
+The owner named what this feature is FOR, which changes what "complete" means. The goal is to
+replace **tool-based MCP integrations a user has to connect and pay for separately** — not video
+or media models — and, second, to let the agent build whatever helps it **understand code**.
+
+Measured against that goal, the mechanism was complete and the *guidance* was not.
+`author_tool`'s description said when a tool is allowed ("a job none of your tools can do, when
+it will come up again") but never said what it is for. With MCP tools sitting in the same tool
+list, the likely behaviour was the wrong one: tell the user to connect an integration. Both cases
+are now named in the description, in order of value, with the approval gate named in the same
+breath as the capability — naming a capability without its gate is how a model learns to promise
+something it cannot do. Four cases assert they stay there.
+
+### The secret path was more complete than the doc said
+
+Checked rather than assumed: `POST /api/projects/:id/env` already encrypts a value (AES-256-GCM)
+into `project_env_vars` behind an owner check, and `resolveSecrets` reads that project's rows
+across **every** environment — so a key stored through the route that exists IS found by a tool
+declaring its name. The remaining gap is a labelled field in `vibe-coder-suite`, i.e. frontend
+only. `docs/self-evolving-tools.md` §6 corrected; it had implied backend work remained.
+
+### `allowOut` takes a domain — which is why this is an allowlist
+
+From the installed types: *"Each entry can be a CIDR block, a bare IP address, or a domain name
+(e.g. "example.com", "*.example.com")"*, while `denyOut` says *"Domain names are not supported for
+deny rules."* So a manifest's `capabilities.network` is enforceable exactly as written, with no
+resolving step of ours — and a denylist was never an option, which settles a question the design
+answered by instinct.
+
+### `scripts/probe-self-tool-sandbox.ts`
+
+Three claims remained typed-only: `updateNetwork` on a RUNNING sandbox actually biting, a domain
+in `allowOut` being honoured while an unnamed host stays blocked, and an absolute-path
+`files.write` plus the `tsx` entry. A full build proves them but costs LLM money on a pre-launch
+budget; this probe proves them with **no LLM, no build, no database write** — one short-lived
+sandbox and a few commands, killed in a `finally`.
+
+It is short because of yesterday's seam: it drives `parseToolManifest` → `planToolRun` →
+`executeToolRun` with the REAL sandbox where the test passes a fake, and imports nothing from
+`e2b-service.ts` (bite #9). It also checks the **baseline** first — that the sandbox can reach
+the internet before any limit is applied — because without that, a blocked request afterwards is
+not evidence of anything.
+
+Not in `npm test`: it needs a key and spends a little. With no `E2B_API_KEY` it prints that
+nothing was probed and nothing was spent, and exits 2. Run here, it did exactly that.
+
+Suite 4072 → **4076, 0 failing**; typecheck 0; build clean. Still unrun: the probe itself, for
+want of a key in this container.

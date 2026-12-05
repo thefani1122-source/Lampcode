@@ -95,6 +95,14 @@ written out IN FULL (an omitted field is cleared, not kept), and it must run in 
 a sandbox left with egress denied breaks the next `npm install` in the same build, which is
 almost untraceable back to here.
 
+Also read from the installed types on 2026-12-05, because the manifest's host list depends on it:
+`allowOut` takes a **domain**, not only a CIDR — *"Each entry can be a CIDR block (e.g.
+\"8.8.8.8/32\"), a bare IP address (e.g. \"8.8.8.8\"), or a domain name (e.g. \"example.com\",
+\"*.example.com\")"*. So a manifest's `capabilities.network` can be enforced as the model wrote
+it, with no resolving step of our own. `denyOut` is the asymmetric half: *"Domain names are not
+supported for deny rules."* — which is why this design is an allowlist and could not be a
+denylist.
+
 Two limits of it, stated because they are real: the setting is SANDBOX-wide, so while a tool
 runs with egress denied nothing else in that sandbox can reach the network either (tool runs are
 sequential within a turn, and the timeout is capped at 120s to keep the window short); and if the
@@ -313,7 +321,8 @@ Named so that nobody has to read the code to find out.
 | Not built | Consequence today |
 |---|---|
 | The **ephemeral** path of §3.6 | v1 implements only the promoted path: a tool must pass its self-test and be saved before `run_tool` will touch it. Case A still works end to end, because authoring and running happen in the same build. What is missing is the one-off whose test cannot be written. |
-| The **secret-entry UI** of §3.5 | The runner reads the value from `project_env_vars` and injects it, which is the whole mechanism; what is missing is a field in the product that puts it there for THIS purpose. Until then a declared secret reports as missing, by name, with the instruction never to ask for it in chat. |
+| The **secret-entry field** of §3.5, in the FRONTEND only | Checked 2026-12-05: the backend path is already complete and owner-guarded — `POST /api/projects/:id/env` encrypts a value (AES-256-GCM) into `project_env_vars`, and `resolveSecrets` in `self-tools.ts` reads that project's rows across every environment, so a key stored through the existing route IS found by a tool that declares its name. What is missing is only a field in `vibe-coder-suite` that sends it, labelled for this purpose. Until then a declared secret reports as missing, by name, with the instruction never to ask for it in chat. |
+| A **live run** of a network tool | Its self-test runs with the internet off by design, so the first real call is the first proof that the client works. `scripts/probe-self-tool-sandbox.ts` measures the sandbox's side of that (egress on a running sandbox, a domain in `allowOut`, the `tsx` entry) with no LLM and no build — one short sandbox, about a minute. It needs `E2B_API_KEY` and exits without spending anything when there is none. |
 | **`npm install`** at author time | A tool may use only what the template ships. Deliberate: a tool that needs a package needs a supply chain, which is a separate decision. |
 | **Firecracker verification** (§2) | Unchanged, and still required before launch. |
 | A run against a **real sandbox** | The sequence — limit applied before the command, restore in a `finally`, a path outside the tools root refused, a non-zero exit read as a result, a timeout told apart from a crash — is covered against a FAKE sandbox (`src/verify/tool-run-exec.ts`, driven in `scripts/self-tools.test.ts` §19), which is why it lives apart from `e2b-service.ts`. What a fake cannot prove is that the real client behaves as its types say: `updateNetwork` on a running sandbox, an absolute-path `files.write`, and the `tsx` invocation have never executed live. That needs a real build, which is real money. |

@@ -586,6 +586,22 @@ const parsed = (over: Record<string, unknown> = {}): ToolManifest => {
   ok("a failed self-test is counted, so a build that tried and could not is not silent",
      /ctx\.selfTools\.testFailed \+= 1/.test(wiring));
 
+  // The feature's PURPOSE, stated where the model will actually read it. The
+  // mechanism being complete is not the same as the model knowing what it is
+  // for: without these two cases named, the likely behaviour is to tell the
+  // user to connect a paid integration instead of writing a client for it.
+  const defs = readFileSync("src/agents/tools.ts", "utf-8");
+  const authorDesc = defs.slice(defs.indexOf('name: "author_tool"'), defs.indexOf('name: "run_tool"'));
+  ok("author_tool names replacing a paid third-party integration as a reason to write a tool",
+     /third-party integration/.test(authorDesc) && /pay for/.test(authorDesc));
+  ok("and says the user approves such a tool before it runs, in the same breath",
+     /pauses[\s\S]{0,80}approval/.test(authorDesc),
+     "naming the capability without naming the gate is how a model learns to promise something it cannot do");
+  ok("author_tool names understanding this codebase as the other reason",
+     /Understanding THIS codebase/.test(authorDesc) && /search_code/.test(authorDesc));
+  ok("and a credential is still only ever a NAME in that guidance",
+     /NAME of a credential/.test(authorDesc) && !/paste/i.test(authorDesc));
+
   const build = readFileSync("src/server/routes/build.ts", "utf-8");
   ok("the tracker reaches the stored outcome",
      /selfTools: result\.selfTools/.test(build));
