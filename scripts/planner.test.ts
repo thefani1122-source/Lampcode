@@ -177,10 +177,61 @@ check("malformed JSON is refused", parsePlan("{not json at all"), null);
 check("empty output is refused", parsePlan(""), null);
 check("prose with no JSON is refused", parsePlan("I think you should start with the types."), null);
 check(
-  "a plan with no files is refused",
+  "a plan with neither files nor approach is refused",
   parsePlan(JSON.stringify({ summary: "x", files: [] })),
   null,
 );
+
+// ── A read-only request plans NO files, and that is a complete plan ──────────
+// This cost a real build on 2026-12-05. "Find the dead code and report it"
+// produced valid JSON whose summary said only findings would be reported and
+// nothing deleted — correct for the task — and `parsePlan` threw it away for
+// having an empty `files` array. The build then ran with no plan and the user
+// was shown a PARTIAL delivery for a prompt the model had understood.
+{
+  const auditApproach = [
+    "SCREENS: no screen changes — this is an audit of the existing app.",
+    "VERIFICATION: list each unused file with the evidence that nothing imports it.",
+  ];
+  const audit = parsePlan(JSON.stringify({
+    summary: "Audit the existing app for dead code and report verified findings only.",
+    files: [],
+    approach: auditApproach,
+  }), { requireApproach: true });
+  check("a read-only plan with no files is VALID", audit !== null, true);
+  check("and it keeps its approach", audit?.approach?.length ?? 0, 2);
+  check("and reports no files, rather than inventing one", audit?.files.length ?? -1, 0);
+
+  const prompt = audit ? formatPlanForPrompt(audit) : "";
+  check(
+    "the build prompt says no file changes are needed, in words",
+    /NO file changes/.test(prompt) && /read-only task/.test(prompt),
+    true,
+  );
+  check(
+    "and never prints an empty file-decomposition block",
+    /Suggested file decomposition/.test(prompt),
+    false,
+  );
+  check(
+    "and tells the builder not to edit files to satisfy the plan",
+    /Do not write or edit files to satisfy the plan/.test(prompt),
+    true,
+  );
+}
+
+// The converse still holds: a plan WITH files prints its decomposition.
+{
+  const withFiles = parsePlan(JSON.stringify({
+    summary: "x",
+    files: [{ path: "src/App.tsx", purpose: "shell" }],
+    approach: ["SCREENS: one view"],
+  }));
+  const prompt = withFiles ? formatPlanForPrompt(withFiles) : "";
+  check("a plan with files still prints its decomposition",
+    /Suggested file decomposition/.test(prompt) && /src\/App\.tsx/.test(prompt), true);
+  check("and does not claim the task is read-only", /NO file changes/.test(prompt), false);
+}
 check(
   "a plan whose only files are template-owned is refused",
   parsePlan(JSON.stringify({ summary: "x", files: [{ path: "src/styles.css", purpose: "styles" }] })),

@@ -1971,7 +1971,11 @@ export async function runFastBuild(
           });
         server?.emitToRoom(sessionId, "build:preview_log", {
           sessionId,
-          line: `Plan: ${buildPlan.files.length} file(s) — ${buildPlan.summary}`,
+          // A read-only plan has no files, and "Plan: 0 file(s)" reads like a
+          // planner that failed rather than one that decided correctly.
+          line: buildPlan.files.length > 0
+            ? `Plan: ${buildPlan.files.length} file(s) — ${buildPlan.summary}`
+            : `Plan: no file changes needed — ${buildPlan.summary}`,
         });
       } else {
         // A file list alone is not a product plan. Continue so the user still

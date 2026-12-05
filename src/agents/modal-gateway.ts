@@ -402,12 +402,24 @@ function toAnthropicStopReason(finishReason: string | undefined): string | undef
 /**
  * The reasoning field for this model, honouring anything learned at runtime.
  *
- * `off` omits it; `none` sends it explicitly. A model that has already refused
- * tools over reasoning is pinned to "none" whatever the config says, because
- * the alternative is a build that cannot call a single tool.
+ * `off` omits it; `none` sends it explicitly.
+ *
+ * **The pin is TOOLS-shaped, so it only applies to a request carrying tools.**
+ * A model that refused tools-with-reasoning is pinned to "none", because the
+ * alternative is a build that cannot call a single tool. But the provider's own
+ * refusal names its cause — *"Function tools with reasoning_effort are not
+ * supported"* — and a request with NO tools was never what it objected to.
+ *
+ * This mattered: the pin is per-model and per-process, so one refusal inside the
+ * agent loop also silenced the PLANNING pass, which deliberately sends no tools
+ * (`build-planner.ts`) and is the single most reasoning-dependent step in the
+ * system. Measured live on 2026-12-05: every dispatch logged
+ * `[reasoning] via=none chunks=0` — the planner included. Turning reasoning
+ * back on for the planner is now a one-variable change
+ * (`MODAL_REASONING_EFFORT`) instead of a code change, which is the point.
  */
-function reasoningField(modelName: string): Record<string, string> {
-  if (FORCE_REASONING_NONE.has(modelName)) return { reasoning_effort: "none" };
+function reasoningField(modelName: string, hasTools: boolean): Record<string, string> {
+  if (hasTools && FORCE_REASONING_NONE.has(modelName)) return { reasoning_effort: "none" };
   if (config.MODAL_REASONING_EFFORT === "off") return {};
   return { reasoning_effort: config.MODAL_REASONING_EFFORT };
 }
@@ -430,6 +442,10 @@ export async function* modalStream(req: GatewayRequest, overrideTimeoutMs?: numb
 
   const maxOutputTokens = req.maxTokens ?? config.LLM_MAX_OUTPUT_TOKENS;
   let maxTokensParam: MaxTokensParam = MAX_TOKENS_PARAM.get(modelName) ?? "max_tokens";
+  // Read once: this decides both whether tools are sent AND whether the
+  // tools-shaped reasoning pin applies. Deriving it twice is how the two
+  // drifted apart in the first place.
+  const hasTools = (req.tools?.length ?? 0) > 0;
 
   const body: Record<string, unknown> & { messages?: unknown[] } = {
     model: modelName,
@@ -453,8 +469,8 @@ export async function* modalStream(req: GatewayRequest, overrideTimeoutMs?: numb
     // swap carried it. Configurable now, still "low" by default so the GLM
     // behaviour above is unchanged; set MODAL_REASONING_EFFORT=off to send no
     // reasoning field at all.
-    ...reasoningField(modelName),
-    ...(req.tools && req.tools.length > 0 ? { tools: toOpenAiTools(req.tools) } : {}),
+    ...reasoningField(modelName, hasTools),
+    ...(hasTools ? { tools: toOpenAiTools(req.tools!) } : {}),
   };
 
   // Pace, don't react. A 429 arrives only once the window is already spent,
@@ -565,7 +581,7 @@ export async function* modalStream(req: GatewayRequest, overrideTimeoutMs?: numb
       correctedReasoning = true;
       FORCE_REASONING_NONE.add(modelName);
       delete body["reasoning_effort"];
-      Object.assign(body, reasoningField(modelName));
+      Object.assign(body, reasoningField(modelName, hasTools));
       logger.warn(
         { model: modelName },
         "Provider refused function tools with reasoning_effort — resending with 'none' and remembering it",

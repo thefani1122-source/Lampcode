@@ -6386,3 +6386,46 @@ content, which traces to an existing harness path at `src/server/routes/build.ts
 planning pass failed and the preview was blank, and `/api/discovery` returned
 `{trending, popular, topRated, upcoming, genres}` while the UI expected `{movies, genres}` — a
 mismatch the API-contract check reported as clean.
+
+## 2026-12-05 — A read-only request had no valid plan, and the planner was reasoning-blind
+
+Found while reading Railway's logs for the dead-code build, and neither cause was what the
+symptom suggested.
+
+**Symptom.** `[planner] could not validate a product blueprint` → `[build] product blueprint
+unverified — delivering preview as partial`, with reason *"unparseable or incomplete product
+blueprint"*. The obvious reading is that the model failed to plan.
+
+**It had not.** The log's own `contentHead` carried valid JSON whose summary read *"Existing
+Next.js movie app mein dead code aur unused files ki audit ki jayegi. Sirf verified findings
+report hongi; bina usage confirm kiye koi file delete nahi hogi."* — a correct plan for an audit,
+with labelled approach entries. `parsePlan` threw it away at `if (files.length === 0) return
+null;` ("A plan with no files is not a plan"), a rule written for "build me an app" prompts.
+
+So **every read-only request — an audit, a report, a review, a question about the project —
+could not have a valid plan.** The build then ran with no plan at all and the user was shown a
+PARTIAL delivery for a prompt the model had understood perfectly. It also explains the drift into
+a review-style answer: nothing told that build it was producing an app change.
+
+The gate now refuses only a plan carrying NEITHER files NOR approach. The original worry — that
+an empty file list becomes an empty "planned files" block in the build prompt — is handled where
+it belongs: `formatPlanForPrompt` states in words that the planner decided no file changes are
+needed, that the task is read-only, and that the builder must not write files to satisfy the plan.
+The planner's own prompt now says an empty `files` array is a complete, valid plan, because a
+model that believes the field is mandatory invents files to fill it — and a listed file reads as a
+file the build intends to write. `Plan: 0 file(s)` in the preview log became `Plan: no file
+changes needed`.
+
+**Second finding, same logs: reasoning was off on EVERY dispatch** — `[reasoning] via=none
+chunks=0 chars=0`, 40-plus times, including the planning pass. `reasoningField` applied
+`FORCE_REASONING_NONE` to every request for a model once ANY request had been refused, but the
+provider's refusal names its own cause: *"Function tools with reasoning_effort are not
+supported"*. A request with no tools was never what it objected to — and the planning pass
+deliberately sends no tools (`build-planner.ts:412`), while being the most reasoning-dependent
+step in the system. The pin is now tools-shaped, so turning reasoning back on for the planner is
+one variable (`MODAL_REASONING_EFFORT`) rather than a code change. The config value itself is
+redacted to an OAuth caller (`list-variables` returns `valuesRedacted: true`), so it is the
+owner's to set; the live logs are what proved it is currently off.
+
+Suite 4083 → 4091. Two canaries red: restoring the old files gate, and printing the file block
+unconditionally.

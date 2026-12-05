@@ -258,14 +258,27 @@ export function parsePlan(raw: string, options: ParsePlanOptions = {}): BuildPla
     if (files.length >= MAX_PLANNED_FILES) break;
   }
 
-  // A plan with no files is not a plan. Returning one would put an empty
-  // "planned files" block in the build prompt, which is worse than none.
-  if (files.length === 0) return null;
-
   const summary = typeof obj["summary"] === "string" ? obj["summary"].trim() : "";
   const approach = Array.isArray(obj["approach"])
     ? obj["approach"].filter((x): x is string => typeof x === "string" && x.trim() !== "")
     : [];
+
+  // A plan must carry SOMETHING the build can act on — but a file list is only
+  // the usual thing, not the definition of a plan. An audit, a report or an
+  // investigation legitimately plans to write NO files, and this gate used to
+  // throw such a plan away whole.
+  //
+  // Measured 2026-12-05: a "find the dead code and report it" build produced
+  // valid JSON whose own summary said *"only verified findings will be
+  // reported; no file will be deleted without confirming usage"* — a correct
+  // plan for the task. `files` was empty, so the plan was discarded, the build
+  // ran with no plan at all, and the user was shown a PARTIAL delivery for a
+  // prompt the model had understood perfectly. (HISTORY, 2026-12-05.)
+  //
+  // The original worry stands and is handled where it belongs: an empty file
+  // list must not become an empty "planned files" block in the build prompt.
+  // `formatPlanForPrompt` says so in words instead.
+  if (files.length === 0 && approach.length === 0) return null;
 
   if (options.requireApproach && approach.length === 0) return null;
   if (options.requireBlueprint && !hasCompleteProductBlueprint(approach)) return null;
@@ -307,11 +320,21 @@ export function formatPlanForPrompt(plan: BuildPlan): string {
     );
   }
 
-  lines.push(
-    "",
-    "Suggested file decomposition (add or adapt files required by the actual framework/project):",
-    ...plan.files.map((f, i) => `${i + 1}. ${f.path} — ${f.purpose}`),
-  );
+  if (plan.files.length > 0) {
+    lines.push(
+      "",
+      "Suggested file decomposition (add or adapt files required by the actual framework/project):",
+      ...plan.files.map((f, i) => `${i + 1}. ${f.path} — ${f.purpose}`),
+    );
+  } else {
+    // Stated, not omitted. A silent gap here reads as "the planner forgot the
+    // files" and invites the builder to invent some — which on a read-only
+    // request means editing an app the user only asked about.
+    lines.push(
+      "",
+      "The planning pass decided this request needs NO file changes — it is a read-only task (an audit, a report, an investigation). Answer it with findings from the real project. Do not write or edit files to satisfy the plan; if the work turns out to require a change, say so and ask first.",
+    );
+  }
   if (plan.outOfScope && plan.outOfScope.length > 0) {
     lines.push(
       "",
@@ -385,6 +408,7 @@ export async function planBuild(opts: {
     "- VISUAL: define the product-specific hierarchy, navigation, responsive layout and visual direction.",
     "- VERIFICATION: state observable outcomes that prove each screen and primary journey works.",
     "For an edit, keep the approach scoped to the requested change but still provide at least one substantive approach entry. A file list alone is never a valid plan.",
+    "If the request is READ-ONLY — an audit, a report, a review, an explanation, a question about the existing project — return an EMPTY files array and put the work in the approach. That is a complete, valid plan. Never invent files to fill the array: a listed file is read as a file this build intends to write.",
   );
 
   if (opts.shape) {
