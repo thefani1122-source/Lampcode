@@ -2932,6 +2932,66 @@ export async function restorePreviewForProject(
   return await createPreviewSandbox(sessionId, projectId, framework, files, onLog);
 }
 
+/**
+ * Re-write a running preview's `.env` and restart its dev server.
+ *
+ * WHY THIS EXISTS. `writePreviewEnv` runs exactly once, at sandbox CREATION
+ * (`createPreviewSandbox`), because env is only read at process startup. Every
+ * other path — `ensurePreviewForProject`'s reuse branch, a resumed snapshot, a
+ * follow-up build — keeps the sandbox it already has and never rewrites the
+ * file. So a key the user stored AFTER their first build never reached the
+ * running app at all, however many builds followed.
+ *
+ * Measured 2026-12-05: a build authored a TMDB client, the user was told a
+ * credential was needed, and the generated app still ran without it. The
+ * storage path was fine (`loadProjectEnvVars` is read by `writePreviewEnv`);
+ * the refresh was missing.
+ *
+ * It restarts the dev server on purpose. Writing `.env` alone changes nothing
+ * a running Vite or Node process can see, and a "stored" toast over an app that
+ * still cannot authenticate is worse than no toast.
+ *
+ * Returns what actually happened, so a caller can tell the user the truth:
+ * `"restarted"` the app is now running with the new value, `"no-sandbox"` there
+ * is nothing running yet and the next build will pick it up, `"failed"` the file
+ * was written but the restart did not come back up.
+ */
+export async function refreshProjectEnv(
+  projectId: string,
+  onLog?: PreviewLogCallback,
+): Promise<"restarted" | "no-sandbox" | "failed"> {
+  const sandbox = sandboxes.get(projectId);
+  if (!sandbox) return "no-sandbox";
+
+  const log = (line: string): void => {
+    onLog?.(line);
+    logger.debug({ projectId, line }, "[e2b:env-refresh]");
+  };
+  const framework = sandboxFrameworks.get(projectId) ?? "react";
+
+  try {
+    await writePreviewEnv(sandbox, projectId, log);
+    // Same restart shape as ensureDevServer: kill first so the new process
+    // cannot lose a race for the port against the old one.
+    const killPat = devKillPattern(framework);
+    await sandbox.commands.run(`pkill -f ${killPat} || true`, { timeoutMs: 10_000 }).catch(() => {});
+    await sandbox.commands
+      .run("pkill -f 'src/server/index' || true; pkill -f uvicorn || true", { timeoutMs: 10_000 })
+      .catch(() => {});
+    const devLog = makeDevLog(log, sandbox.sandboxId);
+    await startDevServer(sandbox, devLog.log, framework);
+    const ready = await waitForServerReady(previewUrlFor(sandbox, framework), framework);
+    if (!ready) {
+      logger.warn({ projectId }, "[e2b] env refreshed but the dev server did not come back up");
+      return "failed";
+    }
+    return "restarted";
+  } catch (err) {
+    logger.warn({ projectId, err }, "[e2b] could not refresh the preview environment");
+    return "failed";
+  }
+}
+
 export async function ensurePreviewForProject(
   projectId: string,
   onLog?: PreviewLogCallback,

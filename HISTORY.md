@@ -6429,3 +6429,28 @@ owner's to set; the live logs are what proved it is currently off.
 
 Suite 4083 → 4091. Two canaries red: restoring the old files gate, and printing the file block
 unconditionally.
+
+## 2026-12-05 — A stored key never reached the running app
+
+`writePreviewEnv` runs exactly once, in `createPreviewSandbox`. Every other path keeps the
+sandbox it already has: `ensurePreviewForProject`'s reuse branch, a resumed snapshot, every
+follow-up build. So a key the user stored AFTER their first build never reached the running app
+at all, however many builds followed — and the storage path was never the problem
+(`loadProjectEnvVars` is read by `writePreviewEnv`; the refresh was simply missing).
+
+Measured in the TMDB build: the build authored a client, told the user a credential was needed,
+and the generated app still ran without it. A credential the user typed, that the app then cannot
+authenticate with, is indistinguishable from a broken product.
+
+`refreshProjectEnv(projectId)` rewrites the `.env` and restarts the dev server — the restart is
+the point, since writing the file alone changes nothing a running Vite or Node process can see. It
+reuses `ensureDevServer`'s shape (pkill first so the new process cannot lose the port race) and
+returns `restarted` / `no-sandbox` / `failed` so a caller can say which happened. The three
+`/api/projects/:id/env` handlers call it, deliberately NOT awaited: a dev-server restart takes
+seconds and holding a PATCH open for it would make storing a key feel broken. The response carries
+`previewRefreshing: true`, and the panel's toast now says the preview is restarting.
+
+Still true and worth saying in the UI: Vite only exposes `VITE_`-prefixed variables to the
+browser, so a bare `TMDB_API_KEY` reaches the generated app's Node backend only. That is the
+correct posture — an API key does not belong in a browser bundle — but it means a generated app
+has to call such an API from its own backend.

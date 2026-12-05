@@ -16,8 +16,34 @@ import { requireAuth } from "../../auth/middleware.js";
 import { AppError } from "../middleware/error-handler.js";
 import { logger } from "../logger.js";
 import { encrypt, decrypt } from "../env-crypto.js";
+import { refreshProjectEnv } from "../../preview/e2b-service.js";
 
 export { encrypt, decrypt, type EncryptedValue } from "../env-crypto.js";
+
+/**
+ * Push a changed variable into the project's RUNNING preview.
+ *
+ * Stored-and-ignored was the actual bug: the preview's `.env` is written once
+ * at sandbox creation, so a key saved after the first build never reached the
+ * running app, however many builds followed. A credential the user typed, that
+ * the app then cannot authenticate with, is indistinguishable from a broken
+ * product.
+ *
+ * NOT awaited by the request. Restarting the dev server takes seconds, and
+ * holding a PATCH open for it would make storing a key feel broken instead. The
+ * response says a refresh was STARTED; the outcome goes to the log, and the
+ * preview reconnects on its own. `refreshProjectEnv` is safe when nothing is
+ * running — it reports `no-sandbox` and the next build writes the value anyway.
+ */
+function refreshPreviewInBackground(projectId: string, key: string, action: string): void {
+  void refreshProjectEnv(projectId)
+    .then((outcome) => {
+      logger.info({ projectId, key, action, outcome }, "[env] preview environment refresh");
+    })
+    .catch((err: unknown) => {
+      logger.warn({ projectId, key, action, err }, "[env] preview environment refresh threw");
+    });
+}
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -144,7 +170,8 @@ envRouter.post("/", async (c) => {
       createdAt:   projectEnvVars.createdAt,
     });
 
-  return c.json({ var: row }, 201);
+  refreshPreviewInBackground(projectId, row!.key, "added");
+  return c.json({ var: row, previewRefreshing: true }, 201);
 });
 
 // PATCH /api/projects/:id/env/:key — update a variable's value
@@ -172,7 +199,8 @@ envRouter.patch("/:key", async (c) => {
     throw new AppError(404, `Key '${varKey}' not found in ${body.environment}`, "NOT_FOUND");
   }
 
-  return c.json({ var: result[0] });
+  refreshPreviewInBackground(projectId, varKey, "replaced");
+  return c.json({ var: result[0], previewRefreshing: true });
 });
 
 // DELETE /api/projects/:id/env/:key
@@ -197,7 +225,8 @@ envRouter.delete("/:key", async (c) => {
     throw new AppError(404, `Key '${varKey}' not found in ${environment}`, "NOT_FOUND");
   }
 
-  return c.json({ ok: true, key: varKey, environment });
+  refreshPreviewInBackground(projectId, varKey, "deleted");
+  return c.json({ ok: true, key: varKey, environment, previewRefreshing: true });
 });
 
 // POST /api/projects/:id/env/sync — push vars to connected platforms
