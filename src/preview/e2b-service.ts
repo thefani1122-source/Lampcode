@@ -29,6 +29,7 @@ import { projectEnvVars } from "../db/schema.js";
 import { decrypt } from "../server/env-crypto.js";
 import type { FullstackFramework } from "../agents/prompt-builder.js";
 import { canReuseSandboxForFramework } from "./framework-compat.js";
+import { BACKEND_PROBE_COMMAND, readBackendProbe, type BackendProbeResult } from "./backend-probe.js";
 import { INTERACTION_SCRIPT, parseInteractionReport, parseInteractionTraffic } from "../verify/interactions.js";
 import type { InteractionFinding } from "../verify/interactions.js";
 import { RENDER_SCRIPT, parseRenderReport } from "../verify/render.js";
@@ -2122,22 +2123,34 @@ export async function verifyPreview(projectId: string): Promise<GateResult> {
   const sandbox = sandboxes.get(projectId);
   if (!sandbox) return skippedGate(projectId, "verifyPreview");
 
-  let hasBackend = false;
+  let probe: BackendProbeResult = "unknown";
   try {
-    const r = await sandbox.commands.run(
-      "test -f src/server/index.ts -o -f src/server/main.py && echo y",
-      { cwd: PROJECT_DIR, timeoutMs: 10_000 },
-    );
-    hasBackend = r.stdout.includes("y");
-  } catch {
-    // Couldn't even probe for a backend — the sandbox is unreachable, so
-    // nothing was checked.
+    const r = await sandbox.commands.run(BACKEND_PROBE_COMMAND, {
+      cwd: PROJECT_DIR,
+      timeoutMs: 10_000,
+    });
+    probe = readBackendProbe(r.stdout);
+  } catch (err) {
+    // Now this really does mean the sandbox could not answer. It used to mean
+    // "there is no backend" as well, because the old `test ... && echo y`
+    // exited 1 in that case and the SDK throws on a non-zero exit — which is
+    // how a frontend-only app came to be reported as an unverified backend.
+    logger.warn({ projectId, err }, "[e2b] backend probe did not answer");
     return {
       ok: true, issues: [], unavailable: true,
       reason: "the sandbox did not answer a probe for a backend entrypoint",
     };
   }
-  if (!hasBackend) return { ok: true, issues: [] };
+  if (probe === "unknown") {
+    return {
+      ok: true, issues: [], unavailable: true,
+      reason: "the probe for a backend entrypoint returned nothing we could read",
+    };
+  }
+  // No separate backend process to verify. This is the common case — a
+  // frontend-only app, or a Next.js app whose Route Handlers the Next dev
+  // server serves itself — and it is a clean pass, not an unverified one.
+  if (probe === "no-backend") return { ok: true, issues: [] };
 
   // Give the backend a moment, then check it's listening. Any HTTP status
   // (even 404) means it's up; a refused connection means it crashed.
