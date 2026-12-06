@@ -215,8 +215,31 @@ try {
     }
   }
   }
-} catch {
-  entries.push({ kind: "probe", label: "preview", changed: null, skipped: true, consoleErrors: [], reason: "browser or preview unavailable" });
+} catch (err) {
+  // The reason is KEPT. This catch used to discard it and report four fixed
+  // words — "browser or preview unavailable" — which cannot tell a missing
+  // Chromium from a preview that 500s from a module that would not resolve
+  // (bite #7, and the reason the thumbnail never worked for weeks). Same shape
+  // as the backend probe that reported "the sandbox did not answer" for a
+  // project that simply had no backend.
+  //
+  // probeFailed is the machine-readable half: the script still prints and
+  // exits 0 here, so without it a build recorded ran:true with total:0 —
+  // which reads as "the controls were checked and they were fine" when the
+  // browser never started. readProbeFailure on the host side turns that back
+  // into ran:false.
+  const detail = String((err && err.message) || err || "").split("\n")[0].slice(0, 300);
+  entries.push({
+    kind: "probe", label: "preview", changed: null, skipped: true, consoleErrors: [],
+    probeFailed: true,
+    // Concatenated, not interpolated: this block lives inside a host template
+    // literal, so a dollar-brace here is resolved THERE, not in the sandbox,
+    // and a backtick ends the script early. That applies to comments too --
+    // the literal is text, and JS comment rules do not protect it. Three
+    // separate typecheck failures while writing this block, all of them this.
+    reason: (browser ? "the preview could not be probed" : "the browser could not start") +
+      (detail ? ": " + detail : " and gave no reason"),
+  });
 } finally {
   // Drained before the browser closes and before print: res.text() on a
   // closed page fails. This probe operates controls, so it is where a POST
@@ -290,6 +313,38 @@ export function parseInteractionReport(stdout: string): InteractionFinding[] {
     if (e.consoleErrors.length > 0) findings.push({ kind: "console-error", path, symbol, detail: `browser errors during the interaction — investigate: ${e.consoleErrors.join("; ").replace(/\s+/g, " ").slice(0, 1000)}` });
   }
   return findings;
+}
+
+/**
+ * Why the probe could not run, or `null` when it did.
+ *
+ * Read from the report rather than from an exception, because the script
+ * CATCHES its own failure, prints a report and exits 0 — so the host sees a
+ * successful command and, before this existed, recorded `ran: true` with zero
+ * findings. Zero findings from a probe that ran is evidence the controls work;
+ * zero findings from a browser that never started is nothing at all, and the
+ * two were indistinguishable in `build_outcome`.
+ *
+ * Deliberately NOT inferred from an empty report: an app with no clickable
+ * controls also reports nothing, and calling that a broken probe would hide a
+ * real finding behind a fake one. Only the script's own `probeFailed` marker
+ * counts.
+ */
+export function readProbeFailure(stdout: string): string | null {
+  if (typeof stdout !== "string") return null;
+  for (const line of [stdout, ...stdout.split(/\r?\n/)]) {
+    const report = reportArray(line);
+    if (!report) continue;
+    for (const value of report) {
+      if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+      const e = value as Record<string, unknown>;
+      if (e.probeFailed !== true) continue;
+      return typeof e.reason === "string" && e.reason.trim() !== ""
+        ? e.reason
+        : "the interaction probe could not run and gave no reason";
+    }
+  }
+  return null;
 }
 
 export type InteractionTally = { buttonsNoChange: number; linksNoChange: number; formsNoChange: number; consoleErrors: number; total: number };

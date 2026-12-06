@@ -30,7 +30,8 @@ import { decrypt } from "../server/env-crypto.js";
 import type { FullstackFramework } from "../agents/prompt-builder.js";
 import { canReuseSandboxForFramework } from "./framework-compat.js";
 import { BACKEND_PROBE_COMMAND, readBackendProbe, type BackendProbeResult } from "./backend-probe.js";
-import { INTERACTION_SCRIPT, parseInteractionReport, parseInteractionTraffic } from "../verify/interactions.js";
+import { INTERACTION_SCRIPT, parseInteractionReport, parseInteractionTraffic,
+  readProbeFailure } from "../verify/interactions.js";
 import type { InteractionFinding } from "../verify/interactions.js";
 import { RENDER_SCRIPT, parseRenderReport } from "../verify/render.js";
 import { STORAGE_SCRIPT } from "../verify/storage-script.js";
@@ -1180,6 +1181,18 @@ export async function checkInteractions(
     // rather than parsed together, so the findings line keeps the exact shape
     // parseInteractionReport already has cases for.
     const { report, storage } = splitInteractionStdout(r.stdout);
+    // The script catches its own failures, prints a report and exits 0 — so a
+    // successful command is NOT evidence the probe ran. Without this, a
+    // browser that never started was recorded as `ran: true, total: 0`, which
+    // reads as "the controls were checked and they were fine".
+    const probeFailure = readProbeFailure(report);
+    if (probeFailure !== null) {
+      logger.warn(
+        { projectId, reason: probeFailure },
+        "[e2b] interaction probe could not run — controls remain unverified",
+      );
+      return { findings: [], ran: false, storage, traffic: parseInteractionTraffic(r.stdout) };
+    }
     return {
       findings: parseInteractionReport(report),
       ran: true,

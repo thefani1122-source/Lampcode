@@ -1,7 +1,7 @@
 /** Most cases defend against inventing failures from incomplete observations.
  * No sandbox service import: that starts config, Redis and the E2B SDK. */
 import { readFileSync } from "node:fs";
-import { INTERACTION_SCRIPT, parseInteractionReport, tallyInteractions, formatInteractions, formatInteractionsForUser } from "../src/verify/interactions.js";
+import { INTERACTION_SCRIPT, parseInteractionReport, readProbeFailure, tallyInteractions, formatInteractions, formatInteractionsForUser } from "../src/verify/interactions.js";
 import type { InteractionFinding, InteractionKind } from "../src/verify/interactions.js";
 
 let failures = 0;
@@ -110,6 +110,85 @@ const markAttempted = shared.indexOf("ctx.interactionsProbed.value = true");
 ok("the probe is only marked attempted after its result is known", probeCall >= 0 && markAttempted > probeCall);
 ok("only a real run consumes the once-per-build attempt", shared.includes("if (ran) {") && shared.includes("ctx.interactionsProbed.value = true;"));
 ok("an unavailable probe is explicitly left pending for retry", shared.includes("it remains pending and can be retried on the next page check"));
+
+// ── A probe that never ran is not a probe that found nothing ─────────────────
+//
+// The script CATCHES its own failure, prints a report and exits 0. So the host
+// saw a successful command and recorded `ran: true, total: 0` — which reads as
+// "the controls were checked and they were fine" when the browser had never
+// started. The marker below is what tells the two apart.
+
+const failedReport = JSON.stringify([{
+  kind: "probe", label: "preview", changed: null, skipped: true, consoleErrors: [],
+  probeFailed: true, reason: "the browser could not start: ERR_MODULE_NOT_FOUND playwright",
+}]);
+
+check(
+  "a failed probe reports why, not four fixed words",
+  readProbeFailure(failedReport),
+  "the browser could not start: ERR_MODULE_NOT_FOUND playwright",
+);
+ok(
+  "a failed probe still yields no findings",
+  parseInteractionReport(failedReport).length === 0,
+);
+check(
+  "a probe that ran and found nothing is NOT reported as failed",
+  readProbeFailure(JSON.stringify([])),
+  null,
+);
+check(
+  "an app with no controls is not mistaken for a broken probe",
+  readProbeFailure(JSON.stringify([
+    { kind: "button", label: "Save", changed: true, skipped: false, consoleErrors: [] },
+  ])),
+  null,
+);
+check(
+  "a skipped control without the marker is not a probe failure",
+  readProbeFailure(JSON.stringify([
+    { kind: "button", label: "Save", changed: null, skipped: true, consoleErrors: [],
+      reason: "hidden, disabled or missing" },
+  ])),
+  null,
+);
+check(
+  "a marked failure with no reason still says something",
+  readProbeFailure(JSON.stringify([{ kind: "probe", label: "preview", probeFailed: true }])),
+  "the interaction probe could not run and gave no reason",
+);
+check("junk stdout is not a probe failure", readProbeFailure("not json at all"), null);
+check(
+  "the marker is found behind a log prefix on its own line",
+  readProbeFailure("[vite] something\n" + failedReport),
+  "the browser could not start: ERR_MODULE_NOT_FOUND playwright",
+);
+
+{
+  const script = readFileSync(new URL("../src/verify/interactions.ts", import.meta.url), "utf8");
+  ok("the sandbox script keeps the thrown error", script.includes("} catch (err) {"));
+  // The string still appears in a comment recording why it went; what must
+  // not come back is its USE as the reason.
+  ok("and no longer reports the four fixed words as the reason",
+    !script.includes('reason: "browser or preview unavailable"'));
+  ok("it names which half failed",
+    script.includes("the browser could not start") &&
+      script.includes("the preview could not be probed"));
+  // A backtick or a dollar-brace inside this block ends the host template
+  // literal or interpolates on the wrong side. Three typecheck failures were
+  // written exactly that way before this case existed.
+  const body = script.slice(script.indexOf("export const INTERACTION_BODY"),
+    script.indexOf("export const INTERACTION_SCRIPT"));
+  ok("the sandbox body carries no host interpolation",
+    !body.includes("${detail}") && !body.includes("${err}"));
+
+  const svc = readFileSync(new URL("../src/preview/e2b-service.ts", import.meta.url), "utf8");
+  ok("the host checks for a failed probe", svc.includes("readProbeFailure(report)"));
+  ok("and reports it as not having run",
+    svc.includes("return { findings: [], ran: false, storage, traffic: parseInteractionTraffic(r.stdout) };"));
+  ok("a successful command alone no longer proves the probe ran",
+    svc.indexOf("readProbeFailure(report)") < svc.indexOf("      ran: true,"));
+}
 
 console.log(failures === 0 ? "\nAll interaction cases passed." : `\n${failures} case(s) failed.`);
 if (failures > 0) process.exit(1);
