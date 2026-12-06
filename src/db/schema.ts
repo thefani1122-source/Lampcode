@@ -513,6 +513,41 @@ export type ProjectSettings = {
   nodeVersion?: string | undefined;
   envVars?: Record<string, string> | undefined;
   memoryRules?: string | undefined;
+  /**
+   * The LAST deploy of this project, so the URL survives a page reload.
+   *
+   * Kept here rather than in a `project_deployments` table on purpose: the
+   * numbered SQL files in `drizzle/` are hand-applied and `meta/_journal.json`
+   * only knows about `0000`, so a new table would need a migration someone has
+   * to remember to run — and until they did, the route would 500 on a missing
+   * relation. This column already exists and already round-trips jsonb.
+   *
+   * The cost is honest and deliberate: there is no deploy HISTORY, only the
+   * most recent one. If history is ever wanted, that is the table, with a
+   * migration, not another field here.
+   */
+  lastDeploy?: LastDeploy | undefined;
+};
+
+/**
+ * `ok` and `url` are separate facts. A deploy can hold a URL and still not be
+ * ok — Vercel accepted the upload and the live URL did not answer. Never
+ * collapse them for display.
+ *
+ * `smokeOk` ABSENT means the smoke checks did not run (the deploy never
+ * reached a URL to check). That is not the same as `false`, which means they
+ * ran and the app did not answer.
+ */
+export type LastDeploy = {
+  ok: boolean;
+  url?: string | undefined;
+  /** Vercel's own state: READY, ERROR, CANCELED, BUILDING… */
+  state?: string | undefined;
+  shape: string;
+  smokeOk?: boolean | undefined;
+  /** ISO timestamp of when LampCode finished this deploy attempt. */
+  at: string;
+  error?: string | undefined;
 };
 
 export type ProjectBranding = {

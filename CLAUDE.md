@@ -31,16 +31,37 @@ live preview. Competitors: Lovable, Bolt, Replit. This repo is the **backend**; 
 | Realtime | Socket.IO |
 | Frontend repo | React 19 + Vite + TanStack Router, Bun as package manager |
 
-**There is no deploy today.** `src/deploy/pipeline.ts` was deleted 2026-10-11: every one of its
-methods returned a hardcoded `success: false`, so `deploy()` could only ever fail, and it fired
-progress events from 5% to 100% while doing nothing. Only `src/deploy/smoke.ts` remains — real,
-and imported by nothing yet.
+**Deploy is REAL, and this paragraph used to say it was not.** The old text — "there is no
+deploy today" — described `src/deploy/pipeline.ts`, deleted 2026-10-11 because every method
+returned a hardcoded `success: false`. What replaced it was never recorded here, so the file
+claimed for weeks that a working 987-line deploy did not exist. Corrected 2026-12-06. If
+something below sounds absent, check the code before believing it.
 
-**The deploy decision is settled: the user's OWN Vercel/Railway, never Lampcode's account.** And
-the plumbing for it already exists and is proven — `vercel` is in `src/mcp/registry.ts`
-(`https://mcp.vercel.com`, bearer token), `callMcpTool` is a real generic MCP client, and the
-agent has driven the GitHub MCP end to end through the approval gate. So deploy is not a build
-from scratch; it is teaching the existing path to deploy and then verifying the URL.
+**Deploy goes to the user's OWN Vercel, never Lampcode's account** — that decision is settled
+and implemented. `src/deploy/vercel.ts` detects the shape
+(`static | hono | fastapi | vite-fastapi | nextjs`), adds the matching scaffold, uploads through
+`callMcpTool`, then **proves the URL answers**: `ok` requires Vercel READY *and* a passing smoke
+check, which is the one thing every competitor skips. `src/deploy/smoke.ts` is what does that
+proving, and it is imported — by `vercel.ts`.
+
+**There is ONE deploy sequence and two doors into it.** `src/deploy/run-deploy.ts` holds the
+gates, their order and the wording of every refusal; `src/agents/tools/deploy-app.ts` (the
+`deploy_app` agent tool) and `POST /api/projects/:id/deploy` (the Publish button) are both thin
+callers. Put the next door through that module too — a second copy of the security gate is the
+kind where one copy gets the fix, and `scripts/deploy-run.test.ts` fails the build if either
+caller starts calling `deployToVercel` or the security scan itself.
+
+**The deploy gate FAILS CLOSED, and that is the property to not break.** The scan is re-run on
+the exact snapshot about to leave (a build-time verdict describes files that follow-up edits have
+already changed), and `runSecurityChecksSafely` reporting `ok: false` is a REFUSAL — an app whose
+security status is unknown is never uploaded to a public URL. Same doctrine as the checks card: a
+gate that did not run is not a gate that passed.
+
+**The last deploy lives in `projects.settings.lastDeploy`, not in a table.** The numbered SQL
+files in `drizzle/` are hand-applied and `meta/_journal.json` only knows about `0000`, so a new
+table would need a migration someone has to remember to run — and until they did, the route would
+500 on a missing relation. The cost is deliberate: there is no deploy HISTORY, only the most
+recent one. If history is wanted, that is a table with a migration, not another field there.
 
 ## How a build runs
 

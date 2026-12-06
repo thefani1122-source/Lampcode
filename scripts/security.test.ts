@@ -626,16 +626,35 @@ CREATE POLICY "read_all" ON posts FOR SELECT USING (auth.uid() IS NOT NULL);
     build.includes("const finalSecurityScan = await runSecurityChecksSafely") &&
       build.includes("blockingSecurityFindings(finalSecurityScan.report.checks)"),
   );
+  // The deploy gate moved out of `deploy-app.ts` on 2026-12-06: the HTTP route
+  // runs the same sequence, and a copied security gate is the kind where one
+  // copy gets the fix. So these assert the SHARED module, and that the tool
+  // reaches it rather than scanning on its own.
+  const deployRun = readFileSync(new URL("../src/deploy/run-deploy.ts", import.meta.url), "utf8");
+  ok(
+    "the deploy sequence re-scans the exact deployment file snapshot",
+    deployRun.includes("runSecurityChecksSafely)(") &&
+      deployRun.includes("new Map(Object.entries(req.files))") &&
+      deployRun.includes("blockingSecurityFindings(scan.report.checks)"),
+  );
+  // Both anchors must be FOUND, not just ordered. The version of this case
+  // written on 2026-12-06 compared two `indexOf` results directly, and when
+  // the guard was deleted the missing anchor returned -1 — which is less than
+  // any real index, so the case passed while the gate was gone. Caught by
+  // reverting the fix and seeing it stay green. A check that cannot fail is
+  // not a check.
+  {
+    const guard = deployRun.indexOf("if (!scan.ok)");
+    const upload = deployRun.indexOf("deployToVercel)({");
+    ok(
+      "the deploy sequence refuses to call Vercel when verification is unavailable",
+      guard >= 0 && upload >= 0 && guard < upload,
+    );
+  }
   const deploy = readFileSync(new URL("../src/agents/tools/deploy-app.ts", import.meta.url), "utf8");
   ok(
-    "deploy_app re-scans the exact deployment file snapshot",
-    deploy.includes("runSecurityChecksSafely(") &&
-      deploy.includes("new Map(Object.entries(files))") &&
-      deploy.includes("blockingSecurityFindings(securityScan.report.checks)"),
-  );
-  ok(
-    "deploy_app refuses to call Vercel when verification is unavailable",
-    deploy.indexOf("if (!securityScan.ok)") < deploy.indexOf("deployToVercel({"),
+    "deploy_app goes through that sequence instead of its own",
+    deploy.includes("runProjectDeploy(") && !deploy.includes("runSecurityChecksSafely("),
   );
 }
 
