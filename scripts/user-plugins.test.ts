@@ -91,9 +91,16 @@ const installer = readFileSync("src/agents/tools/install-plugin-from-github.ts",
 assert.match(installer, /repository: existing\.repository/, "updates must snapshot the actual previously installed source repository");
 assert.match(installer, /enabled: existing\.enabled/, "updates must preserve a disabled plugin's state");
 assert.match(installer, /eq\(userPlugins\.revision, existing\.revision\)/, "updates must reject concurrent stale revisions");
-const manager = readFileSync("src/agents/tools/manage-plugin.ts", "utf8");
+// The four operations moved to src/agents/plugin-ops.ts when the Tools page's
+// HTTP routes needed the same rollback, so one implementation serves the agent
+// and the page. These assertions follow the logic, not the old file.
+const manager = readFileSync("src/agents/plugin-ops.ts", "utf8");
 assert.match(manager, /enabled: previous\.enabled \?\? true/, "rollback must restore the snapshot's enabled state");
-assert.match(manager, /normalizeUserPluginRecordId/, "management accepts plugin:<uuid> as displayed in chat");
+assert.match(manager, /eq\(userPlugins\.revision, row\.revision\)/, "rollback must reject a concurrent stale revision");
+const managerTool = readFileSync("src/agents/tools/manage-plugin.ts", "utf8");
+assert.match(managerTool, /normalizeUserPluginRecordId/, "management accepts plugin:<uuid> as displayed in chat");
+assert.match(managerTool, /managePluginRecord/, "the agent tool must use the shared operations, not its own copy");
+assert.doesNotMatch(managerTool, /db\.(update|delete)\(/, "a second copy of these writes is how the two callers drift apart");
 const runtimeLoader = readFileSync("src/agents/tools/load-plugin-capability.ts", "utf8");
 assert.match(runtimeLoader, /cap\.resourcePaths\.includes\(resourcePath\)/, "references must be allowlisted by the selected skill descriptor");
 assert.match(runtimeLoader, /resolvePluginSkillResourcePath/, "references must resolve only under their own skill directory");

@@ -176,3 +176,115 @@ export function parseUserPluginPackage(rawManifest: string, inputFiles: Record<s
 export function pluginCapabilityKind(value: unknown): PluginCapabilityKind | null {
   return value === "skill" || value === "agent" || value === "command" || value === "mcp" ? value : null;
 }
+
+/**
+ * An installed plugin as a page shows it.
+ *
+ * Everything in a plugin's metadata came out of somebody else's repository.
+ * `clean()` already strips control characters at install, which is what
+ * protects the model's catalogue; this pass also strips the INVISIBLE
+ * characters, because a page has a second audience. A zero-width joiner or a
+ * bidi override renders as nothing while still being in the string, so two
+ * plugins can be displayed identically while being different packages — which
+ * is the whole trick behind "the one I installed looked the same".
+ *
+ * `enabled` is reported as stored and never inferred. A disabled plugin's
+ * capabilities are NOT loaded into a build, so a page that showed them as
+ * available would be describing a library the agent cannot see.
+ */
+const INVISIBLE_CODE_POINTS = [
+  0x200b, 0x200c, 0x200d, 0x200e, 0x200f, // zero-width and LTR/RTL marks
+  0x2028, 0x2029,                         // line and paragraph separators
+  0x202a, 0x202b, 0x202c, 0x202d, 0x202e, // bidi embedding and override
+  0x2066, 0x2067, 0x2068, 0x2069,         // bidi isolates
+  0xfeff,                                 // byte-order mark
+];
+// Built from code points on purpose: writing these characters literally
+// would put an invisible character in this file, and U+2028 ends a line to a
+// JavaScript parser.
+const INVISIBLE_CHARS = new RegExp(
+  `[${INVISIBLE_CODE_POINTS.map((c) => `\\u${c.toString(16).padStart(4, "0")}`).join("")}]`,
+  "g",
+);
+
+export function pluginDisplayText(value: unknown, max: number): string {
+  if (typeof value !== "string") return "";
+  return value.replace(INVISIBLE_CHARS, "").replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+export interface PluginInventoryRow {
+  id: string;
+  pluginId: string;
+  name: string;
+  description: string;
+  version: string;
+  revision: number;
+  publisher: string;
+  license: string;
+  repository: string;
+  sourceCommit: string;
+  capabilities: unknown;
+  previousVersions: unknown;
+  enabled: boolean;
+}
+
+export interface PluginInventoryItem {
+  id: string;
+  pluginId: string;
+  name: string;
+  description: string;
+  version: string;
+  revision: number;
+  publisher: string;
+  license: string;
+  /** Only an https URL is passed through, so a page can link it safely. */
+  repository: string | null;
+  commit: string;
+  enabled: boolean;
+  capabilities: PluginCapabilityDescriptor[];
+  counts: Record<PluginCapabilityKind, number>;
+  /** The version a rollback would restore, or null when there is no snapshot. */
+  rollbackTo: string | null;
+}
+
+export function toPluginInventoryItem(row: PluginInventoryRow): PluginInventoryItem {
+  const caps = (Array.isArray(row.capabilities) ? row.capabilities : []) as PluginCapabilityDescriptor[];
+  const counts: Record<PluginCapabilityKind, number> = { skill: 0, agent: 0, command: 0, mcp: 0 };
+  const capabilities: PluginCapabilityDescriptor[] = [];
+  for (const cap of caps) {
+    const kind = pluginCapabilityKind((cap as { kind?: unknown })?.kind);
+    if (!kind) continue;
+    counts[kind] += 1;
+    capabilities.push({
+      kind,
+      id: pluginDisplayText(cap.id, 240),
+      name: pluginDisplayText(cap.name, 128),
+      description: pluginDisplayText(cap.description, 280),
+      path: pluginDisplayText(cap.path, 240),
+      ...(cap.resourcePaths?.length
+        ? { resourcePaths: cap.resourcePaths.map((p) => pluginDisplayText(p, 240)) }
+        : {}),
+    });
+  }
+
+  const history = Array.isArray(row.previousVersions) ? row.previousVersions : [];
+  const previous = history.at(-1) as { version?: unknown } | undefined;
+
+  return {
+    id: row.id,
+    pluginId: pluginDisplayText(row.pluginId, 128),
+    name: pluginDisplayText(row.name, 64) || pluginDisplayText(row.pluginId, 128),
+    description: pluginDisplayText(row.description, 1024),
+    version: pluginDisplayText(row.version, 64),
+    revision: row.revision,
+    publisher: pluginDisplayText(row.publisher, 128),
+    license: pluginDisplayText(row.license, 64) || "Not specified",
+    repository: /^https:\/\/[a-z0-9.-]+\//i.test(row.repository) ? row.repository : null,
+    commit: pluginDisplayText(row.sourceCommit, 64).slice(0, 12),
+    enabled: row.enabled,
+    capabilities,
+    counts,
+    rollbackTo: typeof previous?.version === "string" ? pluginDisplayText(previous.version, 64) : null,
+  };
+}

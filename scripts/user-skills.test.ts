@@ -177,10 +177,23 @@ assert.match(skillsRouteSource, /resources: parsed\.resources/);
 assert.match(skillsRouteSource, /parsedBody\.data\.resources \?\? existing\.resources/);
 assert.match(skillsMigration, /ADD COLUMN IF NOT EXISTS "resources"/i);
 assert.match(skillsRouteSource, /MAX_SKILL_REQUEST_BYTES = 640 \* 1024/);
-assert.match(skillsRouteSource, /async function readBoundedJson\(/);
-assert.match(skillsRouteSource, /new Uint8Array\(maxBytes\)/);
-assert.match(skillsRouteSource, /body\.getReader\(\)/);
-assert.doesNotMatch(skillsRouteSource, /c\.req\.json\(/, "skill API must not buffer unbounded JSON before applying its size limit");
+// The bounded reader moved to src/server/routes/bounded-json.ts when the
+// inventory routes needed the same ceiling. The guarantee is unchanged and is
+// asserted where it now lives; what the skills route still owns is USING it
+// and never falling back to an unbounded read.
+assert.match(skillsRouteSource, /readBoundedJsonBody\(/);
+const boundedJsonSource = readFileSync(join(process.cwd(), "src", "server", "routes", "bounded-json.ts"), "utf8");
+assert.match(boundedJsonSource, /export async function readBoundedJson\(/);
+assert.match(boundedJsonSource, /new Uint8Array\(maxBytes\)/);
+assert.match(boundedJsonSource, /body\.getReader\(\)/);
+assert.match(boundedJsonSource, /reader\.cancel\(\)/, "an over-length stream must be stopped, not drained");
+for (const [label, source] of [
+  ["skills", skillsRouteSource],
+  ["inventory", readFileSync(join(process.cwd(), "src", "server", "routes", "inventory.ts"), "utf8")],
+] as const) {
+  assert.doesNotMatch(source, /c\.req\.json\(/,
+    label + " API must not buffer unbounded JSON before applying its size limit");
+}
 assert.match(skillsMigration, /"resource_paths" jsonb NOT NULL DEFAULT '\[\]'::jsonb/i);
 assert.match(skillsMigration, /ADD COLUMN IF NOT EXISTS "resource_paths"/i);
 assert.match(skillsRouteSource, /resourcePaths: Object\.keys\(parsed\.resources\)/);

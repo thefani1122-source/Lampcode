@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { db } from "../../db/client.js";
@@ -7,6 +7,13 @@ import { userSkills } from "../../db/schema.js";
 import { parseUserSkillPackage } from "../../agents/user-skills.js";
 import { requireAuth } from "../../auth/middleware.js";
 import { AppError } from "../middleware/error-handler.js";
+import { readBoundedJson as readBoundedJsonBody } from "./bounded-json.js";
+import { isSelfAuthored, TOOL_NOT_A_SKILL } from "../../agents/user-tools.js";
+import { SELF_TOOL_SOURCE } from "../../agents/tool-manifest.js";
+
+/** Every skill route reads its body under the same ceiling and the same wording. */
+const readBoundedJson = (c: Context, maxBytes = MAX_SKILL_REQUEST_BYTES): Promise<unknown> =>
+  readBoundedJsonBody(c, maxBytes, "Skill request body is too large.", "SKILL_PACKAGE_TOO_LARGE");
 
 export const skillsRouter = new Hono();
 skillsRouter.use("/*", requireAuth);
@@ -28,43 +35,25 @@ const MAX_SKILL_REQUEST_BYTES = 640 * 1024;
 
 const MAX_SKILL_STATE_REQUEST_BYTES = 4 * 1024;
 
-async function readBoundedJson(c: Context, maxBytes = MAX_SKILL_REQUEST_BYTES): Promise<unknown> {
-  const declaredLength = Number(c.req.header("content-length") ?? 0);
-  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-    throw new AppError(413, "Skill request body is too large.", "SKILL_PACKAGE_TOO_LARGE");
-  }
-
-  const body = c.req.raw.body;
-  if (!body) throw new AppError(400, "Invalid JSON body.", "VALIDATION_ERROR");
-
-  // Use one fixed-size buffer rather than retaining an array entry per transfer
-  // chunk. Chunked requests are bounded as they arrive, before JSON parsing.
-  const buffer = new Uint8Array(maxBytes);
-  let totalBytes = 0;
-  const reader = body.getReader();
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (totalBytes + value.byteLength > maxBytes) {
-        await reader.cancel().catch(() => undefined);
-        throw new AppError(413, "Skill request body is too large.", "SKILL_PACKAGE_TOO_LARGE");
-      }
-      buffer.set(value, totalBytes);
-      totalBytes += value.byteLength;
-    }
-  } catch (error) {
-    if (error instanceof AppError) throw error;
-    throw new AppError(400, "Could not read the JSON request body.", "VALIDATION_ERROR");
-  } finally {
-    reader.releaseLock();
-  }
-
-  try {
-    const json = new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, totalBytes));
-    return JSON.parse(json) as unknown;
-  } catch {
-    throw new AppError(400, "Invalid JSON body.", "VALIDATION_ERROR");
+/**
+ * A self-authored TOOL is stored in this table too, and must not be reachable
+ * through the skill routes.
+ *
+ * `PUT` rewrites a row's content, resources and contentHash from a SKILL.md
+ * body. Pointed at a tool, that replaces its manifest, entry and test files
+ * with skill references and re-pins the verified hash over them — the tool is
+ * gone and what is left carries its name. `DELETE` would remove it from a page
+ * that never showed it. So these routes refuse, and say where the row lives,
+ * because a bare 404 for a row the user can see reads as data loss.
+ */
+async function assertSkillNotTool(id: string, userId: string): Promise<void> {
+  const rows = await db
+    .select({ source: userSkills.source })
+    .from(userSkills)
+    .where(and(eq(userSkills.id, id), eq(userSkills.userId, userId)))
+    .limit(1);
+  if (rows[0] && isSelfAuthored(rows[0].source)) {
+    throw new AppError(409, TOOL_NOT_A_SKILL, "NOT_A_SKILL");
   }
 }
 
@@ -99,7 +88,9 @@ skillsRouter.get("/", async (c) => {
       updatedAt: userSkills.updatedAt,
     })
     .from(userSkills)
-    .where(eq(userSkills.userId, userId))
+    // Self-authored tools live in this table with their own source. They are
+    // code the agent runs, not prose it reads, and they have their own page.
+    .where(and(eq(userSkills.userId, userId), ne(userSkills.source, SELF_TOOL_SOURCE)))
     .orderBy(desc(userSkills.updatedAt))
     .limit(200);
 
@@ -117,6 +108,7 @@ skillsRouter.get("/", async (c) => {
 skillsRouter.get("/:id", async (c) => {
   const { id: userId } = c.get("authUser");
   const id = c.req.param("id");
+  await assertSkillNotTool(id, userId);
   const rows = await db
     .select({
       id: userSkills.id,
@@ -218,6 +210,7 @@ skillsRouter.post("/", async (c) => {
 skillsRouter.put("/:id", async (c) => {
   const { id: userId } = c.get("authUser");
   const id = c.req.param("id");
+  await assertSkillNotTool(id, userId);
   const raw = await readBoundedJson(c);
   const parsedBody = updateSkillDocumentSchema.safeParse(raw);
   if (!parsedBody.success) {
@@ -291,6 +284,7 @@ skillsRouter.put("/:id", async (c) => {
 skillsRouter.patch("/:id", async (c) => {
   const { id: userId } = c.get("authUser");
   const id = c.req.param("id");
+  await assertSkillNotTool(id, userId);
   const raw = await readBoundedJson(c, MAX_SKILL_STATE_REQUEST_BYTES);
   const parsed = updateSkillStateSchema.safeParse(raw);
   if (!parsed.success) {
@@ -310,6 +304,7 @@ skillsRouter.patch("/:id", async (c) => {
 skillsRouter.delete("/:id", async (c) => {
   const { id: userId } = c.get("authUser");
   const id = c.req.param("id");
+  await assertSkillNotTool(id, userId);
   const rows = await db
     .delete(userSkills)
     .where(and(eq(userSkills.id, id), eq(userSkills.userId, userId)))
