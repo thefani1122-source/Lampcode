@@ -207,6 +207,13 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
   with only a warning, mispricing every build and the cost guard with it.
 - **`LLM_PROVIDER_MODE=openai` forces every build to this gateway.** Without it the provider is
   chosen PER PLAN, so an admin or paid account silently gets Anthropic.
+- **`build_outcome.promptCache` is where prompt caching gets observed.** Added 2026-12-06. The
+  gateway always read `prompt_tokens_details.cached_tokens` and `MODEL_PRICING` always priced it
+  at a tenth, but nothing reported it, so the one lever that makes a 40-round build affordable
+  had never been seen on a real build. `hitRatio: null` means the provider did not report the
+  field — NOT that nothing was cached. A compaction rewrites older tool results in place
+  (`context-compactor.ts:156`), which breaks the cached prefix from that point, so compactions
+  are counted beside the ratio. Whether compaction is a net saving is still unmeasured.
 - `MODAL_REASONING_EFFORT=off` means "send no reasoning field". Measured 2026-10-10: `low`
   changed no verdict, cost slightly more, and doubled one task's rounds. Leave it.
 
