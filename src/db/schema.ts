@@ -417,6 +417,15 @@ export type BuildOutcome = {
      *  later than its siblings, so an older row has no such field. */
     refused?: number;
   };
+  /** What the provider's prompt cache did for the MAIN build dispatch — the
+   *  longest conversation of the build, and the only one where prefix reuse
+   *  is worth money. Optional: rows written before this existed have none,
+   *  and `hitRatio: null` means the provider did not report it, which is not
+   *  the same as nothing being cached. */
+  promptCache?: {
+    inputTokens: number; cachedInputTokens: number; hitRatio: number | null;
+    compactions: number; rounds: number; unknownReason: string | null; note: string;
+  };
   verification?: {
     api: { called: boolean; mismatches: number; endpointsMissed: number };
     authz: { called: boolean; openEndpoints: number; probed: number };

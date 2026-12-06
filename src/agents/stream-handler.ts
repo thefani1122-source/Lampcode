@@ -16,6 +16,9 @@ export interface StreamResult {
   inputTokens: number
   /** Part of inputTokens the provider served from its own cache. */
   cachedInputTokens: number
+  /** Whether the provider reported a cached-token figure at all. A zero with
+   *  this false means "unknown", not "nothing was cached". */
+  cacheFigureReported: boolean
   /** Prompt tokens written INTO the provider's cache, billed above the normal
    *  input rate. Zero on providers that do not charge for a cache write. */
   cacheWriteTokens: number
@@ -57,6 +60,7 @@ export async function handleAgentStream(
   let fullContent = ""
   let inputTokens = 0
   let cachedInputTokens = 0
+  let cacheFigureReported = false
   let cacheWriteTokens = 0
   let outputTokens = 0
   let stopReason: string | undefined
@@ -364,6 +368,7 @@ export async function handleAgentStream(
           if (chunk.usage) {
             inputTokens = chunk.usage.promptTokens ?? 0
             cachedInputTokens = chunk.usage.cachedPromptTokens ?? 0
+            cacheFigureReported = cacheFigureReported || chunk.usage.cachedPromptTokensReported === true
             cacheWriteTokens = chunk.usage.cacheWriteTokens ?? 0
             outputTokens = chunk.usage.completionTokens ?? 0
           }
@@ -474,5 +479,5 @@ export async function handleAgentStream(
     // Emitting here too caused a duplicate event reaching the frontend.
   }
 
-  return { content: fullContent, historyText, inputTokens, cachedInputTokens, cacheWriteTokens, outputTokens, stopReason, toolCalls, mcpToolCalls, pseudoToolNames: typedToolNames }
+  return { content: fullContent, historyText, inputTokens, cachedInputTokens, cacheFigureReported, cacheWriteTokens, outputTokens, stopReason, toolCalls, mcpToolCalls, pseudoToolNames: typedToolNames }
 }

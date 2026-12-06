@@ -129,6 +129,10 @@ export interface StreamChunk {
         /** Part of promptTokens the provider served from its own cache, billed
          *  at roughly a tenth. */
         cachedPromptTokens?: number;
+        /** Whether the provider reported a cached-token figure AT ALL on this
+         *  call. Without it, a zero cannot be told apart from a provider that
+         *  does not report caching — opposite findings. */
+        cachedPromptTokensReported?: boolean;
         /** Part of promptTokens written INTO the cache on this call, which
          *  Anthropic bills at 1.25x the normal input rate. Zero on providers
          *  that do not charge separately for a cache write. */

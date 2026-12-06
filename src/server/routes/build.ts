@@ -5821,6 +5821,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       frameworkRules: frameworkTally,
       verification: result.verification,
       selfTools: result.selfTools,
+      promptCache: result.promptCache,
       ...(previewEvidence.interactions ? { interactions: previewEvidence.interactions } : {}),
       ...(storageEvidence ? { storage: storageEvidence } : {}),
       ...(completionAudit

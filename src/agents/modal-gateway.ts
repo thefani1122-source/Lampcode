@@ -665,6 +665,7 @@ export async function* modalStream(req: GatewayRequest, overrideTimeoutMs?: numb
         promptTokens: whole.usage?.prompt_tokens ?? 0,
         completionTokens: whole.usage?.completion_tokens ?? 0,
         cachedPromptTokens: whole.usage?.prompt_tokens_details?.cached_tokens ?? 0,
+        cachedPromptTokensReported: whole.usage?.prompt_tokens_details != null,
       },
     };
     // Same reasoning as the streamed path: real tool calls on the wire beat
@@ -684,6 +685,7 @@ export async function* modalStream(req: GatewayRequest, overrideTimeoutMs?: numb
   let inputTokens = 0;
   let outputTokens = 0;
   let cachedInputTokens = 0;
+  let cacheFigureReported = false;
   let stopReason: string | undefined;
 
   const reader = response.body.getReader();
@@ -723,6 +725,10 @@ export async function* modalStream(req: GatewayRequest, overrideTimeoutMs?: numb
           outputTokens = event.usage.completion_tokens ?? outputTokens;
           cachedInputTokens =
             event.usage.prompt_tokens_details?.cached_tokens ?? cachedInputTokens;
+          // Presence of the object, not the value: a provider that reports
+          // "0 cached" has answered the question, one that omits the field
+          // has not.
+          if (event.usage.prompt_tokens_details != null) cacheFigureReported = true;
         }
 
         sawEvent = true;
@@ -795,6 +801,7 @@ export async function* modalStream(req: GatewayRequest, overrideTimeoutMs?: numb
       promptTokens: inputTokens,
       completionTokens: outputTokens,
       cachedPromptTokens: cachedInputTokens,
+      cachedPromptTokensReported: cacheFigureReported,
     },
   };
   yield { type: "done", stopReason: finalStopReason };

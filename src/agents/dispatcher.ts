@@ -41,6 +41,7 @@ import {
 import { capMcpTools } from "./mcp-relevance.js";
 import { ToolDisclosure } from "./tool-disclosure.js";
 import { ContextCompactor } from "./context-compactor.js";
+import { summarisePromptCache, type PromptCacheSummary } from "./prompt-cache.js";
 import { EngineeringMemoryManager, type ChangeType, type VerificationStatus } from "../context/engineering-memory.js";
 import { getWebSocketServer } from "../websocket/server.js";
 import { logger } from "../server/logger.js";
@@ -284,6 +285,9 @@ export interface DispatchResult {
   };
   outputPath: string;
   durationMs: number;
+  /** What the provider's own cache did for this dispatch, with the caveats
+   *  that make the figure readable. See prompt-cache.ts. */
+  promptCache: PromptCacheSummary;
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
@@ -701,6 +705,10 @@ export class AgentDispatcher {
     let budgetExhausted = false;
     let totalInputTokens = 0;
     let totalCachedInputTokens = 0;
+    // Each compaction rewrites earlier rounds, so it is the event that breaks
+    // the cached prefix. Counted here because it is the only place that knows.
+    let compactions = 0;
+    let cacheFigureReported = false;
     let totalCacheWriteTokens = 0;
     let totalOutputTokens = 0;
     const allToolCalls: Array<{ id: string; name: string; arguments: string }> = [];
@@ -784,6 +792,7 @@ export class AgentDispatcher {
           messages, contextCap, config.AGENTIC_KEEP_RECENT_ROUNDS,
         );
         if (compacted.didCompact) {
+          compactions += 1;
           logger.info(
             { sessionId, round, tokensBefore: compacted.tokensBefore, tokensAfter: compacted.tokensAfter },
             "Context compacted before dispatch",
@@ -861,6 +870,7 @@ export class AgentDispatcher {
       lastRoundContent = streamResult.content;
       totalInputTokens += streamResult.inputTokens;
       totalCachedInputTokens += streamResult.cachedInputTokens;
+      cacheFigureReported = cacheFigureReported || streamResult.cacheFigureReported;
       totalCacheWriteTokens += streamResult.cacheWriteTokens;
       totalOutputTokens += streamResult.outputTokens;
       lastStopReason = streamResult.stopReason;
@@ -1310,6 +1320,15 @@ export class AgentDispatcher {
     // Anthropic tier name, which the Modal path never uses, so costing with it
     // looked up the wrong row in MODEL_PRICING (or missed and silently fell
     // back to a guess) on every non-Anthropic build.
+    const promptCache = summarisePromptCache({
+      inputTokens: totalInputTokens,
+      cachedInputTokens: totalCachedInputTokens,
+      reported: cacheFigureReported,
+      compactions,
+      rounds: roundsUsed,
+    });
+    logger.info({ sessionId, ...promptCache }, promptCache.note);
+
     const billingModel =
       effectiveProvider === "modal"
         ? (config.LLM_MODEL_NAME ?? config.MODAL_MODEL_NAME ?? "openai-compatible")
@@ -1370,6 +1389,7 @@ export class AgentDispatcher {
       generatedFiles,
       outputPath,
       durationMs: Date.now() - startMs,
+      promptCache,
       inputTokens: totalInputTokens,
       outputTokens: totalOutputTokens,
       costUsd: usage.costUsd,
