@@ -460,7 +460,16 @@ ok("the script closes the browser in a finally", /finally\s*\{[\s\S]*browser\.cl
   ok("and still reads its shadow root", /shadowRoot/.test(tpl));
 
   ok("hiding it can never fail a sandbox", /could not hide the Vite error overlay/.test(svc));
-  ok("it is applied at runtime, not only baked", /hideViteOverlay\(sandbox\)/.test(svc));
+  // The call gained a framework argument once the patch learned to skip
+  // Next.js, which has no index.html and no overlay to hide. This case is
+  // about the patch running at RUNTIME at all, so it matches the call rather
+  // than its exact argument list — but it still fails if the runtime call goes
+  // away, which is what it is here to catch.
+  ok("it is applied at runtime, not only baked", /await hideViteOverlay\(sandbox[,)]/.test(svc));
+  ok(
+    "and it is skipped on Next.js, which has no overlay to hide",
+    /if \(framework === "nextjs"\) return;/.test(svc),
+  );
 }
 
 console.log(failures === 0 ? "\nAll render cases passed." : `\n${failures} case(s) failed.`);

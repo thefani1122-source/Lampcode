@@ -481,6 +481,36 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     `AGENTIC_TOOL_RESULT_CHARS` (20,000) → `AGENTIC_KEEP_RECENT_ROUNDS` (the floor under the
     target) → `AGENTIC_CONTEXT_TOKENS` (the target itself).
 
+21. **`@/` does NOT mean the same directory on every template, and the sandbox repair got it
+    wrong on the default framework.** Found 2026-12-06 while chasing a log line.
+
+    | framework | `paths` in its template | `@/components/ui/button` resolves to |
+    |---|---|---|
+    | `nextjs` | `"@/*": ["./*"]` | `components/ui/button` — the project **ROOT** |
+    | `react` | `"@/*": ["./src/*"]` | `src/components/ui/button` |
+    | `tanstack` | **no alias at all** | nothing — see below |
+
+    Why it mattered: the system prompt tells the model on EVERY framework that
+    `@/components/ui/*` is pre-baked and free to import, and
+    `template-nextjs-ubuntu.ts` does **not** bake those shadcn wrappers — it installs the
+    Radix dependencies and leaves the wrappers to `patchSandboxTypeShims`, which wrote them
+    to `src/components/ui/`. On `nextjs`, which is `DEFAULT_BUILD_FRAMEWORK`, that is a
+    directory nothing imports. A model doing exactly what the prompt invited produced an
+    import that could not resolve. The template's own `lib/utils.ts` is written to
+    `/home/user/app/lib/utils.ts` — root-relative — which is the evidence, not a guess.
+
+    The same function also read `${PROJECT_DIR}/index.html` to hide `vite-error-overlay`,
+    which Next.js has neither of, so it threw ENOENT and logged
+    `[e2b] could not hide the Vite error overlay` on **every** write to most sandboxes. A log
+    line that fires on the normal path trains everyone to ignore the log — that noise is what
+    led here, and it was the smaller half of the bug.
+
+    `tanstack` is a KNOWN REMAINING GAP, deliberately not guessed at: its template defines no
+    `@/` alias and its tsconfig includes only `app/**/*`, so the prompt promises an alias that
+    template never defines. `scripts/sandbox-shims.test.ts` derives each expectation from the
+    template files themselves, so a template whose alias moves fails the suite before the
+    repair can silently write to the wrong place again.
+
 ## What makes this product different — and why it is currently invisible
 
 The build loop is table stakes; every competitor has one, on better models. Three things here
