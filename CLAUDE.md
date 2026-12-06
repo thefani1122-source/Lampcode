@@ -128,7 +128,20 @@ LLM_API_KEY=<Foundry resource key, sent as Authorization: Bearer>
 LLM_MODEL_NAME=gpt-6-astra          # the DEPLOYMENT name, not the catalogue name
 LLM_MAX_OUTPUT_TOKENS=8000
 MODAL_REASONING_EFFORT=none      # "none" is NOT "off" — see bite #16
+# LLM_SMALL_MODEL_NAME=gpt-6-luna   # OPTIONAL, off by default — see below
 ```
+**`LLM_SMALL_MODEL_NAME` routes CLOSED QUESTIONS ONLY, and is off unless it is set.** Added
+2026-12-06. The eligible agent types live in `src/agents/model-routing.ts` — today only
+`classify`, which is the build classifier and the prompt intent pass: each runs as its own
+dispatch with no build transcript, returns parsed JSON, and has a retry plus a deterministic
+fallback behind it. Thirteen types stay on `LLM_MODEL_NAME` by assertion, `planning`,
+`acceptance`, `audit` and `review` among them, and a case FAILS if a new `MODEL_TIERS` key is
+added without being classified — so nothing can default into the cheap route. The dispatcher
+resolves the model ONCE and uses that name for the request AND the cost, because `MODEL_PRICING`
+is an exact lookup that would otherwise misprice the dispatch, the cost guard and the user's
+deducted credits. A small model needs its own `MODEL_PRICING` row. The Anthropic path is never
+routed: there `MODEL_TIERS` is real.
+
 
 Both `<resource>.openai.azure.com/openai` and `<resource>.services.ai.azure.com/openai` are
 accepted — Microsoft's endpoints page says so outright. The **project** endpoint
