@@ -123,6 +123,10 @@ const envSchema = z.object({
   LLM_ENDPOINT_URL: z.string().url().optional(),
   LLM_API_KEY: z.string().min(1).optional(),
   LLM_MODEL_NAME: z.string().min(1).optional(),
+  /** Optional cheap model for closed-question dispatches only (see
+   *  model-routing.ts). Unset means every dispatch uses LLM_MODEL_NAME, which
+   *  is the behaviour this product has always had. */
+  LLM_SMALL_MODEL_NAME: z.string().min(1).optional(),
   MODAL_ENDPOINT_URL: z.string().url().optional(),
   MODAL_PROXY_TOKEN: z.string().min(1).optional(),
   MODAL_MODEL_NAME: z.string().min(1).optional(),

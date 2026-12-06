@@ -429,7 +429,10 @@ export async function* modalStream(req: GatewayRequest, overrideTimeoutMs?: numb
   // works, so an existing deployment keeps running untouched.
   const endpointUrl = config.LLM_ENDPOINT_URL ?? config.MODAL_ENDPOINT_URL;
   const apiKey = config.LLM_API_KEY ?? config.MODAL_PROXY_TOKEN;
-  const modelName = config.LLM_MODEL_NAME ?? config.MODAL_MODEL_NAME;
+  // The override already carries whatever routing decided, so every
+  // model-keyed correction below (max_tokens spelling, forced reasoning) and
+  // the cost the dispatcher records all describe the model that actually ran.
+  const modelName = req.modelOverride ?? config.LLM_MODEL_NAME ?? config.MODAL_MODEL_NAME;
 
   if (!endpointUrl || !apiKey || !modelName) {
     throw new GatewayError(

@@ -15,6 +15,13 @@ export const MODEL_TIERS = {
   // a builder's, which is the entire reason the audit is independent.
   acceptance: ["claude-sonnet-5", "claude-sonnet-4-6"] as const,
   audit:      ["claude-sonnet-5", "claude-sonnet-4-6"] as const,
+  // Closed questions with a checkable answer: which build shape this prompt
+  // asks for, and whether a message is an edit or a new build. Their own type
+  // so a cheap model can serve them (model-routing.ts) WITHOUT touching the
+  // real planner or the completion audit, whose types they used to borrow.
+  // The Anthropic pair is deliberately the same as everything else: the cheap
+  // route is opt-in on the OpenAI path only.
+  classify:   ["claude-sonnet-5", "claude-sonnet-4-6"] as const,
   // One dispatch per file under review, so this runs many times per review and
   // its input is deliberately small — see src/verify/code-review.ts.
   review:     ["claude-sonnet-5", "claude-sonnet-4-6"] as const,
@@ -95,6 +102,10 @@ export interface ToolDefinition {
 
 export interface GatewayRequest {
   model: string;
+  /** The model the OpenAI-compatible path must actually send, when routing
+   *  chose one other than LLM_MODEL_NAME. `model` above is the Anthropic tier
+   *  name, which that path does not use. */
+  modelOverride?: string | undefined;
   messages: ChatMessage[];
   temperature?: number | undefined;
   maxTokens?: number | undefined;

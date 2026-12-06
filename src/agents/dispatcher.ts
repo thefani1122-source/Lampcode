@@ -42,6 +42,7 @@ import { capMcpTools } from "./mcp-relevance.js";
 import { ToolDisclosure } from "./tool-disclosure.js";
 import { ContextCompactor } from "./context-compactor.js";
 import { summarisePromptCache, type PromptCacheSummary } from "./prompt-cache.js";
+import { resolveDispatchModel } from "./model-routing.js";
 import { EngineeringMemoryManager, type ChangeType, type VerificationStatus } from "../context/engineering-memory.js";
 import { getWebSocketServer } from "../websocket/server.js";
 import { logger } from "../server/logger.js";
@@ -704,6 +705,24 @@ export class AgentDispatcher {
     let turnsExhausted = false;
     let budgetExhausted = false;
     let totalInputTokens = 0;
+    // Resolved ONCE for this dispatch: the request and the cost must name the
+    // same model, or every figure recorded about this dispatch is wrong
+    // (MODEL_PRICING is an exact lookup that falls through to a guess).
+    const routed = resolveDispatchModel({
+      agentType,
+      provider: effectiveProvider,
+      configuredModel:
+        effectiveProvider === "modal"
+          ? (config.LLM_MODEL_NAME ?? config.MODAL_MODEL_NAME ?? model)
+          : model,
+      smallModel: config.LLM_SMALL_MODEL_NAME,
+    });
+    if (routed.usedSmall) {
+      logger.info(
+        { sessionId, agentType, model: routed.model },
+        "Closed-question dispatch routed to the small model",
+      );
+    }
     let totalCachedInputTokens = 0;
     // Each compaction rewrites earlier rounds, so it is the event that breaks
     // the cached prefix. Counted here because it is the only place that knows.
@@ -809,7 +828,9 @@ export class AgentDispatcher {
       roundsUsed = round;
       emitEvent({ type: "turn/start", round });
       const gatewayRequest = {
-        model, messages, maxTokens, thinkingBudget,
+        model,
+        ...(routed.usedSmall ? { modelOverride: routed.model } : {}),
+        messages, maxTokens, thinkingBudget,
         tools: enableTools
           ? options.queryMode
             ? ToolDisclosure.filterForTask(
@@ -1329,10 +1350,9 @@ export class AgentDispatcher {
     });
     logger.info({ sessionId, ...promptCache }, promptCache.note);
 
-    const billingModel =
-      effectiveProvider === "modal"
-        ? (config.LLM_MODEL_NAME ?? config.MODAL_MODEL_NAME ?? "openai-compatible")
-        : model;
+    // The same resolution the request used. Reading config again here is how
+    // a routed dispatch gets costed against the model it did NOT run on.
+    const billingModel = routed.model;
     const usage = this.tracker.computeUsage(
       billingModel,
       totalInputTokens,

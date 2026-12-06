@@ -217,7 +217,10 @@ export async function classifyBuild(
 
     try {
       const result = await opts.dispatcher.dispatch({
-        agentType: "planning",
+        // "classify", not the planner's or the audit's type: this is one closed
+        // question with a parsed answer and a fallback behind it, so it is
+        // eligible for a cheap model (model-routing.ts) while they are not.
+        agentType: "classify",
         usageCategory: "build",
         provider: opts.provider ?? "modal",
         task: { description, outputFormat: "json" },

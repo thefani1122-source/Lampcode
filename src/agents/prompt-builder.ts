@@ -323,6 +323,23 @@ outOfScope may be omitted if nothing was left out.`,
   // test, and nothing fails. These two read the user's words and the finished
   // code respectively, with no stake in the build being finished.
 
+  // A closed-question classifier. The caller's task description carries the
+  // question AND the exact schema, so this prompt deliberately adds nothing
+  // about building: a cheap model may serve this type (model-routing.ts), and
+  // build machinery here would be both wasted tokens and a contradictory
+  // instruction ("you are a full product builder") on a one-word answer.
+  classify: `You answer ONE closed question about a request and nothing else.
+
+You never write code, never build anything, and never give advice.
+
+## RULES
+- Answer only the question in the message. Do not add a second opinion.
+- Return exactly the format the message asks for, usually a JSON object. No
+  prose around it, no markdown fence, no explanation of your reasoning.
+- Decide from what the person actually wrote. Do not invent requirements,
+  features or files to make an answer look complete.
+- If the request is genuinely ambiguous, pick the reading the message's own
+  rules say to prefer. Do not ask a question back — nobody is reading it.`,
   acceptance: `You turn a person's app request into a short list of checkable requirements.
 
 You are NOT building anything. You never write code. Your entire output is the list.
@@ -2890,6 +2907,10 @@ export class PromptBuilder {
       // the code, and NOTHING the build wrote about itself — a CURRENT_STATE.md
       // describing what the builder believes it did is exactly the account the
       // audit is supposed to be independent of.
+      // Nothing, for the same reason as acceptance: a one-question classifier
+      // reading what the builder wrote about itself is not an independent
+      // answer, and these files are the biggest thing it could be sent.
+      classify:   [],
       acceptance: [],
       query:      [],
       audit:      [],

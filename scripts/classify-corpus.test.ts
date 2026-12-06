@@ -59,7 +59,14 @@ ok("the old client keyword regex is removed", !source.includes("CLIENT_ONLY_RE")
 ok("the old auth keyword regex is removed", !source.includes("AUTH_SYSTEM_RE"));
 ok("the old readSignals decision layer is removed", !source.includes("readSignals("));
 ok("the old heuristic decide() fallback is removed", !source.includes("function decide("));
-ok("architecture is requested from the planning model", source.includes('agentType: "planning"') && source.includes("dispatcher.dispatch"));
+// Moved off "planning" deliberately: the real build planner uses that type,
+// and this pass is one closed question with a parsed answer and a fallback
+// behind it, so it is eligible for a cheap model while the planner is not
+// (src/agents/model-routing.ts). What matters here is unchanged — the answer
+// comes from a model, not from a keyword regex.
+ok("architecture is requested from a model dispatch", source.includes('agentType: "classify"') && source.includes("dispatcher.dispatch"));
+ok("and not from the planner's or the audit's agent type",
+   !source.includes('agentType: "planning"') && !source.includes('agentType: "audit"'));
 ok("model failure does not fall back to regex or a guessed framework", source.includes("no build architecture was guessed") && source.includes("No framework, backend or database was guessed"));
 ok("a second bounded call can repair invalid model JSON", source.includes("attempt < 2"));
 
