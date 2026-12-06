@@ -14,7 +14,9 @@
  */
 
 import { importedPackages } from "../src/preview/e2b-service.js";
-import { findBrokenImports, formatBrokenImports } from "../src/verify/import-graph.js";
+import { readFileSync } from "node:fs";
+import { diffBrokenImports, findBrokenImports, formatBrokenImports,
+  importRepairSentence } from "../src/verify/import-graph.js";
 
 let failures = 0;
 function check(name: string, got: unknown, want: unknown): void {
@@ -208,6 +210,100 @@ ok(
   ),
 );
 check("nothing broken formats to nothing", formatBrokenImports([]), "");
+
+// ── What the repair achieved, reported honestly ──────────────────────────────
+//
+// The defect these exist for was visible on screen and nobody could have
+// derived it from the code alone: a real build said "3 import(s) point at
+// files that were never written" and then "4 of those are still missing".
+// Four of three. The repair had written the three files, and those files
+// imported two more — so `after` was never a subset of `before`, and the word
+// "those" was a lie the arithmetic exposed.
+
+const B = (path: string, specifier: string) => ({ path, specifier });
+
+{
+  // The exact shape of the screenshot. Three found, all three written, and the
+  // new files import four that do not exist.
+  const before = [B("src/App.tsx", "./Home"), B("src/App.tsx", "./About"), B("src/App.tsx", "./Shop")];
+  const after = [
+    B("src/Home.tsx", "./HeroCard"), B("src/Home.tsx", "./Feed"),
+    B("src/About.tsx", "./Team"), B("src/Shop.tsx", "./Cart"),
+  ];
+  const d = diffBrokenImports(before, after);
+  check("none of the original three is still missing", d.unfixed.length, 0);
+  check("all three were fixed", d.fixed, 3);
+  check("the four are recognised as newly introduced", d.introduced.length, 4);
+  const line = importRepairSentence(d);
+  ok("and the sentence never says four of three are still missing",
+    line !== null && !line.includes("4 of those"));
+  ok("it says the files were written", line !== null && line.includes("I wrote the missing file"));
+  ok("and that they import four more", line !== null && line.includes("4 file"));
+}
+
+{
+  // The repair genuinely did nothing: the same imports are still broken.
+  const before = [B("src/App.tsx", "./Home"), B("src/App.tsx", "./About")];
+  const d = diffBrokenImports(before, [...before]);
+  check("nothing was fixed", d.fixed, 0);
+  check("both are still missing", d.unfixed.length, 2);
+  check("and nothing was introduced", d.introduced.length, 0);
+  ok("the sentence keeps the original wording for this case",
+    importRepairSentence(d) ===
+      "2 of those are still missing, so parts of the app will not load. Ask me again and I will write them.");
+}
+
+{
+  // Partly fixed AND partly made deeper — both facts, one sentence, neither
+  // standing in for the other.
+  const before = [B("src/App.tsx", "./Home"), B("src/App.tsx", "./About")];
+  const after = [B("src/App.tsx", "./About"), B("src/Home.tsx", "./Hero")];
+  const d = diffBrokenImports(before, after);
+  check("one of the originals was fixed", d.fixed, 1);
+  check("one original is still missing", d.unfixed.length, 1);
+  check("one is new", d.introduced.length, 1);
+  const line = importRepairSentence(d);
+  ok("both facts are stated", line !== null && line.includes("1 of those is still missing") &&
+    line.includes("1 more"));
+}
+
+{
+  // A clean repair says nothing. The user was already told it was starting;
+  // "it worked" after "writing them now…" is noise.
+  const before = [B("src/App.tsx", "./Home")];
+  const d = diffBrokenImports(before, []);
+  check("everything was fixed", d.fixed, 1);
+  check("a clean repair has no sentence", importRepairSentence(d), null);
+}
+
+{
+  // Singular and plural are not decoration here: "1 of those are still
+  // missing" reads as a bug in the tool and makes a user distrust the number.
+  const one = diffBrokenImports([B("a.tsx", "./x")], [B("a.tsx", "./x")]);
+  ok("one unfixed import reads as singular",
+    (importRepairSentence(one) ?? "").startsWith("1 of those is still missing"));
+  const intro = diffBrokenImports([B("a.tsx", "./x")], [B("x.tsx", "./y")]);
+  ok("one introduced import reads as singular",
+    (importRepairSentence(intro) ?? "").includes("1 file that does not exist"));
+}
+
+{
+  // Same specifier from a different file is a different broken import, and
+  // must not be counted as the original one surviving.
+  const d = diffBrokenImports([B("src/App.tsx", "./Card")], [B("src/Page.tsx", "./Card")]);
+  check("a different importer is a different finding", d.unfixed.length, 0);
+  check("so it counts as introduced", d.introduced.length, 1);
+  check("and the original counts as fixed", d.fixed, 1);
+}
+
+// The build route must not go back to reporting the raw after-count.
+{
+  const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+  ok("the build route diffs the two sets", build.includes("diffBrokenImports(broken, after)"));
+  ok("and uses the shared sentence", build.includes("importRepairSentence(delta)"));
+  ok("it no longer calls the after-count 'those'",
+    !build.includes("${after.length} of those"));
+}
 
 console.log(failures === 0 ? "\nall cases passed" : `\n${failures} case(s) failed`);
 process.exit(failures === 0 ? 0 : 1);

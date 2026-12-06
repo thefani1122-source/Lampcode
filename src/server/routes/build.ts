@@ -77,7 +77,8 @@ import { uploadProjectFiles, downloadProjectFiles, signPreviewScreenshot,
 import { classifyBuild, type BuildClassification } from "../../agents/build-classifier.js";
 import { shouldPlan, planBuild, formatPlanForPrompt, formatBuildShapeForPrompt, inferExistingDatabase, shouldUseFullstackEdit, type PlanningBuildShape } from "../../agents/build-planner.js";
 import { findDeadCode, formatDeadCode, tallyDeadCode, type DeadCodeKind } from "../../verify/dead-code.js";
-import { findBrokenImports, formatBrokenImports } from "../../verify/import-graph.js";
+import { diffBrokenImports, findBrokenImports, formatBrokenImports,
+  importRepairSentence } from "../../verify/import-graph.js";
 import { findArchitectureGaps, formatArchitectureGaps, type ArchitectureKind } from "../../verify/architecture.js";
 import { findFrameworkGaps, formatFrameworkGaps, tallyFrameworkGaps } from "../../verify/framework-rules.js";
 import { findPaymentGaps, formatPaymentGaps, tallyPaymentGaps } from "../../verify/payment-rules.js";
@@ -3826,17 +3827,22 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
             if (created.length > 0) {
               recorder.record({ type: "files/written", paths: created, added: 0, removed: 0 });
             }
+            // `after` is NOT a subset of `broken`: this repair writes files,
+            // and a file it writes can import something that does not exist
+            // either. Reported as `after.length` it produced a sentence that
+            // was arithmetically impossible — a real build said "3 import(s)
+            // point at files that were never written" and then "4 of those are
+            // still missing". So the two sets are diffed and named separately.
             const after = findBrokenImports(allFiles);
+            const delta = diffBrokenImports(broken, after);
             console.log(
-              `[build] broken imports session=${sessionId} before=${broken.length} after=${after.length}`,
+              `[build] broken imports session=${sessionId} before=${broken.length} ` +
+              `after=${after.length} fixed=${delta.fixed} unfixed=${delta.unfixed.length} ` +
+              `introduced=${delta.introduced.length}`,
             );
-            if (after.length > 0) {
-              server?.thinking(sessionId, {
-                sessionId,
-                text:
-                  `${after.length} of those are still missing, so parts of the app will not load. ` +
-                  `Ask me again and I will write them.`,
-              });
+            const sentence = importRepairSentence(delta);
+            if (sentence !== null) {
+              server?.thinking(sessionId, { sessionId, text: sentence });
             }
           } catch (err) {
             logger.warn({ sessionId, err }, "Broken-import repair dispatch failed");

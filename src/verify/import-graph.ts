@@ -210,3 +210,87 @@ export function formatBrokenImports(broken: Array<{ path: string; specifier: str
     broken.map((b) => `- ${b.path} imports "${b.specifier}"`).join("\n")
   );
 }
+
+// ── What the repair actually achieved ────────────────────────────────────────
+
+export interface BrokenImport {
+  path: string;
+  specifier: string;
+}
+
+export interface ImportRepairDelta {
+  /** In the original set and STILL broken. These are the ones "of those". */
+  unfixed: BrokenImport[];
+  /** NOT in the original set — the repair's own new files import these. */
+  introduced: BrokenImport[];
+  /** How many of the original set are now resolvable. */
+  fixed: number;
+}
+
+const key = (b: BrokenImport) => `${b.path}|${b.specifier}`;
+
+/**
+ * Compare the broken-import set before and after the repair.
+ *
+ * Why this exists rather than `after.length`: the repair WRITES files, and a
+ * file it writes can import something that does not exist either. So `after`
+ * is not a subset of `before` — it is a different set that overlaps it.
+ *
+ * Reporting `after.length` as "N of those are still missing" therefore made a
+ * claim that could be arithmetically impossible, and was: a real build said
+ * "3 import(s) point at files that were never written" and then "4 of those
+ * are still missing". Four of three. The repair had written the three files
+ * and those files imported two more.
+ *
+ * The difference is not cosmetic. "Still missing" means the repair did
+ * nothing; "newly introduced" means the repair ran, wrote real files, and left
+ * a shallower hole — which is progress, and is also the signal that running it
+ * again would help. One sentence cannot stand for both.
+ */
+export function diffBrokenImports(
+  before: readonly BrokenImport[],
+  after: readonly BrokenImport[],
+): ImportRepairDelta {
+  const beforeKeys = new Set(before.map(key));
+  const afterKeys = new Set(after.map(key));
+  return {
+    unfixed: after.filter((b) => beforeKeys.has(key(b))),
+    introduced: after.filter((b) => !beforeKeys.has(key(b))),
+    fixed: before.filter((b) => !afterKeys.has(key(b))).length,
+  };
+}
+
+/**
+ * What to tell the user, or `null` when there is nothing left to say.
+ *
+ * `null` on a clean repair is deliberate: the user was already told the repair
+ * was starting, and "it worked" after a message that says "writing them now…"
+ * is noise. Silence here means the imports resolve.
+ */
+export function importRepairSentence(delta: ImportRepairDelta): string | null {
+  const plural = (n: number) => (n === 1 ? "" : "s");
+  if (delta.unfixed.length > 0 && delta.introduced.length > 0) {
+    return (
+      `${delta.unfixed.length} of those ${delta.unfixed.length === 1 ? "is" : "are"} still ` +
+      `missing, and the file${plural(delta.introduced.length)} I wrote import ` +
+      `${delta.introduced.length} more that ${delta.introduced.length === 1 ? "does" : "do"} ` +
+      `not exist yet — so parts of the app will not load. Ask me again and I will write them.`
+    );
+  }
+  if (delta.unfixed.length > 0) {
+    return (
+      `${delta.unfixed.length} of those ${delta.unfixed.length === 1 ? "is" : "are"} still ` +
+      `missing, so parts of the app will not load. Ask me again and I will write them.`
+    );
+  }
+  if (delta.introduced.length > 0) {
+    return (
+      `I wrote the missing file${plural(delta.fixed)}, but ` +
+      `${delta.introduced.length === 1 ? "one of them imports" : "they import"} ` +
+      `${delta.introduced.length} file${plural(delta.introduced.length)} that ` +
+      `${delta.introduced.length === 1 ? "does" : "do"} not exist yet, so parts of the app ` +
+      `will not load. Ask me again and I will write ${delta.introduced.length === 1 ? "it" : "them"}.`
+    );
+  }
+  return null;
+}
