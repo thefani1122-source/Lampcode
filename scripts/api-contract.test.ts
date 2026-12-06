@@ -569,5 +569,250 @@ export interface Node { id: number; child: Node }
   ok("and it points at the tool with the rest", inline.includes("check_api"));
 }
 
+// ── An unannotated wrapper is not a contract-free one ────────────────────────
+//
+// The gate read the client's expectation only from a return type annotation,
+// and nothing in this repo requires one — so a wrapper written without one
+// gave the comparison nothing to do and the gate reported CLEAN on a real
+// mismatch. Measured 2026-12-06 on the reported case: a client reading
+// {movies, genres} against a server answering {trending, popular, topRated}
+// produced two precise findings with an annotation and ZERO without.
+//
+// The fallback reads what the CALLERS read. These cases are mostly about it
+// staying quiet when it should: a false finding here sends a repair loop after
+// nothing, which is worse than the silence it replaces.
+
+const HOME_TRAFFIC: Exchange[] = [{
+  method: "GET", path: "/api/home", status: 200,
+  responseBody: { trending: [], popular: [], topRated: [] },
+}];
+
+function usageMismatches(client: string, caller: string, key: string) {
+  const files: Record<string, string> = {
+    "src/lib/api.ts": `const API_BASE = "";\n${client}`,
+    "src/pages/Home.tsx": caller,
+  };
+  const declared = declaredApiShapes(files, key);
+  return {
+    declared,
+    mismatches: compareDeclaredObserved(declared, buildContract(HOME_TRAFFIC)),
+  };
+}
+
+const UNANNOTATED = `export async function getHome() {
+  const res = await fetch(\`\${API_BASE}/api/home\`);
+  return res.json();
+}`;
+
+{
+  // The reported case, exactly.
+  const { declared, mismatches } = usageMismatches(
+    UNANNOTATED,
+    `import { getHome } from "../lib/api";
+export default function Home() {
+  const data = await getHome();
+  return <div>{data.movies.length}{data.genres.length}</div>;
+}`,
+    "u-reported",
+  );
+  ok("an unannotated wrapper still yields a shape", declared[0]?.shape !== null);
+  ok("and it is marked as coming from usage, not from a claim",
+    declared[0]?.shapeSource === "usage");
+  ok("the reported mismatch is now FOUND, not reported clean",
+    mismatches.length === 2 &&
+      mismatches.every((m) => m.kind === "missing-field") &&
+      mismatches.map((m) => m.at).sort().join(",") === "genres,movies",
+    JSON.stringify(mismatches));
+  ok("the finding names what the response actually had",
+    mismatches[0]?.detail.includes("popular, topRated, trending") === true);
+}
+
+{
+  // Destructuring is the other common shape of the same read.
+  const { mismatches } = usageMismatches(
+    UNANNOTATED,
+    `import { getHome } from "../lib/api";
+export default function Home() {
+  const { movies } = await getHome();
+  return <div>{movies.length}</div>;
+}`,
+    "u-destructure",
+  );
+  ok("a destructured read is a read", mismatches.map((m) => m.at).join(",") === "movies",
+    JSON.stringify(mismatches));
+}
+
+{
+  const { mismatches } = usageMismatches(
+    UNANNOTATED,
+    `import { getHome } from "../lib/api";
+export default async function Home() {
+  return <div>{(await getHome()).movies.length}</div>;
+}`,
+    "u-direct",
+  );
+  ok("a direct read off the call is a read", mismatches.map((m) => m.at).join(",") === "movies",
+    JSON.stringify(mismatches));
+}
+
+// ── Staying quiet ────────────────────────────────────────────────────────────
+
+{
+  // The client GUARDED the read. Absence is handled, so it is not a bug —
+  // and a gate that complained here would be telling the author to fix
+  // working defensive code.
+  const { mismatches } = usageMismatches(
+    UNANNOTATED,
+    `import { getHome } from "../lib/api";
+export default function Home() {
+  const data = await getHome();
+  return <div>{data.movies?.length ?? 0}</div>;
+}`,
+    "u-optional",
+  );
+  ok("an optional-chained read is not a missing field", mismatches.length === 0,
+    JSON.stringify(mismatches));
+}
+
+{
+  // The forms of "absence is handled" that are NOT an optional read of the
+  // field itself. A first attempt checked `node.questionDotToken` and got
+  // every one of these wrong: in `data.movies?.length` the optional token is
+  // on `.length`, so the read of `movies` looks unguarded.
+  for (const [label, expr] of [
+    ["an optional consumption", "data.movies?.length ?? 0"],
+    ["a nullish fallback", "(data.movies ?? []).length"],
+    ["an or-fallback", "(data.movies || []).length"],
+    ["an and-guard", "data.movies && data.movies.length"],
+    ["a ternary guard", "data.movies ? data.movies.length : 0"],
+    ["a negated test", "!data.movies ? 0 : data.movies.length"],
+    ["an optional read of the field itself", "data?.movies"],
+  ] as const) {
+    const { mismatches } = usageMismatches(
+      UNANNOTATED,
+      `import { getHome } from "../lib/api";
+export default function Home() {
+  const data = await getHome();
+  return <div>{${expr}}</div>;
+}`,
+      `u-handled-${expr}`,
+    );
+    ok(`${label} is not a missing field`, mismatches.length === 0, JSON.stringify(mismatches));
+  }
+
+  // And the unguarded forms must STILL be found, or the rule above has simply
+  // turned the gate off.
+  for (const [label, expr] of [
+    ["a direct length read", "data.movies.length"],
+    ["a map over it", "data.movies.map((m) => m)"],
+  ] as const) {
+    const { mismatches } = usageMismatches(
+      UNANNOTATED,
+      `import { getHome } from "../lib/api";
+export default function Home() {
+  const data = await getHome();
+  return <div>{${expr}}</div>;
+}`,
+      `u-unguarded-${expr}`,
+    );
+    ok(`${label} is still a finding`, mismatches.map((m) => m.at).join(",") === "movies",
+      JSON.stringify(mismatches));
+  }
+}
+
+{
+  const { mismatches } = usageMismatches(
+    UNANNOTATED,
+    `import { getHome } from "../lib/api";
+export default function Home() {
+  const { movies = [] } = await getHome();
+  return <div>{movies.length}</div>;
+}`,
+    "u-default",
+  );
+  ok("a destructured default is not a missing field", mismatches.length === 0,
+    JSON.stringify(mismatches));
+}
+
+{
+  // The result is handed on whole. Nothing is known about any field of it, and
+  // guessing would be inventing a contract.
+  const { declared } = usageMismatches(
+    UNANNOTATED,
+    `import { getHome } from "../lib/api";
+export default function Home() {
+  const data = await getHome();
+  return <Cards data={data} />;
+}`,
+    "u-whole",
+  );
+  ok("a result passed on whole says nothing about its fields",
+    declared[0]?.shape === null && declared[0]?.shapeSource === null);
+}
+
+{
+  // A same-named variable in a DIFFERENT function must not contribute: that
+  // read is about something else entirely.
+  const { mismatches } = usageMismatches(
+    UNANNOTATED,
+    `import { getHome } from "../lib/api";
+export function Other({ data }: { data: { somethingElse: string } }) {
+  return <div>{data.somethingElse}</div>;
+}
+export default function Home() {
+  const data = await getHome();
+  return <div>{data.movies.length}</div>;
+}`,
+    "u-scope",
+  );
+  ok("a same-named variable in another function is not this wrapper's result",
+    mismatches.map((m) => m.at).join(",") === "movies", JSON.stringify(mismatches));
+}
+
+{
+  // Usage knows NAMES, not types. A usage shape must never be able to produce
+  // a wrong-type or nullable finding — those would be claims it cannot support.
+  const traffic: Exchange[] = [{
+    method: "GET", path: "/api/home", status: 200,
+    responseBody: { movies: "not-a-list" },
+  }];
+  const files: Record<string, string> = {
+    "src/lib/api.ts": `const API_BASE = "";\n${UNANNOTATED}`,
+    "src/pages/Home.tsx": `import { getHome } from "../lib/api";
+export default function Home() {
+  const data = await getHome();
+  return <div>{data.movies.length}</div>;
+}`,
+  };
+  const m = compareDeclaredObserved(declaredApiShapes(files, "u-types"), buildContract(traffic));
+  ok("a usage shape never claims a type", m.every((x) => x.kind !== "wrong-type"),
+    JSON.stringify(m));
+  ok("and a field that IS present produces nothing", m.length === 0, JSON.stringify(m));
+}
+
+{
+  // An annotation is the stronger claim and still wins, so adding this
+  // fallback cannot change an annotated wrapper's verdict.
+  const files: Record<string, string> = {
+    "src/lib/api.ts": `const API_BASE = "";
+export interface Home { movies: string[] }
+export async function getHome(): Promise<Home> {
+  const res = await fetch(\`\${API_BASE}/api/home\`);
+  return res.json();
+}`,
+    "src/pages/Home.tsx": `import { getHome } from "../lib/api";
+export default function Home() {
+  const data = await getHome();
+  return <div>{data.genres.length}</div>;
+}`,
+  };
+  const declared = declaredApiShapes(files, "u-annotation-wins");
+  ok("an annotated wrapper is still read from its annotation",
+    declared[0]?.shapeSource === "annotation");
+  const m = compareDeclaredObserved(declared, buildContract(HOME_TRAFFIC));
+  ok("so the annotation's field is what is checked, not the caller's",
+    m.length === 1 && m[0]?.at === "movies", JSON.stringify(m));
+}
+
 console.log(failures === 0 ? "\nAll api-contract cases passed." : `\n${failures} case(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);

@@ -1,6 +1,6 @@
 import ts from "typescript";
 import { acquireProject } from "./ts-project.js";
-import { mergeShapes, templatePath, type Shape } from "./http-shape.js";
+import { mergeShapes, templatePath, type FieldShape, type Shape } from "./http-shape.js";
 
 /**
  * What the FRONTEND has declared it expects back from each endpoint.
@@ -43,8 +43,22 @@ export interface DeclaredEndpoint {
   method: string;
   /** Templated exactly as observed paths are, so the two can be matched. */
   path: string;
-  /** The structure the client expects, or null when it declared no return type. */
+  /** The structure the client expects, or null when nothing could be concluded. */
   shape: Shape | null;
+  /**
+   * Where that structure came from.
+   *
+   * "annotation" is a CLAIM the client made about the response. "usage" is an
+   * OBSERVATION of which fields the client's callers actually read off the
+   * result, used when the wrapper has no return type — which is most of them,
+   * because nothing requires one and a model rarely writes one. A usage shape
+   * carries field NAMES only, never types, so it can produce a missing-field
+   * finding and never a wrong-type one.
+   *
+   * Recorded rather than inferred from `shape`, because when a finding is
+   * disputed the first question is which of the two it rests on.
+   */
+  shapeSource: "annotation" | "usage" | null;
   file: string;
 }
 
@@ -290,6 +304,222 @@ function nameOf(declaration: ts.Node): string {
  * Scans the whole project rather than only `src/lib/api.ts`: the prompt asks
  * for that file, and a build that ignored it still deserves to be checked.
  */
+/**
+ * Whether the client HANDLED this field being absent.
+ *
+ * Not the same question as whether the access itself used `?.`, which is what
+ * a first attempt checked and got wrong: in `data.movies?.length` the optional
+ * token sits on `.length`, so the read of `movies` looks unguarded — yet
+ * `movies` being absent yields `undefined` and nothing throws. The author has
+ * handled it, and a gate that reported it would be telling them to fix working
+ * defensive code.
+ *
+ * Handled when:
+ *   data?.movies        the read itself is optional
+ *   data.movies?.x      the result is consumed optionally
+ *   data.movies ?? []   a fallback is supplied
+ *   data.movies || []   likewise
+ *   data.movies && ...  the read is a guard
+ *
+ * Unhandled — and therefore evidence — when the value is used directly:
+ *   data.movies.length
+ *   data.movies.map(...)
+ */
+function absenceHandled(node: ts.PropertyAccessExpression): boolean {
+  if (node.questionDotToken !== undefined) return true;
+  const parent = node.parent;
+  if (
+    (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent) ||
+      ts.isCallExpression(parent)) &&
+    parent.expression === node &&
+    parent.questionDotToken !== undefined
+  ) {
+    return true;
+  }
+  // A read in a TEST position is not a use: it cannot throw whatever the value
+  // is, and it is the author saying they expect it to be absent sometimes.
+  if (ts.isConditionalExpression(parent) && parent.condition === node) return true;
+  if (ts.isIfStatement(parent) && parent.expression === node) return true;
+  if (ts.isPrefixUnaryExpression(parent) && parent.operator === ts.SyntaxKind.ExclamationToken) {
+    return true;
+  }
+  if (ts.isBinaryExpression(parent) && parent.left === node) {
+    const op = parent.operatorToken.kind;
+    if (
+      op === ts.SyntaxKind.QuestionQuestionToken ||
+      op === ts.SyntaxKind.BarBarToken ||
+      op === ts.SyntaxKind.AmpersandAmpersandToken
+    ) {
+      return true;
+    }
+  }
+  return dominatedByOwnGuard(node);
+}
+
+/**
+ * Whether an earlier test of this very expression protects this read.
+ *
+ * `data.movies && data.movies.length` and
+ * `data.movies ? data.movies.length : 0` both contain an UNGUARDED read of
+ * `movies` that cannot run when `movies` is absent, because the guard beside
+ * it short-circuits. Without this, the second read made the field look
+ * required and the gate reported a missing field on code that handles it —
+ * and `x && x.y` is far too common in React for that to be acceptable.
+ *
+ * Matched on the expression's own TEXT, which is the right notion here: both
+ * halves are in one file and the question is literally "did the author test
+ * this same thing first". Deliberately NOT control-flow analysis — an
+ * `if (!data.movies) return;` earlier in the function is still missed, and
+ * that limit is recorded rather than guessed at.
+ */
+function dominatedByOwnGuard(node: ts.PropertyAccessExpression): boolean {
+  const text = node.getText();
+  for (let child: ts.Node = node, p = node.parent; p; child = p, p = p.parent) {
+    if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+      if (child === p.right && p.left.getText() === text) return true;
+    }
+    if (ts.isConditionalExpression(p)) {
+      if (child === p.whenTrue && p.condition.getText() === text) return true;
+      // The mirror: `!data.movies ? 0 : data.movies.length`. Left out, the
+      // rule would be arbitrary — the same code with the branches swapped.
+      if (
+        child === p.whenFalse &&
+        ts.isPrefixUnaryExpression(p.condition) &&
+        p.condition.operator === ts.SyntaxKind.ExclamationToken &&
+        p.condition.operand.getText() === text
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * What the callers of an unannotated wrapper actually read off its result.
+ *
+ * This is the half of the contract gate that was missing. `declaredApiShapes`
+ * read the client's expectation ONLY from a return type annotation, so a
+ * wrapper written without one — which is most of them, since nothing in this
+ * repo requires one — gave the comparison nothing to do and the gate reported
+ * clean. Measured 2026-12-06 on the reported case: a client reading
+ * `{movies, genres}` against a server answering `{trending, popular, topRated}`
+ * produced TWO precise findings with an annotation and ZERO without.
+ *
+ * Three read patterns are recognised, all of them local to one function body
+ * so no dataflow across calls is attempted:
+ *
+ *   const { movies } = await getHome();       destructuring
+ *   const d = await getHome(); d.movies       through one variable
+ *   (await getHome()).movies                  directly
+ *
+ * It is deliberately CONSERVATIVE, because a false finding sends a repair loop
+ * after nothing, which is worse here than staying quiet:
+ *
+ * - Only field NAMES are collected, never types. Every field gets an unknown
+ *   inner shape, so a usage shape can produce `missing-field` and can never
+ *   produce `wrong-type` — usage tells you what is read, not what it holds.
+ * - A read whose absence the client HANDLED is recorded as OPTIONAL, which
+ *   `diffShapes` already treats as "absent is fine". See `absenceHandled` —
+ *   the rule is not "did this access use `?.`", which is what a first attempt
+ *   checked and got wrong.
+ * - A result passed somewhere whole, iterated, or spread yields nothing. Only
+ *   a named field read is evidence about a named field.
+ * - `null` when nothing is read, so silence stays the default.
+ */
+function usageShapeOf(
+  fn: string,
+  sourceFiles: readonly ts.SourceFile[],
+  broken: ReadonlySet<string>,
+  pathOf: (source: ts.SourceFile) => string,
+): Shape | null {
+  if (fn === "" || fn === "(anonymous)") return null;
+  // name → was EVERY read of it guarded by `?.`
+  const fields = new Map<string, boolean>();
+  const note = (name: string, optional: boolean): void => {
+    if (name === "" || fields.size >= MAX_MEMBERS) return;
+    fields.set(name, (fields.get(name) ?? true) && optional);
+  };
+
+  /** `fn(...)`, with or without an await around it. */
+  const isWrapperCall = (node: ts.Node): boolean =>
+    ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === fn;
+  const unwrapAwait = (node: ts.Expression): ts.Expression =>
+    ts.isAwaitExpression(node) ? node.expression
+      : ts.isParenthesizedExpression(node) ? unwrapAwait(node.expression)
+        : node;
+
+  for (const source of sourceFiles) {
+    if (broken.has(pathOf(source))) continue;
+    // Cheap reject before walking: the wrapper's name must appear at all.
+    if (!source.text.includes(fn)) continue;
+
+    const visit = (node: ts.Node): void => {
+      // (await getHome()).movies  /  (await getHome())?.movies
+      if (ts.isPropertyAccessExpression(node) && isWrapperCall(unwrapAwait(node.expression))) {
+        note(node.name.text, absenceHandled(node));
+      }
+
+      if (ts.isVariableDeclaration(node) && node.initializer) {
+        const init = unwrapAwait(node.initializer);
+        if (isWrapperCall(init)) {
+          // const { movies, genres } = await getHome();
+          if (ts.isObjectBindingPattern(node.name)) {
+            for (const element of node.name.elements) {
+              const key = element.propertyName ?? element.name;
+              if (ts.isIdentifier(key)) {
+                // A default (`= []`) means the client handles absence.
+                note(key.text, element.initializer !== undefined);
+              }
+            }
+          } else if (ts.isIdentifier(node.name)) {
+            // const d = await getHome();  …then every d.<field> in the
+            // enclosing function. Scoped to that function so a same-named
+            // variable elsewhere cannot contribute.
+            const held = node.name.text;
+            const scope = enclosingBody(node) ?? node.getSourceFile();
+            const readsOf = (inner: ts.Node): void => {
+              if (
+                ts.isPropertyAccessExpression(inner) &&
+                ts.isIdentifier(inner.expression) &&
+                inner.expression.text === held
+              ) {
+                note(inner.name.text, absenceHandled(inner));
+              }
+              ts.forEachChild(inner, readsOf);
+            };
+            ts.forEachChild(scope, readsOf);
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    ts.forEachChild(source, visit);
+  }
+
+  if (fields.size === 0) return null;
+  const out: Record<string, FieldShape> = {};
+  for (const [name, optional] of fields) {
+    // present < samples is how `diffShapes` reads "optional", so a guarded
+    // read is recorded as absent from the one sample.
+    out[name] = { shape: UNKNOWN, present: optional ? 0 : 1 };
+  }
+  return { kind: "object", samples: 1, fields: out };
+}
+
+/** The function body a node sits in, for scoping a variable's reads. */
+function enclosingBody(node: ts.Node): ts.Node | null {
+  for (let p: ts.Node | undefined = node.parent; p; p = p.parent) {
+    if (
+      ts.isFunctionDeclaration(p) || ts.isFunctionExpression(p) ||
+      ts.isArrowFunction(p) || ts.isMethodDeclaration(p)
+    ) {
+      return p.body ?? null;
+    }
+  }
+  return null;
+}
+
 export function declaredApiShapes(
   files: Record<string, string>,
   projectKey?: string,
@@ -332,11 +562,21 @@ export function declaredApiShapes(
 
         if (found) {
           const hit = found as { path: string; method: string };
+          const fn = nameOf(node);
+          // An annotation is the stronger claim and is used whenever it
+          // exists. Without one the gate used to have NOTHING to compare and
+          // reported clean — measured 2026-12-06: a client reading
+          // {movies, genres} against a server answering
+          // {trending, popular, topRated} produced zero findings when the
+          // wrapper was unannotated and two when it was. So the fallback is
+          // what the callers READ.
+          const usage = annotation ? null : usageShapeOf(fn, sourceFiles, broken, view.pathOf);
           out.push({
-            fn: nameOf(node),
+            fn,
             method: hit.method,
             path: hit.path,
-            shape: annotation ? expandTypeNode(annotation, checker, 0, new Set()) : null,
+            shape: annotation ? expandTypeNode(annotation, checker, 0, new Set()) : usage,
+            shapeSource: annotation ? "annotation" : usage ? "usage" : null,
             file,
           });
         }
