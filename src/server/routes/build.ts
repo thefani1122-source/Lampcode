@@ -2060,8 +2060,11 @@ export async function runFastBuild(
     // shipping no persistence at all.
     const criteriaPromise: Promise<ExtractResult> = shouldAudit()
       ? extractCriteria({ dispatcher, prompt, sessionId, userId, projectId, provider })
-          .catch(() => ({ criteria: [], costUsd: 0, reason: "extraction threw" }))
-      : Promise.resolve({ criteria: [], costUsd: 0, reason: "disabled" });
+          // extractCriteria does not throw, so this is belt and braces — but it
+          // still has to carry a structured reason, or a rejection here would
+          // be the one path that reaches the record with nothing to say.
+          .catch(() => ({ criteria: [], costUsd: 0, reason: "extraction threw", noCriteria: "dispatch-failed" as const }))
+      : Promise.resolve({ criteria: [], costUsd: 0, reason: "disabled", noCriteria: "audit-disabled" as const });
 
     // Show what was understood as soon as extraction completes, without
     // joining the build's critical path. Catch the side-effect chain too so a
@@ -5066,6 +5069,22 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     // keeps `unverified` apart from `fail` — nothing else in the build can tell
     // the difference between "checked and fine" and "never checked".
     const extracted = extractedCriteria;
+    // WHY there will be no audit, when there will be none. Computed here, where
+    // the decision is actually made, rather than reconstructed at save time —
+    // `extracted.noCriteria` is the extractor's own account and is the only
+    // place the eight cases are still distinguishable. `audit-disabled` is
+    // separated out because it is a deliberate setting, not a failure, and the
+    // kill switch being off must not read as an extraction that broke.
+    const auditUnavailableRecord: NonNullable<BuildOutcome["auditUnavailable"]> | undefined =
+      extracted.criteria.length > 0
+        ? undefined
+        : {
+            reason: extracted.noCriteria ?? (shouldAudit() ? "wrong-shape" : "audit-disabled"),
+            ...(extracted.reason !== undefined && extracted.noCriteria === "dispatch-failed"
+              ? { detail: extracted.reason }
+              : {}),
+            costUsd: extracted.costUsd,
+          };
     let completionAudit: CompletionAudit | null = null;
     if (extracted.criteria.length > 0) {
       // A gate verdict is only evidence about the code that existed when it
@@ -5904,7 +5923,9 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       ...(storageEvidence ? { storage: storageEvidence } : {}),
       ...(completionAudit
         ? { completionAudit, unverifiedCount: completionAudit.unverified }
-        : {}),
+        : auditUnavailableRecord
+          ? { auditUnavailable: auditUnavailableRecord }
+          : {}),
       ...(journeyVerification ? { journey: journeyVerification } : {}),
       ...(fullstackEvidence ? { fullstack: fullstackEvidence } : {}),
       ...(classification
@@ -5983,6 +6004,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       audit: completionAudit
         ? { criteria: completionAudit.criteria, verdicts: completionAudit.verdicts }
         : null,
+      auditUnavailable: outcome.auditUnavailable ?? null,
       auditRepaired: auditRepair?.fixed ?? 0,
     });
 
@@ -6059,7 +6081,21 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     const auditUnresolvedCount = completionAudit
       ? completionAudit.contradicted + completionAudit.unverified + (completionAudit.criteriaDropped ?? 0)
       : 0;
-    const auditUnavailable = shouldAudit() && completionAudit === null;
+    // A build with no audit is incomplete UNLESS the extractor stated the
+    // prompt asks for nothing checkable. That one case is a "not applicable",
+    // the same distinction `check_page: "not-applicable"` draws — and unlike
+    // the other seven it is a positive statement rather than an absence.
+    //
+    // It is deliberately NOT given the page gate's licence to make a build
+    // `success` on its own: `wroteRenderableSurface` cross-checks that gate
+    // mechanically against the files on disk, and there is no mechanical
+    // equivalent for "the user asked for nothing checkable" — the only witness
+    // is the extractor, which is the thing being relied on. So `none-stated`
+    // stops counting as a GAP while still leaving the build's success to the
+    // other gates. Raising it further needs a non-model cross-check first.
+    const auditNoneStated =
+      completionAudit === null && auditUnavailableRecord?.reason === "none-stated";
+    const auditUnavailable = shouldAudit() && completionAudit === null && !auditNoneStated;
     const auditIncomplete = auditUnavailable || auditUnresolvedCount > 0;
     // These five findings mean a visible control cannot complete its labelled
     // action. Orphan endpoints and placeholder copy remain advisory because
@@ -6080,7 +6116,8 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
         `page=${outcome.checkPage} ${pageFailureLine(outcome.pageFailure ?? null)} ` +
         `types=${outcome.checkTypes} testsFailed=${testsFailed} ` +
         `planUnverified=${planningUnverified} auditUnresolved=${auditUnresolvedCount} ` +
-        `auditUnavailable=${auditUnavailable} hollowControls=${hollowControls} ` +
+        `auditUnavailable=${auditUnavailable}${auditUnavailableRecord ? `(${auditUnavailableRecord.reason})` : ""} ` +
+        `hollowControls=${hollowControls} ` +
         `dataLayerFindings=${dataLayerFindings.length} stale=${stillStale.length} ` +
         `postBuildOverran=${postBuildOverran} turnsExhausted=${result.turnsExhausted} budgetExhausted=${result.budgetExhausted}`,
       );

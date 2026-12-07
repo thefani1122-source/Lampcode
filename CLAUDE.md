@@ -601,6 +601,28 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     presented as current is worse than none, so `carriedFindings` is set even when the newest
     turn has none. A row carrying only a NAME is still skipped: `github_query` in a prompt is
     not evidence, it is noise shaped like evidence.
+25. **An absence has to say why it is there, and `null` cannot say anything.** Same disease as
+    bite 24, found in the audit on 2026-12-07. `build_outcome.completionAudit` was written
+    `null` for EIGHT structurally different situations — the extractor stating the prompt asks
+    for nothing checkable, an empty reply, prose instead of JSON, a reply cut off mid-JSON, a
+    shape mismatch, entries with no `text`, the extraction dispatch throwing, and
+    `COMPLETION_AUDIT_ENABLED` being off — and the row kept none of them. Three production
+    rows (2026-11-16, 2026-11-21, 2026-11-29) carry a null audit and cannot be told apart.
+    Note where the reason was: `extractCriteria` had computed one all along and put it in
+    `ExtractResult.reason`, which reached `logger.warn` and was then dropped on the floor.
+    **If you find yourself writing a reason to a log, ask what reads the log** — nothing here
+    does, and a reason that only a human tailing output can see is a reason the product does
+    not have. It is now `NoCriteriaReason` (eight members, set by `parseCriteria` itself),
+    persisted as `BuildOutcome.auditUnavailable` with the attempt's cost, and shown as the
+    card's `requirements` row — needed because `audit: null` left `missing` empty, and an
+    empty "what you asked for that is not there" list reads as "everything you asked for is
+    there", which is the strongest claim the card makes. `none-stated` is the ONLY member
+    that means "nothing to check"; it stops counting as a gap (bite 23's third state) but is
+    deliberately NOT given `check_page: "not-applicable"`'s licence to make a build
+    `success`, because that gate is cross-checked mechanically by `wroteRenderableSurface`
+    and there is no mechanical cross-check for "the user asked for nothing" — the only
+    witness is the extractor, which is the thing being relied on. **A relaxation is only as
+    trustworthy as the non-model check behind it.**
 
 ## What makes this product different — and why it is currently invisible
 

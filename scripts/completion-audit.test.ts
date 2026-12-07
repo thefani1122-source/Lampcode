@@ -665,6 +665,111 @@ ok("formatFilesForAudit: total stays within budget", withHuge.length < 120_000);
   check("an already-unverified verdict keeps its own note", discountFakedEvidence(base, ["src/lib/api.ts"]).verdicts[2]?.note, "never checked");
 }
 
+// ── parseCriteria: WHY it came back empty ────────────────────────────────────
+//
+// Seven of the eight NoCriteriaReason values are produced here (the eighth,
+// `audit-disabled`, is set by the build before this function is reached).
+// These cases exist because the eight were one empty array until 2026-12-07,
+// so a row with no audit could not be told from a row whose prompt genuinely
+// asked for nothing checkable. The distinction decides whether a build with no
+// audit is unremarkable or has a hole in its evidence.
+
+function why(raw: string): string | undefined {
+  const stats: { dropped: number; noCriteriaReason?: string } = { dropped: 0 };
+  parseCriteria(raw, stats as { dropped: number });
+  return stats.noCriteriaReason;
+}
+
+check("why: nothing at all is empty-response", why(""), "empty-response");
+check("why: whitespace only is empty-response", why("   \n\t "), "empty-response");
+check("why: prose with no object is not-json", why("I cannot help with that."), "not-json");
+check(
+  "why: a question back is not-json",
+  why("Could you clarify what the app should do?"),
+  "not-json",
+);
+// A bare array reads as wrong-shape, not not-json: the parser slices from the
+// first `{` to the last `}`, so the entry INSIDE the array parses fine and is
+// then found to have no `criteria` key. Pinned because it is not obvious.
+check("why: a bare array is wrong-shape, via the entry inside it", why('[{"text":"a"}]'), "wrong-shape");
+check("why: a cut-off object is malformed-json, not prose", why('{"criteria":[{"text":"Not'), "malformed-json");
+// Anything that parses after the slice is necessarily an object, so the "not an
+// object" path is unreachable; a trailing-junk slice fails the parse instead.
+check("why: trailing junk inside the braces is malformed-json", why("{} and then}"), "malformed-json");
+check("why: an object with no criteria key is wrong-shape", why('{"items":[]}'), "wrong-shape");
+check("why: criteria that is not an array is wrong-shape", why('{"criteria":"none"}'), "wrong-shape");
+
+// The pair this whole type exists for.
+check("why: an empty criteria array is none-stated", why('{"criteria":[]}'), "none-stated");
+check(
+  "why: entries with no text are all-entries-invalid, NOT none-stated",
+  why('{"criteria":[{"kind":"data"},{"text":"   "}]}'),
+  "all-entries-invalid",
+);
+// Duplicates alone cannot empty the list — the first copy is always kept — so
+// this records no reason at all. Pinned so a future dedupe change that starts
+// dropping both copies is caught here rather than silently reading as a prompt
+// that asked for nothing.
+check(
+  "why: duplicate entries keep the first copy and record no reason",
+  why('{"criteria":[{"text":"Notes persist"},{"text":"notes PERSIST"}]}'),
+  undefined,
+);
+check(
+  "why: several textless entries are all-entries-invalid",
+  why('{"criteria":[{"kind":"data"},{"kind":"logic"},{"text":""}]}'),
+  "all-entries-invalid",
+);
+ok(
+  "none-stated and all-entries-invalid are different values",
+  why('{"criteria":[]}') !== why('{"criteria":[{"kind":"data"}]}'),
+);
+// Truncation and prose must not share a label: one means retry, the other means
+// the extractor misunderstood the request.
+ok(
+  "a cut-off reply and a prose reply get different reasons",
+  why('{"criteria":[{"text":"Not') !== why("I cannot help with that."),
+);
+
+// The reason is set if and only if nothing came back. A caller that reads it on
+// a successful extraction would otherwise act on a stale value.
+check(
+  "why: a successful parse records no reason",
+  why('{"criteria":[{"text":"Notes persist","kind":"data"}]}'),
+  undefined,
+);
+check(
+  "why: one good entry beside unusable ones records no reason",
+  why('{"criteria":[{"kind":"data"},{"text":"Notes persist"}]}'),
+  undefined,
+);
+
+// Prose wrapping and fences are the normal case, not the exception — these must
+// not be mistaken for a broken extractor.
+check(
+  "why: a fenced empty array is still none-stated",
+  why('Here you go:\n```json\n{"criteria":[]}\n```'),
+  "none-stated",
+);
+check(
+  "why: a fenced good answer records no reason",
+  why('```json\n{"criteria":[{"text":"It persists","kind":"data"}]}\n```'),
+  undefined,
+);
+
+// The out-param is optional, and every existing caller omits it.
+ok("parseCriteria still works with no stats argument", parseCriteria('{"criteria":[]}').length === 0);
+// The cap counter and the reason do not interfere: a capped result is not empty,
+// so it carries dropped > 0 and no reason.
+{
+  const stats: { dropped: number; noCriteriaReason?: string } = { dropped: 0 };
+  const many = JSON.stringify({ criteria: Array.from({ length: 40 }, (_, i) => ({ text: `R${i} must work` })) });
+  const out = parseCriteria(many, stats as { dropped: number });
+  ok("a capped result is non-empty", out.length > 0);
+  ok("a capped result counts what it dropped", stats.dropped > 0);
+  check("a capped result records no empty-reason", stats.noCriteriaReason, undefined);
+}
+
 
 console.log(failures === 0 ? "\nAll completion-audit cases passed." : `\n${failures} case(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);

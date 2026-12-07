@@ -189,6 +189,7 @@ export type VerifyReport = {
  * prompt changes were judged, on one build each.
  */
 import type { LayoutFinding, PageFailureSummary } from "../verify/page-failure.js";
+import type { NoCriteriaReason } from "../verify/completion-audit.js";
 
 export type BuildOutcome = {
   /** Tool-loop rounds the model used. */
@@ -524,6 +525,33 @@ export type BuildOutcome = {
    *  like the plan. Absent on builds from before it existed, and on builds
    *  where COMPLETION_AUDIT_ENABLED is off. */
   completionAudit?: CompletionAudit;
+  /** WHY there is no `completionAudit`, when there is none.
+   *
+   *  Added 2026-12-07 for the same reason `pageFailure` was: the absence was
+   *  unreadable. `completionAudit: null` was written for eight structurally
+   *  different situations — the extractor saying the prompt asks for nothing
+   *  checkable, an outage, a cut-off reply, prose instead of JSON, a shape
+   *  mismatch, entries with no text, the extraction dispatch throwing, and the
+   *  kill switch being off — and the row kept none of them. Three production
+   *  rows from 2026-11-16, 2026-11-21 and 2026-11-29 carry a null audit and
+   *  cannot be told apart. The reason existed in `ExtractResult.reason` the
+   *  whole time and only ever reached the logger.
+   *
+   *  `reason: "none-stated"` is the only value that means there was nothing to
+   *  audit. Every other value means the build was NOT audited and we do not
+   *  know what the user asked for, which is a gap in the evidence.
+   *
+   *  ABSENT means no reason was recorded — NOT that the audit ran. Only a
+   *  present `completionAudit` means that. Every row written before this field
+   *  existed has none. */
+  auditUnavailable?: {
+    reason: NoCriteriaReason;
+    /** The provider's message, for `dispatch-failed`. */
+    detail?: string;
+    /** What the extraction attempt cost before producing nothing. Money spent
+     *  for no coverage is the thing worth seeing in a tally. */
+    costUsd: number;
+  };
   /** Final independent browser journey for an interactive browser-local collection app. */
   journey?: {
     required: boolean;

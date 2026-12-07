@@ -1,4 +1,5 @@
 import type { LayoutFinding, PageFailureSummary } from "./page-failure.js";
+import type { NoCriteriaReason } from "./completion-audit.js";
 /**
  * The build's own verdict on itself, in the user's words.
  *
@@ -124,6 +125,46 @@ export interface ChecksInput {
    *  either way there is no row, because a row saying "no layout problems"
    *  would claim a sweep that may never have happened. */
   layoutFindings?: LayoutFinding[] | null | undefined;
+  /** WHY there is no audit, when there is none. Without this the card went
+   *  silent: `audit` null means `missing` is empty, and an empty "what you
+   *  asked for that is not there" list reads as "everything you asked for is
+   *  there". That is the strongest claim the card can make and it was being
+   *  made by an audit that never ran. */
+  auditUnavailable?: { reason: NoCriteriaReason; detail?: string; costUsd: number } | null | undefined;
+}
+
+/** One sentence per reason, in the owner's terms rather than the parser's.
+ *  `none-stated` is the only one that is not a warning. */
+function auditUnavailableRow(
+  info: { reason: NoCriteriaReason; detail?: string },
+): CheckRow {
+  const detail = ((): string => {
+    switch (info.reason) {
+      case "none-stated":
+        return "your message did not state anything specific to check, so there was nothing to audit";
+      case "audit-disabled":
+        return "the completeness audit is switched off for this deployment";
+      case "empty-response":
+        return "the pass that reads your requirements returned nothing, so none were checked";
+      case "not-json":
+      case "wrong-shape":
+      case "all-entries-invalid":
+        return "the pass that reads your requirements did not answer usably, so none were checked";
+      case "malformed-json":
+        return "the pass that reads your requirements was cut off, so none were checked";
+      case "dispatch-failed":
+        return `the pass that reads your requirements could not run${info.detail ? `: ${info.detail}` : ""}`;
+    }
+  })();
+  return {
+    id: "requirements",
+    label: "What you asked for was checked against what was built",
+    // `none-stated` is a skip: nothing to gather evidence about. Every other
+    // reason is a warn — the check did not happen and the card must not let
+    // that pass quietly, which is the whole point of this row.
+    status: info.reason === "none-stated" ? "skip" : "warn",
+    detail,
+  };
 }
 
 function gateRow(id: string, label: string, gate: Gate, passDetail: string, failDetail: string): CheckRow {
@@ -200,6 +241,14 @@ export function buildChecksCard(input: ChecksInput): ChecksCard {
       status: "warn",
       detail,
     });
+  }
+
+  // Only when there is no audit. When there is one, the unproven requirements
+  // are already reported through `missing` below and a second row would double
+  // up. Absent `auditUnavailable` on an old row keeps the previous silence
+  // rather than inventing a reason for it.
+  if (!input.audit && input.auditUnavailable) {
+    rows.push(auditUnavailableRow(input.auditUnavailable));
   }
 
   if (input.turnsExhausted || input.budgetExhausted) {

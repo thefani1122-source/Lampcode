@@ -7,6 +7,7 @@
  */
 
 import { buildChecksCard, type ChecksInput } from "../src/verify/checks-card.js";
+import type { NoCriteriaReason } from "../src/verify/completion-audit.js";
 import { readFileSync } from "node:fs";
 
 let failures = 0;
@@ -170,7 +171,126 @@ eq("products that do not require a journey get no journey row",
   ok("an executed failing test suite prevents a success build status",
     build.includes('const testsFailed = outcome.checkTests === "fail";') &&
     /gatesFailed \|\| testsFailed \|\| pageUnverified/.test(build));
+
+  // ── the no-audit status rule ──────────────────────────────────────────────
+  //
+  // Seven of the eight reasons mean the build was not audited and nobody knows
+  // what was asked, which is a gap and must keep the status off `success`.
+  // `none-stated` is the extractor's positive statement that there was nothing
+  // to check, so it stops counting as a gap. Asserted against the source
+  // because the rule lives in one expression that nothing else can reach, and
+  // the behaviour it guards is the difference between an honest status and an
+  // optimistic one.
+  ok("only none-stated is exempted from the audit-gap rule",
+    /auditNoneStated\s*=\s*\n?\s*completionAudit === null && auditUnavailableRecord\?\.reason === "none-stated"/.test(build));
+
+  ok("the audit gap still forces a non-success status for every other reason",
+    /const auditUnavailable = shouldAudit\(\) && completionAudit === null && !auditNoneStated;/.test(build) &&
+    /auditIncomplete = auditUnavailable \|\| auditUnresolvedCount > 0/.test(build) &&
+    /planningUnverified \|\| auditIncomplete/.test(build));
+
+  // The reason has to be WRITTEN, not just computed — the whole finding behind
+  // this change was three rows that had no audit and no account of why.
+  ok("the reason is persisted onto the outcome whenever there is no audit",
+    /\{ auditUnavailable: auditUnavailableRecord \}/.test(build) &&
+    /auditUnavailableRecord\?\.reason === "none-stated"/.test(build));
+
+  ok("the reason is handed to the checks card",
+    /auditUnavailable: outcome\.auditUnavailable \?\? null,/.test(build));
+
+  // The extractor's own structured verdict must be what is recorded. A
+  // re-derivation from shouldAudit() alone would lose the seven-way split.
+  ok("the recorded reason comes from the extraction result, not re-guessed",
+    /reason: extracted\.noCriteria \?\? \(shouldAudit\(\) \? "wrong-shape" : "audit-disabled"\)/.test(build));
+
+  // Both no-criteria paths outside extractCriteria carry a reason too, or they
+  // would be the one route that reaches the record with nothing to say.
+  ok("the belt-and-braces catch and the kill switch both carry a reason",
+    /noCriteria: "dispatch-failed" as const/.test(build) &&
+    /noCriteria: "audit-disabled" as const/.test(build));
 }
+
+// ── the requirements row: why there is no audit ──────────────────────────────
+//
+// `audit: null` leaves `missing` empty, and an empty "what you asked for that
+// is not there" list reads as "everything you asked for is there" — the
+// strongest claim the card makes, made by an audit that never ran. These cases
+// pin that a card with no audit says so, and says which of the eight reasons it
+// was.
+
+const noAudit = (reason: NoCriteriaReason, detail?: string): ChecksInput => ({
+  ...base,
+  audit: null,
+  auditUnavailable: {
+    reason,
+    ...(detail === undefined ? {} : { detail }),
+    costUsd: 0,
+  },
+});
+
+/** The eight members, written out. A `satisfies` on a plain array rather than a
+ *  loop over the type, because TypeScript cannot enumerate a union at runtime —
+ *  so if a ninth reason is added, the assertion below is what fails and sends
+ *  someone here to add its case. */
+const ALL_REASONS = [
+  "none-stated", "empty-response", "not-json", "malformed-json", "wrong-shape",
+  "all-entries-invalid", "dispatch-failed", "audit-disabled",
+] as const satisfies readonly NoCriteriaReason[];
+
+ok("a build with no audit and no reason recorded stays silent, as old rows do",
+  row({ ...base, audit: null }, "requirements") === undefined);
+
+eq("a prompt that stated nothing checkable is a skip, not a warning",
+  row(noAudit("none-stated"), "requirements")?.status, "skip");
+
+// Every other reason is a warning. A check that did not happen must make the
+// reader uneasy; that is the whole purpose of the row.
+for (const reason of ALL_REASONS.filter((r) => r !== "none-stated")) {
+  eq(`${reason} warns rather than passing quietly`,
+    row(noAudit(reason), "requirements")?.status, "warn");
+}
+
+ok("no reason ever produces a pass on the requirements row",
+  ALL_REASONS.every((r) => row(noAudit(r), "requirements")?.status !== "pass"));
+
+ok("a cut-off extraction says it was cut off, not that it answered badly",
+  (row(noAudit("malformed-json"), "requirements")?.detail ?? "").includes("cut off"));
+
+ok("a failed dispatch includes the provider's own message",
+  (row(noAudit("dispatch-failed", "429 rate limited"), "requirements")?.detail ?? "")
+    .includes("429 rate limited"));
+
+ok("a failed dispatch with no message still reads as a sentence",
+  !(row(noAudit("dispatch-failed"), "requirements")?.detail ?? "").includes("undefined"));
+
+ok("the switched-off case says it is switched off, not that something broke",
+  (row(noAudit("audit-disabled"), "requirements")?.detail ?? "").includes("switched off"));
+
+// The row is for the no-audit case only. When there IS an audit the unproven
+// requirements are already reported through `missing`, and a second row would
+// double up on them.
+{
+  const withAudit: ChecksInput = {
+    ...base,
+    audit: {
+      criteria: [{ id: "R1", text: "Notes persist", kind: "data" }],
+      verdicts: [{ id: "R1", status: "unverified", evidence: "", note: "nothing covers it" }],
+    },
+    auditUnavailable: { reason: "none-stated", costUsd: 0 },
+  };
+  ok("an audit that ran suppresses the row even if a reason is also present",
+    row(withAudit, "requirements") === undefined);
+  ok("and its unproven requirements still reach the user through missing",
+    buildChecksCard(withAudit).missing.length === 1);
+}
+
+// Every reason must produce a detail a person can read. An unhandled member
+// would fall out of the switch as undefined and ship an empty row.
+ok("every reason produces a non-empty, human detail",
+  ALL_REASONS.every((r) => {
+    const d = row(noAudit(r), "requirements")?.detail ?? "";
+    return d.length > 20 && !d.includes("undefined");
+  }));
 
 console.log(`\n${checks} checks-card checks, ${failures} failed`);
 if (failures > 0) process.exit(1);

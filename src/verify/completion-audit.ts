@@ -70,6 +70,53 @@ const VALID_KINDS = new Set(["visual", "behaviour", "data", "logic"]);
 
 
 /**
+ * WHY no criteria came out — which is not one situation but eight, and until
+ * 2026-12-07 every one of them was the same empty array.
+ *
+ * `none-stated` is the only member that means "there was nothing to check".
+ * The other seven mean "we do not know what the user asked for", and the
+ * difference decides whether a build with no audit is an unremarkable one or
+ * one whose verification silently did not happen. Three production rows carry
+ * `completionAudit: null` with no way to tell which they were.
+ *
+ * This is the same unknown-vs-none rule the gates follow: a check that did not
+ * run is `skip`, never `pass`.
+ */
+export type NoCriteriaReason =
+  /** A valid, deliberately empty criteria array: the extractor read the prompt
+   *  and said it states nothing checkable. The ONLY "none" in this union. */
+  | "none-stated"
+  /** The extractor returned no text at all — an outage, or a cut-off reply. */
+  | "empty-response"
+  /** Text with no JSON object in it: prose, a refusal, or a question back. */
+  | "not-json"
+  /** Something JSON-shaped that would not parse — usually a truncated reply. */
+  | "malformed-json"
+  /** Parsed, but not an object, or no `criteria` array on it. */
+  | "wrong-shape"
+  /** A criteria array whose every entry was unusable — no `text`, or all of
+   *  them duplicates of each other. The extractor answered in the right shape
+   *  and still said nothing. */
+  | "all-entries-invalid"
+  /** The extraction dispatch itself threw: provider error, cost ceiling, or a
+   *  timeout. `detail` carries the message. */
+  | "dispatch-failed"
+  /** COMPLETION_AUDIT_ENABLED is off. Deliberate, not a gap — but still worth
+   *  a row, because "no audit" with no explanation is what we are fixing. */
+  | "audit-disabled";
+
+/** Record the reason on the caller's out-param and return the empty list. One
+ *  helper rather than seven inline assignments so no early return can be added
+ *  later that forgets to say why. */
+function no(
+  stats: { dropped: number; noCriteriaReason?: NoCriteriaReason } | undefined,
+  reason: NoCriteriaReason,
+): AcceptanceCriterion[] {
+  if (stats) stats.noCriteriaReason = reason;
+  return [];
+}
+
+/**
  * Pull the criteria out of whatever the extractor returned.
  *
  * Exported for its own cases. Same reality as parsePlan: models wrap JSON in
@@ -79,28 +126,40 @@ const VALID_KINDS = new Set(["visual", "behaviour", "data", "logic"]);
  */
 export function parseCriteria(
   raw: string,
-  /** Optional out-param: receives how many well-formed criteria the
-   *  MAX_CRITERIA cap discarded. Optional so every existing caller and case
-   *  keeps its signature; the extractor below passes one. */
-  stats?: { dropped: number },
+  /** Optional out-param. `dropped` receives how many well-formed criteria the
+   *  MAX_CRITERIA cap discarded. `noCriteriaReason` receives WHICH of the
+   *  seven empty-result situations occurred, and is set if and only if the
+   *  return value is empty — so a caller that reads it can tell a prompt with
+   *  nothing to check from an extractor that broke. Optional so every existing
+   *  caller and case keeps its signature; the extractor below passes one. */
+  stats?: { dropped: number; noCriteriaReason?: NoCriteriaReason },
 ): AcceptanceCriterion[] {
   const text = raw.trim();
-  if (text.length === 0) return [];
+  if (text.length === 0) return no(stats, "empty-response");
 
+  // Split on purpose: no `{` anywhere means the extractor answered in prose —
+  // a refusal, a question back, a chat reply. A `{` with no `}` after it means
+  // it DID start emitting JSON and the reply was cut off. Same empty result,
+  // two different faults with two different fixes, and collapsing them into
+  // one label was the thing this field was added to stop.
   const start = text.indexOf("{");
+  if (start === -1) return no(stats, "not-json");
   const end = text.lastIndexOf("}");
-  if (start === -1 || end <= start) return [];
+  if (end <= start) return no(stats, "malformed-json");
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(text.slice(start, end + 1));
   } catch {
-    return [];
+    return no(stats, "malformed-json");
   }
-  if (typeof parsed !== "object" || parsed === null) return [];
+  // Unreachable in practice — a slice from `{` to the last `}` that parses is
+  // always an object — but kept, because it is the parse's own guarantee and
+  // not something this function should assume on JSON.parse's behalf.
+  if (typeof parsed !== "object" || parsed === null) return no(stats, "wrong-shape");
 
   const rawList = (parsed as Record<string, unknown>)["criteria"];
-  if (!Array.isArray(rawList)) return [];
+  if (!Array.isArray(rawList)) return no(stats, "wrong-shape");
 
   const out: AcceptanceCriterion[] = [];
   const seen = new Set<string>();
@@ -137,6 +196,12 @@ export function parseCriteria(
       }
       break;
     }
+  }
+  // An empty answer in the right shape still has two meanings: the extractor
+  // said there is nothing to check (`criteria: []`), or it answered with
+  // entries that were all unusable. Only the first is a "none".
+  if (out.length === 0) {
+    return no(stats, rawList.length === 0 ? "none-stated" : "all-entries-invalid");
   }
   return out;
 }
@@ -524,6 +589,12 @@ export type ExtractResult = {
   criteria: AcceptanceCriterion[];
   costUsd: number;
   reason?: string;
+  /** WHICH empty-result situation occurred, set if and only if `criteria` is
+   *  empty. Carried out of here so the build can PERSIST it: a row with no
+   *  audit used to say nothing about why, and `reason` above only ever reached
+   *  the log. `none-stated` is the sole value that means the prompt had nothing
+   *  to check; every other value means the audit's absence is a gap. */
+  noCriteria?: NoCriteriaReason;
   /** Well-formed criteria the MAX_CRITERIA cap discarded. Non-zero means the
    *  audit's coverage is partial and its tallies understate what was asked. */
   dropped?: number;
@@ -556,7 +627,7 @@ export async function extractCriteria(opts: {
       costGuard: { cumulativeUsd: 0, maxUsd: EXTRACT_COST_CEILING_USD },
     });
 
-    const stats = { dropped: 0 };
+    const stats: { dropped: number; noCriteriaReason?: NoCriteriaReason } = { dropped: 0 };
     const criteria = parseCriteria(result.finalContent || result.content, stats);
     if (stats.dropped > 0) {
       logger.warn(
@@ -565,17 +636,30 @@ export async function extractCriteria(opts: {
       );
     }
     if (criteria.length === 0) {
-      logger.warn(
-        { sessionId: opts.sessionId, head: (result.finalContent || result.content).slice(0, 300) },
-        "[audit] no criteria extracted — this build will not be audited",
-      );
-      return { criteria: [], costUsd: result.costUsd, reason: "no criteria parsed" };
+      // `none-stated` is not a failure: the extractor read the prompt and said
+      // it asks for nothing checkable. Logged at info so it stops showing up
+      // in a warning scan as though something broke, while the other six stay
+      // at warn — they mean we do not know what the user asked for.
+      const why = stats.noCriteriaReason ?? "wrong-shape";
+      const head = (result.finalContent || result.content).slice(0, 300);
+      if (why === "none-stated") {
+        logger.info(
+          { sessionId: opts.sessionId },
+          "[audit] extractor states the prompt has no checkable criteria — not audited, and that is not a gap",
+        );
+      } else {
+        logger.warn(
+          { sessionId: opts.sessionId, why, head },
+          "[audit] no criteria extracted — this build will NOT be audited and we do not know what was asked",
+        );
+      }
+      return { criteria: [], costUsd: result.costUsd, reason: `no criteria parsed (${why})`, noCriteria: why };
     }
     return { criteria, costUsd: result.costUsd, dropped: stats.dropped };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     logger.warn({ sessionId: opts.sessionId, err: reason }, "[audit] extraction failed");
-    return { criteria: [], costUsd: 0, reason };
+    return { criteria: [], costUsd: 0, reason, noCriteria: "dispatch-failed" };
   }
 }
 

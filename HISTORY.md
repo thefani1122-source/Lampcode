@@ -15,6 +15,46 @@ below was measured on Kimi K3 via Modal, which this account can no longer reach.
 ---
 
 Commit this file at the repo root. Claude Code reads it automatically every session.
+## A build with no audit now says why it had none
+
+`completionAudit: null` was written for eight structurally different
+situations and the row kept none of them. Three production rows — 2026-11-16,
+2026-11-21, 2026-11-29 — carry a null audit and cannot be told apart: did the
+extractor read the prompt and say it asks for nothing checkable, or did it time
+out, or get cut off mid-JSON, or answer in prose, or was the kill switch off?
+Each needs a different response and the record supported none of them.
+
+The reason existed the whole time. `extractCriteria` already computed one and
+put it in `ExtractResult.reason`, where it reached the logger and was then
+dropped. `parseCriteria` below it returned the same empty array for six
+different faults with nothing distinguishing them even in principle.
+
+So: `NoCriteriaReason`, eight members, and `parseCriteria` now says which one
+it hit. `BuildOutcome.auditUnavailable` persists it with what the attempt cost.
+The checks card gets a `requirements` row, because `audit: null` left `missing`
+empty and an empty "what you asked for that is not there" list reads as
+"everything you asked for is there" — the strongest claim the card makes, made
+by an audit that never ran.
+
+One behaviour change beyond the record. `none-stated` — the extractor's
+positive statement that the prompt asks for nothing checkable — stops counting
+as a gap in the evidence, the same distinction `check_page: "not-applicable"`
+draws. It is deliberately NOT given that gate's licence to make a build
+`success` on its own: `wroteRenderableSurface` cross-checks the page gate
+mechanically against the files on disk, and there is no mechanical equivalent
+for "the user asked for nothing checkable" — the only witness is the extractor,
+which is the thing being relied on. Raising it further needs a non-model
+cross-check first.
+
+Two faults were found while writing the cases. A reply with a `{` and no
+closing `}` was labelled "not JSON" when it is a truncated JSON reply; those
+are different failures with different fixes, so they now get different reasons.
+And the "not an object" branch turned out to be unreachable — a slice from the
+first `{` to the last `}` that parses is always an object — which is now said
+in the code rather than left for a reader to work out.
+
+8 canaries, each reverted in turn and each turning its named case red.
+
 ## What this product is
 Lampcode is an AI vibe-coding platform: a user types a natural-language prompt and gets a
 working full-stack web app with a live preview. Competitors: Lovable, Bolt, Replit.
