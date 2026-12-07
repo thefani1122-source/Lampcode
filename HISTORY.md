@@ -6757,3 +6757,75 @@ explicitly: it imports `prompt-intent.js` to test the parse for real, which
 pulls in server/logger and its Redis client, whose retries keep the event loop
 alive forever. The suites are `&&`-joined, so without the exit `npm test` would
 hang after printing a clean pass — green and never finishing.
+
+## 2026-12-07 — A query turn now remembers the conversation, and an empty answer stops calling itself a success
+
+Reported from the product, with screenshots. Project 5b452106, 2026-12-06:
+
+```
+session 94feb65f  "github pe jao casualloom repo analyz karo ..."
+  github_query x6 -> ingest_repo -> github_query (RED) -> assistant, 93 chars:
+  "I finished the checks but couldn't write the answer out. Ask me again
+   and I'll reply in full."          status in the row: success
+
+session 4659cf51  "ok again try kare"
+  -> "Kis cheez ko retry karna hai — preview, koi button, ya deployment?"
+```
+
+Three separate faults, one visible symptom.
+
+**1. The query path had no memory at all.** Its whole prompt was
+`USER MESSAGE: ${prompt}`. Every prompt opens its own `build_sessions` row
+while the user sees one thread, so a follow-up arrived as five words with no
+antecedent. `loadProjectConversation` now reads the last turns for the
+PROJECT; the user's own text comes from `build_sessions.prompt`, because a
+prompt is never written as a message row and a history built from messages
+alone would hold the answers and not the questions. The ordering is the part
+worth a test: newest-first rows in, oldest-first turns out, and reversing it
+would not throw, would not fail a type check, and would hand the model the
+conversation backwards.
+
+**2. The red item was not a failure.** The budget guard hit
+`maxUsd: 0.10` while the model still wanted tools, so the pending calls were
+never executed and each was emitted to the UI as `result: "error"` — which
+renders as a failed GitHub check. Nothing failed. The reply now names the
+budget and says so. The indicator itself stays red for now: the frontend only
+accepts `"success"` or `"error"` (`workspace.$projectId.tsx`), so a third
+value would be dropped and leave the spinner running forever. That is a
+frontend change, recorded here, not guessed at.
+
+**3. A turn that delivered nothing was written `status: "success"`.** The same
+rule the build path already follows now applies here: `completed`, not
+`success`, when there is no answer — the work ran and the user gets the
+explanation, but the record stops calling it good.
+
+16 cases in `scripts/query-history.test.ts`, seven canaries.
+
+### Two things deliberately NOT fixed, both the owner's call
+
+**`maxUsd: 0.10` for a query turn is probably too low for a repo review.**
+Seven GitHub calls and a repository ingest reached it. Raising it spends the
+owner's money on every query turn, so it is not a change to make unasked.
+
+**Tool results are not stored.** `build_messages` tool rows hold the tool's
+NAME and nothing else — `github_query`, twelve characters. So the six
+successful GitHub lookups and the ingest from that session are simply gone,
+and no retry can resume from them; it can only run them again. This is the
+same disease as the page gate before 654e932: the verdict was recorded and the
+evidence was not. History therefore excludes tool rows rather than listing
+names as though they were evidence. Fixing it properly is a size and retention
+question.
+
+### A note on how the two commits above were verified
+
+`npm test 2>&1 | tail -8; echo "TEST EXIT: $?"` reports **tail's** exit code, not npm's, so it
+prints 0 for a failing suite. Two runs here were read that way and the readings were worthless.
+What was actually established, after redoing it properly:
+
+* `d338218` — green. Its piped output reached `brain-snapshot.test.ts`, the last file in the
+  `&&`-joined chain, which cannot happen unless every earlier file passed.
+* `4e1a199` — green, confirmed afterwards by stashing the later work and re-running the one
+  suite that reads the code in question (`intent-routing.test.ts`), which passes at that
+  commit. The red case appeared only with the query-status change made after it.
+
+Runs since use `npm test > log 2>&1; EXIT=$?`.

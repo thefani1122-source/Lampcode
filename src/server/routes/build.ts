@@ -54,6 +54,7 @@ import { recordUserPrompt } from "../../websocket/message-recorder.js";
 import { capturePreviewScreenshot, captureStorage, checkInteractions, checkRender, runJourney, runTests, createPreviewSandbox, killSandbox, hasSandbox, hasSandboxRecord, writeFilesToSandbox, deleteProjectFileFromSandbox, prewarmSandbox, setProjectPreviewEnv, verifyPreview, runTypeCheck, verifyBrowserRender, isTemplateOwnedFile, type PreviewScreenshotViewport } from "../../preview/e2b-service.js";
 import { getUserSupabasePreviewCreds, isUserSupabaseConnected, getUserSupabaseMcpAuth, getConnectedMcpServers, getConnectedServicesSummary, getUserVercelDeployToken, getUserVercelTeamId, getUserGitHubToken, getRestProviderCredentials } from "./integrations.js";
 import { classifyPromptIntent } from "../../agents/prompt-intent.js";
+import { loadProjectConversation } from "../../websocket/message-recorder.js";
 import { applySupabaseSchema } from "../../mcp/supabase-mcp.js";
 import { config } from "../config.js";
 import { declaredTables, fakePersistence, findDataLayerGaps, formatDataLayerForUser, formatDataLayerGaps, queriedTables, schemaRepairInstruction, undeclaredTables } from "../../verify/data-layer.js";
@@ -1294,7 +1295,22 @@ export async function runFastBuild(
       // The query system prompt (SYSTEM_PROMPTS.query in prompt-builder.ts)
       // carries the persona and answer rules now, so this user message only
       // carries the per-turn pieces: the user's message and the tool list.
+      // What was already said in this project. Without it every query turn is
+      // the first turn: on 2026-12-06 a seven-call repo review was followed by
+      // "ok again try kare", and the reply asked which thing to retry, because
+      // the prompt it received was those five words and nothing else.
+      const priorTurns = await loadProjectConversation(projectId, { excludeSessionId: sessionId });
+      const historyBlock =
+        priorTurns.length === 0
+          ? ""
+          : `CONVERSATION SO FAR (oldest first). The user's new message may refer back to any of ` +
+            `this — "try again", "that one", "continue" mean whatever this history says they mean. ` +
+            `Do NOT ask the user to repeat something that is already written here.\n` +
+            priorTurns.map((t) => `${t.role === "user" ? "User" : "You"}: ${t.content}`).join("\n") +
+            `\n\n`;
+
       const queryTaskDescription =
+        historyBlock +
         `USER MESSAGE: ${prompt}
 
 ` +
@@ -1346,12 +1362,20 @@ export async function runFastBuild(
       });
 
       // Never a bare "Done." — that implied a success the user could not see.
-      // With an empty reply the honest answer is that the checks ran but the
-      // written answer did not come out.
+      const answered = (queryDispatchResult.finalContent || queryDispatchResult.content || "").trim();
+      // WHY it came out empty, when we know. `budgetExhausted` means the loop
+      // hit its ceiling while the model still wanted tools, so the pending
+      // calls were never run — the UI shows those as red, which reads as "the
+      // service failed" when nothing failed at all. Measured 2026-12-06: a
+      // repo review ran six github_query calls and an ingest_repo, then a
+      // seventh call went red and the turn delivered nothing.
       const replyContent =
-        queryDispatchResult.finalContent ||
-        queryDispatchResult.content ||
-        "I finished the checks but couldn't write the answer out. Ask me again and I'll reply in full.";
+        answered ||
+        (queryDispatchResult.budgetExhausted
+          ? "I ran out of this turn's budget partway through, so the last check was never run and " +
+            "I could not write the answer. Nothing failed on GitHub's side. Ask me again and I " +
+            "will pick up from here."
+          : "I finished the checks but couldn't write the answer out. Ask me again and I'll reply in full.");
 
       server?.buildComplete(sessionId, {
         sessionId,
@@ -1363,13 +1387,29 @@ export async function runFastBuild(
         summary: replyContent,
       });
 
+      // A turn that produced no answer is not a success, whatever the tool
+      // calls did. Same rule the build path already follows: the record must
+      // not agree with a claim the user cannot see. "completed" rather than
+      // "failed" because the work genuinely ran and the user still gets the
+      // explanation above — what changes is that the row stops calling it good.
       await db
         .update(buildSessions)
         .set({
-          status: "success",
+          status: answered ? "success" : "completed",
           completedAt: new Date(),
         })
         .where(eq(buildSessions.id, sessionId));
+      if (!answered) {
+        logger.warn(
+          {
+            sessionId,
+            projectId,
+            budgetExhausted: queryDispatchResult.budgetExhausted,
+            toolCalls: queryDispatchResult.toolCalls?.length ?? 0,
+          },
+          "[query] the turn ran its checks and produced no answer — recorded as completed, not success",
+        );
+      }
 
       await db
         .update(projects)

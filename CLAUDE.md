@@ -568,6 +568,32 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
       `PageGateOutcome`; `GateOutcome` is untouched, because `checkTypes = "not-applicable"`
       would be nonsense. Widening the shared type would have let a `types` event carry it.
 
+24. **The query path is a product surface too, and it had no memory, no honest status and a
+    misleading error.** Reported from the product on 2026-12-06: a repo review ran six
+    `github_query` calls and an `ingest_repo`, showed a RED "Checking GitHub", and replied "I
+    finished the checks but couldn't write the answer out." The row said `success`. The
+    follow-up "ok again try kare" answered "kis cheez ko retry karna hai — preview, koi
+    button, ya deployment?" Three faults behind one symptom:
+
+    * **Its whole prompt was `USER MESSAGE: ${prompt}`.** Every prompt opens its own
+      `build_sessions` row while the user sees one thread, so history must be per PROJECT, not
+      per session, and the user's own text must come from `build_sessions.prompt` — a prompt
+      is never written as a message row, so a history built from `build_messages` alone holds
+      the replies and not the questions.
+    * **The red indicator was the cost guard, not GitHub.** When `costGuard` trips while
+      `stopReason === "tool_use"`, the pending calls are never run and each is emitted as
+      `result: "error"`. Before changing that, note the frontend accepts only `"success"` or
+      `"error"` (`workspace.$projectId.tsx`): a third value is dropped and the spinner runs
+      forever. Say what happened in the reply instead.
+    * **An empty answer was recorded `success`.** The build path's rule applies here too —
+      `completed`, not `success`, when the user got no answer.
+
+    And the standing gap it exposed: **`build_messages` tool rows store the tool's NAME and
+    nothing else.** Twelve characters, `github_query`. Six successful lookups and a repository
+    ingest left no trace, so no retry can resume — it can only pay for them again. Same
+    disease as the page gate before 654e932: verdict recorded, evidence discarded. Do not
+    paper over it by feeding tool NAMES into a prompt as though they were findings.
+
 ## What makes this product different — and why it is currently invisible
 
 The build loop is table stakes; every competitor has one, on better models. Three things here
@@ -644,3 +670,11 @@ alive forever in a test environment. The suites in `npm test` are `&&`-joined, s
 never exits hangs the whole run **after printing a clean pass** — green and never finishing,
 which is worse than a red. Any new test that imports something touching the logger, Redis or
 the database owes the same explicit exit.
+
+**`npm test | tail` throws away the exit code.** In `npm test 2>&1 | tail -8; echo $?`, `$?` is
+**tail's** status, which is 0 whatever the suite did — so a failing run reads as a pass, and
+the failing case has already scrolled out of the eight lines kept. Redirect instead:
+`npm test > run.log 2>&1; EXIT=$?`, then read the log. Where a run was piped, the only honest
+signal left is whether the output reaches the LAST file in the chain (`brain-snapshot.test.ts`
+today), because the suites are `&&`-joined; a run whose tail shows anything earlier proves
+nothing.

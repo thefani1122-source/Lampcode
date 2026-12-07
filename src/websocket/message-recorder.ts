@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { desc, eq, inArray } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { buildMessages, buildSessions } from "../db/schema.js";
 import { logger } from "../server/logger.js";
@@ -274,4 +274,119 @@ export async function loadMessages(
     .where(eq(buildMessages.sessionId, sessionId))
     .orderBy(buildMessages.seq);
   return rows as { role: Role; content: string; metadata: Record<string, unknown>; createdAt: Date }[];
+}
+
+/**
+ * The conversation so far for a PROJECT, newest turns last, for a follow-up to
+ * read.
+ *
+ * Per project, not per session, because every prompt opens its own
+ * `build_sessions` row while the user sees one continuous thread. A
+ * session-scoped history would make every turn the first turn — which is
+ * exactly what happened on 2026-12-06: "github pe jao casualloom repo analyz
+ * karo" ran seven GitHub calls, and the follow-up "ok again try kare" answered
+ * "kis cheez ko retry karna hai — preview, koi button, ya deployment?",
+ * because its prompt contained nothing but those five words.
+ *
+ * The user's own text comes from `build_sessions.prompt`, not from
+ * `build_messages`: the prompt is never written as a message row, so a history
+ * assembled from messages alone would hold the replies and not the questions.
+ *
+ * Tool rows are deliberately left out. They store the tool's NAME and nothing
+ * else — `github_query`, twelve characters — so including them would spend
+ * context on "github_query" seven times and still not say what was found. That
+ * is a real gap, recorded in HISTORY.md, not something to paper over here by
+ * listing names as though they were evidence.
+ */
+export async function loadProjectConversation(
+  projectId: string,
+  opts?: { excludeSessionId?: string; maxTurns?: number; maxChars?: number },
+): Promise<ConversationTurn[]> {
+  const maxTurns = opts?.maxTurns ?? 6;
+  try {
+    const sessions = await db
+      .select({ id: buildSessions.id, prompt: buildSessions.prompt })
+      .from(buildSessions)
+      .where(eq(buildSessions.projectId, projectId))
+      .orderBy(desc(buildSessions.createdAt))
+      .limit(maxTurns + 1);
+
+    const ids = sessions.map((x) => x.id);
+    if (ids.length === 0) return [];
+    // One query, not one per session: this runs on the hot path of every
+    // query turn, and a loop here would add a round trip per turn of history.
+    const replies = await db
+      .select({ sessionId: buildMessages.sessionId, role: buildMessages.role, content: buildMessages.content })
+      .from(buildMessages)
+      .where(inArray(buildMessages.sessionId, ids))
+      .orderBy(buildMessages.seq);
+
+    const bySession = new Map<string, string[]>();
+    for (const r of replies) {
+      if (r.role !== "assistant") continue;
+      const list = bySession.get(r.sessionId) ?? [];
+      list.push(r.content);
+      bySession.set(r.sessionId, list);
+    }
+    return assembleConversation(
+      sessions.map((x) => ({
+        id: x.id,
+        prompt: x.prompt ?? "",
+        assistant: (bySession.get(x.id) ?? []).join("\n"),
+      })),
+      opts,
+    );
+  } catch (err) {
+    // History is an improvement to a reply, never a precondition for one. A
+    // database hiccup must not turn a working query turn into a failed one.
+    logger.warn({ err, projectId }, "[history] could not load the project conversation; answering without it");
+    return [];
+  }
+}
+
+export interface ConversationTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface ConversationSource {
+  id: string;
+  /** The user's own text for this turn, from `build_sessions.prompt`. */
+  prompt: string;
+  /** This turn's assistant replies, already joined. May be empty: a turn that
+   *  produced no answer still had a question worth remembering. */
+  assistant: string;
+}
+
+/**
+ * The pure half: newest-first rows in, oldest-first turns out.
+ *
+ * Separated from the query so it can be tested without a database, and so the
+ * ordering is checked by something other than reading it. Getting the order
+ * backwards would not throw, would not fail a type check, and would quietly
+ * hand the model the conversation in reverse.
+ */
+export function assembleConversation(
+  sessions: ConversationSource[],
+  opts?: { excludeSessionId?: string; maxTurns?: number; maxChars?: number },
+): ConversationTurn[] {
+  const maxTurns = opts?.maxTurns ?? 6;
+  const maxChars = opts?.maxChars ?? 1200;
+  const turns: ConversationTurn[] = [];
+  for (const s of sessions) {
+    if (opts?.excludeSessionId && s.id === opts.excludeSessionId) continue;
+    if (turns.length >= maxTurns * 2) break;
+    const pair: ConversationTurn[] = [];
+    const prompt = s.prompt.trim();
+    if (prompt) pair.push({ role: "user", content: clipTurn(prompt, maxChars) });
+    if (s.assistant.trim()) pair.push({ role: "assistant", content: clipTurn(s.assistant, maxChars) });
+    // Input is newest-first; the model reads oldest-first.
+    if (pair.length > 0) turns.unshift(...pair);
+  }
+  return turns;
+}
+
+function clipTurn(text: string, maxChars: number): string {
+  const t = text.replace(/\s+/g, " ").trim();
+  return t.length <= maxChars ? t : `${t.slice(0, maxChars)}… [truncated]`;
 }

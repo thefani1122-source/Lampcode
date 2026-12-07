@@ -124,7 +124,26 @@ check("query branch does NOT invoke E2B runtime backend verification", queryBody
 check("query branch completes with previewUrl set to null", queryBody.includes("previewUrl: null"), true);
 check("query branch completes with files set to empty object", queryBody.includes("files: {}"), true);
 check("query branch completes with totalFiles 0", queryBody.includes("totalFiles: 0"), true);
-check("query branch updates session status to success", queryBody.includes('status: "success"'), true);
+// Repointed 2026-12-07. This used to match the literal `status: "success"`,
+// which the query branch no longer contains unconditionally: a turn that ran
+// its checks and produced NO answer was being written `success`, which is the
+// same claim-without-evidence the build path already stopped making. Measured
+// 2026-12-06 — a repo review emitted "I finished the checks but couldn't write
+// the answer out" and the row said success.
+//
+// The case's intent was that the branch marks the session rather than leaving
+// it running, and that still holds; what follows is strictly stronger than the
+// string it replaces, because it pins BOTH outcomes.
+check(
+  "query branch marks the session as success when it actually answered",
+  queryBody.includes('status: answered ? "success"'),
+  true,
+);
+check(
+  "and as completed when it did not, rather than claiming an answer the user never saw",
+  queryBody.includes(': "completed",'),
+  true,
+);
 check("query branch resets project status to live", queryBody.includes('status: "live"'), true);
 
 // ── THE GATE, at the END of the file ─────────────────────────────────────
