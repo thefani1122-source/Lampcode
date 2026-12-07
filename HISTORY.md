@@ -15,6 +15,42 @@ below was measured on Kimi K3 via Modal, which this account can no longer reach.
 ---
 
 Commit this file at the repo root. Claude Code reads it automatically every session.
+## The query path's ceiling could not be chosen, because its cost was never recorded
+
+The item was "measure what a repo review actually costs, then pick a number".
+The measurement came back empty: every query row from 2026-11-04 to 2026-12-06
+reads `usage_usd` 0.00, because the query branch's session update sets only
+`status` and `completed_at`. Build rows do record it — 180 of 205 non-zero,
+averaging $0.75 and peaking at $3.73 — so the column works; the query path
+just never wrote it.
+
+A correction to my own first reading of that: the money WAS being taken.
+`deductUsage` runs per-dispatch inside `dispatcher.ts`, so there was no billing
+hole. What was missing is the per-session record that `billing.ts` sums for
+usage reporting, and that is the only place a query turn's cost can be read
+back afterwards.
+
+So `QUERY_MAX_COST_USD` stays at 0.10, named instead of inline, and the turn's
+cost is now written with the build path's margin plus a `[query] turn cost`
+line carrying the cost, the ceiling and `budgetExhausted` — because whether a
+turn HIT the ceiling is the figure a decision to raise it actually needs.
+Raising it today would have been spending the owner's money on a guess.
+
+Found on the way, and worse than the thing I was sent to do: both ceilings were
+read as `process.env[X] ? parseFloat(process.env[X]) : fallback`. The guard
+that consumes them is `cumulativeUsd + loopCostUsd >= maxUsd`, and every
+comparison against NaN is false — so `MAX_BUILD_COST_USD=three` would not have
+failed loudly or fallen back. It would have removed the ceiling and let a build
+spend until something else stopped it. Zero is the mirror failure. Both now go
+through `costCeiling` in its own module, tested for what actually goes wrong
+rather than by a regex over the source; `Number` rather than `parseFloat`,
+since `parseFloat("3.0 dollars")` is 3. Neither default value changed.
+
+9 canaries. Two did not fire first time, and both were holes in the cases: the
+"cost is recorded" check matched `usageUsd: queryUsageUsd` in the LOG line
+rather than the database write, and the "margin applied once" check counted
+occurrences of a prefix that a doubled multiplier left intact.
+
 ## A step the build never ran no longer looks like a step that failed
 
 The owner's screenshot showed a red "Checking GitHub" on a build whose GitHub

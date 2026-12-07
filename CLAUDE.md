@@ -265,6 +265,14 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
 - **`AGENTIC_MAX_TURNS=40`, `MAX_BUILD_COST_USD=3.0` — measured, leave them.** A real build hit
   40/40 rounds while using 4% of the cost ceiling. The turn cap is binding; lowering it ships
   unfinished apps. The risk to watch is the opposite one.
+- **`QUERY_MAX_COST_USD=0.10` — NOT measured, and now measurable.** The query path's ceiling
+  (a question, a repo review, a deployment check). It was an inline `0.10` until 2026-12-07 and
+  is deliberately unchanged, because the data to choose a number did not exist: the query branch
+  never wrote `usage_usd`, so every query row from 2026-11-04 to 2026-12-06 reads 0.00. The money
+  was always deducted — `deductUsage` runs per-dispatch in `dispatcher.ts` — so this was a
+  recording gap, not a billing hole, but it is the only place a query turn's cost could be read
+  back. It is written now, with a `[query] turn cost` line carrying the cost, the ceiling and
+  `budgetExhausted`. Raise it from a spread of real turns, not from one screenshot.
 - **The preview Supabase is ACTIVE again** (checked 2026-10-14: both projects report
   `ACTIVE_HEALTHY`). The older note that it was PAUSED — and that a generated app's server-side
   persistence therefore could not work — is superseded. Free Supabase projects pause themselves
@@ -634,6 +642,30 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     and there is no mechanical cross-check for "the user asked for nothing" — the only
     witness is the extractor, which is the thing being relied on. **A relaxation is only as
     trustworthy as the non-model check behind it.**
+26. **`parseFloat` on a spend ceiling removes the ceiling.** Both ceilings were read as
+    `process.env[X] ? parseFloat(process.env[X]) : fallback`. A value that is not a number
+    gives NaN, and the guard that consumes it is `cumulativeUsd + loopCostUsd >= maxUsd` —
+    **every comparison against NaN is false**, so `MAX_BUILD_COST_USD=three` does not fail
+    loudly and does not fall back: it spends without limit. Zero is the mirror failure and
+    reads to a user as the product being broken rather than as a misconfiguration. Both now go
+    through `costCeiling` (`src/server/cost-ceiling.ts`), which is its own module precisely so
+    it can be tested for this — `Number`, not `parseFloat`, because `parseFloat("3.0 dollars")`
+    is 3 and silently accepts a value whose author meant something else. Neither default
+    changed. **Any threshold read from the environment needs this treatment**, and the general
+    rule is wider than money: a comparison against NaN is always false, so a NaN threshold is
+    not a loose limit, it is no limit at all.
+27. **A comment can satisfy — or break — a source assertion.** Hit twice in one day, in
+    opposite directions. `tool-result-contract.test.ts` checked that the dispatcher emits
+    `result: "cancelled"` and read the word out of the helper's own DOCSTRING, so a canary that
+    reverted the emit stayed green. `cost-ceiling.test.ts` checked that no ceiling is read with
+    `parseFloat` and failed on the comment EXPLAINING that the parseFloat bug is gone. Both
+    strip comments before matching, and both assert the stripping works — otherwise the guard
+    goes quiet the day the stripping breaks. More generally, when a source assertion refuses to
+    go red under a canary, suspect the assertion before the code: of the 25 canaries run on
+    2026-12-07, five did not fire first time and **every one was a hole in the test** — a
+    comment match, an `aria-label` standing in for visible text, a colour checked where the
+    product uses words, a `usageUsd:` that matched the log line instead of the database write,
+    and an occurrence count that a doubled multiplier did not change.
 
 ## What makes this product different — and why it is currently invisible
 

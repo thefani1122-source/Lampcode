@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { WORKSPACE_BASE } from "../workspace-base.js";
+import { costCeiling } from "../cost-ceiling.js";
 import { buildChecksCard } from "../../verify/checks-card.js";
 import { findRegressions, formatRegressionLines, snapshotRows } from "../../verify/regression.js";
 import { EVIDENCE_URL_TTL_SECONDS, EVIDENCE_WAIT_MS, readyWithin, screenshotEvidence } from "../../verify/build-evidence.js";
@@ -160,9 +161,26 @@ allowMultiple: true only for user-type questions.`;
 // missing-files retry + fix loops). Checked BETWEEN dispatches, never mid-stream —
 // a single dispatch already in flight always completes. Protects against the
 // retry/fix loops compounding spend beyond what the flat credit charge represents.
-const MAX_BUILD_COST_USD = process.env["MAX_BUILD_COST_USD"]
-  ? parseFloat(process.env["MAX_BUILD_COST_USD"])
-  : 1.0;
+/**
+ * What one query turn — a question, a repo review, a deployment check — may
+ * spend before its pending tool calls are cancelled.
+ *
+ * Still 0.10, deliberately unchanged. It was an inline literal until
+ * 2026-12-07, and the honest reason it is not being raised here is that the
+ * data to choose a number did not exist: the query path never wrote
+ * `usage_usd`, so every one of its rows reads 0.00 and nobody knows what a
+ * repo review costs. Raising it would be spending the owner's money on a
+ * guess. The turn's cost and whether it hit this ceiling are now recorded and
+ * logged (`[query] turn cost`), so the next change to this number can come
+ * from a spread of real turns.
+ *
+ * What a turn that reaches it does: the pending calls are not run and are
+ * emitted `result: "cancelled"` with the reason, and the reply says the budget
+ * stopped it — it does not silently return nothing.
+ */
+const QUERY_MAX_COST_USD = costCeiling("QUERY_MAX_COST_USD", 0.10);
+
+const MAX_BUILD_COST_USD = costCeiling("MAX_BUILD_COST_USD", 1.0);
 
 // ── In-memory cancel registry ─────────────────────────────────────────────────
 
@@ -1358,7 +1376,7 @@ export async function runFastBuild(
         deploy: deployCtx,
         mcpServers: queryMcpServers,
         connectedServices,
-        costGuard: { cumulativeUsd: 0, maxUsd: 0.10 },
+        costGuard: { cumulativeUsd: 0, maxUsd: QUERY_MAX_COST_USD },
       });
 
       // Never a bare "Done." — that implied a success the user could not see.
@@ -1392,13 +1410,44 @@ export async function runFastBuild(
       // not agree with a claim the user cannot see. "completed" rather than
       // "failed" because the work genuinely ran and the user still gets the
       // explanation above — what changes is that the row stops calling it good.
+      // usageUsd, written here for the first time. The money was always
+      // deducted — `deductUsage` runs per-dispatch inside dispatcher.ts — but
+      // this column was not, and it is the one `billing.ts` sums for usage
+      // reporting and the ONLY place a query turn's cost can be read back.
+      // Every query row from 2026-11-04 to 2026-12-06 reads 0.00, so "what
+      // does a repo review actually cost?" was not a question the data could
+      // answer, and the ceiling below could only have been changed by guessing
+      // with the owner's money. Same formula as the build path at the bottom
+      // of this file: the margin multiplier is applied once, here.
+      const queryUsageUsd = queryDispatchResult.costUsd * config.USAGE_MARGIN_MULTIPLIER;
+
       await db
         .update(buildSessions)
         .set({
           status: answered ? "success" : "completed",
+          usageUsd: queryUsageUsd,
           completedAt: new Date(),
         })
         .where(eq(buildSessions.id, sessionId));
+
+      // One line per query turn, so the ceiling can be chosen from a spread of
+      // real turns rather than from one screenshot. `budgetExhausted` is the
+      // signal that matters: a turn that hit the ceiling is a turn the ceiling
+      // was too low for, and counting those against the total is what a
+      // decision to raise it needs.
+      logger.info(
+        {
+          sessionId,
+          projectId,
+          costUsd: queryDispatchResult.costUsd,
+          usageUsd: queryUsageUsd,
+          ceilingUsd: QUERY_MAX_COST_USD,
+          budgetExhausted: queryDispatchResult.budgetExhausted,
+          toolCalls: queryDispatchResult.toolCalls?.length ?? 0,
+          answered: answered.length > 0,
+        },
+        "[query] turn cost",
+      );
       if (!answered) {
         logger.warn(
           {
