@@ -21,7 +21,7 @@ import type { LayoutFinding, PageFailureSummary } from "./page-failure.js";
 
 import type { AcceptanceCriterion, CriterionVerdict } from "../db/schema.js";
 
-type Gate = "pass" | "fail" | "unavailable" | "never" | "none";
+type Gate = "pass" | "fail" | "unavailable" | "never" | "none" | "not-applicable";
 
 export interface CheckRow {
   id: string;
@@ -129,6 +129,18 @@ export interface ChecksInput {
 function gateRow(id: string, label: string, gate: Gate, passDetail: string, failDetail: string): CheckRow {
   if (gate === "pass") return { id, label, status: "pass", detail: passDetail };
   if (gate === "fail") return { id, label, status: "fail", detail: failDetail };
+  // Distinct from "not checked" on purpose. "not checked" is a gap in the
+  // evidence and should make the reader uneasy; this is that there was nothing
+  // to gather evidence about, and reading it as a gap is what stopped an
+  // analysis task from ever being reported successful.
+  if (gate === "not-applicable") {
+    return {
+      id,
+      label,
+      status: "skip",
+      detail: "does not apply: this task produced no page to open",
+    };
+  }
   // "unavailable" means the check could not run; "never"/"none" mean it was
   // not run at all. The user does not need that distinction — only the fact
   // that nobody has confirmed this.

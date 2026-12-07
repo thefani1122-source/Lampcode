@@ -10,6 +10,27 @@ export type PromptIntent =
   | {
       type: "build";
       reason: string;
+      /**
+       * Does this build promise a RENDERABLE app?
+       *
+       * `false` marks a build-path task that inspects or reports on a project
+       * without producing a page — "is app mein dead code dhoondo", "components
+       * ka map banao". These need the build path's project tools, so they are
+       * not queries, but they have no page to open, and the page gate recorded
+       * `never` on them. `never` counts as unverified (rightly: unknown is not
+       * a pass), so such a task could NEVER be reported successful — not
+       * because anything was wrong, but because a gate that does not apply was
+       * being treated as a gate that had not run.
+       *
+       * ABSENT MEANS TRUE. This default is the safety property, not a
+       * convenience: a classifier outage, an older row, or a model that omits
+       * the field all land on "this is an app build, so the page gate applies".
+       * A false success can therefore never be created by something failing to
+       * answer — only by the model actively answering `false`, and even then
+       * only if the build also wrote no renderable surface (see
+       * `wroteRenderableSurface` in agents/tools/shared.ts).
+       */
+      producesApp: boolean;
     };
 
 export const INTENT_CLASSIFY_INSTRUCTION =
@@ -35,7 +56,16 @@ export const INTENT_CLASSIFY_INSTRUCTION =
   "- 'fix the login form validation error'\n" +
   "- 'add a dark mode toggle to the navbar'\n" +
   "- 'deploy my app to vercel'\n\n" +
-  'Return JSON only: {"intent": "query" | "build", "category": "service_check" | "code_question" | "research" | "general" | "build", "reason": "short explanation"}';
+  "FOR 'build' ONLY, also answer whether the request asks for a RENDERABLE app or page.\n" +
+  "Set \"producesApp\": false ONLY when the request asks you to inspect, analyse, audit, map, " +
+  "review, document or report on a project WITHOUT producing a page the user could open — " +
+  "e.g. 'is app mein dead code dhoondo', 'components ka map banao', 'write a report on what " +
+  "this project does', 'audit the dependencies'. These still need project tools, which is why " +
+  "they are 'build' and not 'query'.\n" +
+  "Set \"producesApp\": true for EVERYTHING ELSE, including every request to create, change, " +
+  "style, fix or delete app code, and whenever you are unsure. A new or modified screen, " +
+  "component, route or style is always true. If in doubt, answer true.\n\n" +
+  'Return JSON only: {"intent": "query" | "build", "category": "service_check" | "code_question" | "research" | "general" | "build", "producesApp": true | false, "reason": "short explanation"}';
 
 /**
  * Classify whether a prompt is a conversational query/inspection or an app build.
@@ -136,7 +166,14 @@ export async function classifyPromptIntent(
             };
           }
           if (parsed["intent"] === "build") {
-            return { type: "build", reason: String(parsed["reason"] ?? "Classified as build by model") };
+            // Only an explicit `false` turns the page gate off. A missing,
+            // null, string or garbage value reads as an app build, so nothing
+            // the classifier fails to say can ever relax a gate.
+            return {
+              type: "build",
+              reason: String(parsed["reason"] ?? "Classified as build by model"),
+              producesApp: parsed["producesApp"] !== false,
+            };
           }
         }
       } catch (err) {
@@ -157,5 +194,8 @@ export async function classifyPromptIntent(
     return backstop;
   }
 
-  return { type: "build", reason: "Default fallback build intent" };
+  // The outage default is an APP build: the gate applies. Routing a real app
+  // build through an un-gated path because the classifier was down is exactly
+  // the failure this whole field is shaped to prevent.
+  return { type: "build", reason: "Default fallback build intent", producesApp: true };
 }

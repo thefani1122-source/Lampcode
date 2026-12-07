@@ -535,6 +535,39 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     PASS, so folding the two conditions together would discard every one worth reading. There
     is a case asserting exactly that tidy-up stays undone.
 
+23. **"Does not apply" is a THIRD state, and every relaxation of a gate must be unusable as a
+    loophole.** The unknown-vs-none doctrine (a gate that did not run is `skip`, never `pass`)
+    was being applied to a gate that did not apply at all. An analysis task — "is app mein
+    dead code dhoondo", "components ka map banao" — has no page, so `checkPage` read `never`,
+    `never` counts as unverified, and such a task could **never** be reported successful. The
+    doctrine was right; the gate was wrong to be asked. So `checkPage` has a fourth state,
+    `not-applicable`, distinct from `never`, and it does not block a verified success.
+    Precedent: `PlanningBuildShape["databaseAccess"]` has carried `not-applicable` separately
+    from `unknown` since long before this.
+
+    Anything that relaxes a gate is a new path to a false success, so the rules are:
+
+    * **Absent must mean the gate APPLIES.** A missing field, `null`, the string `"false"`,
+      `0`, a classifier outage, an unparsable answer, an older row — every one of them lands
+      on "gated". Nothing failing to answer may ever relax a gate; only something actively
+      answering, and then only with corroboration.
+    * **A label is never sufficient.** `producesApp: false` only takes effect while
+      `wroteRenderableSurface(ctx)` is false — read from the files THIS build wrote, not from
+      anyone's say-so. Write `src/App.tsx` and the gate returns in the same call. Be broad
+      about what counts as a surface: the two mistakes are not symmetric.
+    * **Decide before the evidence exists.** The decision comes from the user's prompt, up
+      front, and is never recomputed, so it cannot be chosen to suit a verdict already on the
+      record. A test asserts the decision site precedes the read site in the file.
+    * **Guard every caller, not the obvious one.** The sweep that actually failed on a report
+      task was the AUTOMATIC one in `write-files.ts`, not `check_page`.
+    * **A gate that does not apply cannot go stale.** `"not-applicable"` is truthy, so
+      `noteWrite` counted writes against it, and non-zero staleness sends build.ts's freshness
+      pass into `checkRender`, which records a real verdict over the top. Gates come back
+      through back doors.
+    * **Do not widen the shared type.** Only `checkPage` gained the state, through
+      `PageGateOutcome`; `GateOutcome` is untouched, because `checkTypes = "not-applicable"`
+      would be nonsense. Widening the shared type would have let a `types` event carry it.
+
 ## What makes this product different — and why it is currently invisible
 
 The build loop is table stakes; every competitor has one, on better models. Three things here
@@ -603,3 +636,11 @@ npm run audit-probe  # completion-audit probe set, ~$0.02, no builds
 The eval harness signs itself in from `EVAL_EMAIL` / `EVAL_PASSWORD` /
 `EVAL_SUPABASE_ANON_KEY`; the account must be an admin while `WAITLIST_MODE` is on.
 **Never edit an existing eval task's prompt** — it makes every stored run incomparable.
+
+`scripts/page-gate-applies.test.ts` ends with an explicit `process.exit`, and must. It imports
+`prompt-intent.js` to test the classifier's parse for real rather than by matching source text,
+which pulls in `server/logger` and its Redis client; the client's retries keep the event loop
+alive forever in a test environment. The suites in `npm test` are `&&`-joined, so a file that
+never exits hangs the whole run **after printing a clean pass** — green and never finishing,
+which is worse than a red. Any new test that imports something touching the logger, Redis or
+the database owes the same explicit exit.

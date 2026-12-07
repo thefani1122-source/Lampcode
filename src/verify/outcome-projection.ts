@@ -1,7 +1,14 @@
 import type { BuildOutcome } from "../db/schema.js";
 
 type Gate = "page" | "types" | "tests";
-type NonTestGateStatus = Exclude<BuildOutcome["checkPage"], "never">;
+// One type per gate, deliberately not one shared type. The page gate has a
+// `not-applicable` state the other two do not, and a shared type would let a
+// `types` event carry it — which would then be assigned straight into
+// `checkTypes` and quietly widen a field whose whole value is that it cannot
+// say "this did not apply". The compiler found exactly that when the state was
+// added; these three names are what it was telling us.
+type PageGateStatus = Exclude<BuildOutcome["checkPage"], "never">;
+type TypesGateStatus = Exclude<BuildOutcome["checkTypes"], "never">;
 type TestGateStatus = Exclude<BuildOutcome["checkTests"], "never">;
 
 type TerminalEvidence = {
@@ -23,7 +30,8 @@ export type BuildEvent =
   | { type: "tool/call"; name: string; round: number }
   | { type: "tool/result"; name: string; ok: boolean; round: number }
   | { type: "files/written"; paths: string[]; added: number; removed: number }
-  | { type: "verification/result"; gate: "page" | "types"; status: NonTestGateStatus }
+  | { type: "verification/result"; gate: "page"; status: PageGateStatus }
+  | { type: "verification/result"; gate: "types"; status: TypesGateStatus }
   | { type: "verification/result"; gate: "tests"; status: TestGateStatus }
   | { type: "repair/applied"; kind: string }
   | { type: "turn/end"; round: number; costUsd: number }

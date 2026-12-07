@@ -4,7 +4,7 @@ import { writeFilesToSandbox, isTemplateOwnedFile } from "../../preview/e2b-serv
 import { persistFilesAsWritten } from "../../storage/project-files.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
-import { noteChurn, noteWrite, runPageSweep } from "./shared.js";
+import { noteChurn, noteWrite, pageGateApplies, runPageSweep } from "./shared.js";
 export const writeFilesHandler: ToolHandler = async (args: Record<string, unknown>, ctx: ToolExecutionContext) => {
   const projectId = ctx.projectId!;
 
@@ -124,7 +124,20 @@ export const writeFilesHandler: ToolHandler = async (args: Record<string, unknow
       // Fires only when the verdict is missing or stale (see autoCheckReason),
       // so a model that checks after its own writes never pays for this twice.
       const reason = autoCheckReason(ctx.gateResults);
-      if (reason !== null) {
+      // The AUTOMATIC sweep obeys the same rule as the explicit one. Guarding
+      // only `check_page` would have left this path running the sweep on a
+      // task with no page to open — and this path is the one that actually
+      // ran it on 2026-12-05, since the model never asked for it.
+      //
+      // Note this is checked AFTER the write: `pageGateApplies` reads the
+      // files this build has produced, so the write that creates the first
+      // page turns the gate on, in the same call.
+      if (reason !== null && !pageGateApplies(ctx)) {
+        if (ctx.gateResults) {
+          ctx.gateResults.checkPage = "not-applicable";
+          ctx.gateResults.writesAfterCheckPage = 0;
+        }
+      } else if (reason !== null) {
         const swept = await runPageSweep(ctx, projectId, reason);
         if (swept !== null) {
           return `${head}\n\nThe app is running at ${url}. I opened it for you:\n\n${swept}`;

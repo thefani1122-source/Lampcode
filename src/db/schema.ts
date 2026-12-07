@@ -202,7 +202,14 @@ export type BuildOutcome = {
   toolCalls: Record<string, number>;
   /** Result of the last call to each gate. "never" means the model did not call it,
    *  which is a different and worse thing than calling it and failing. */
-  checkPage: "pass" | "fail" | "unavailable" | "never";
+  /** `not-applicable` is a FOURTH state, distinct from `never`: the gate does
+   *  not apply to this task, as against "it applies and did not run". Only set
+   *  when the task declared it produces no renderable app AND the build wrote
+   *  no renderable surface. Unlike `never`, it does not block a verified
+   *  success — see the comment on `pageUnverified` in routes/build.ts. The
+   *  precedent is `PlanningBuildShape["databaseAccess"]`, which has carried
+   *  `not-applicable` separately from `unknown` for the same reason. */
+  checkPage: "pass" | "fail" | "unavailable" | "never" | "not-applicable";
   checkTypes: "pass" | "fail" | "unavailable" | "never";
   /** run_tests has one extra state: "none" means it ran and the project has no
    *  tests. Kept apart from "pass" on purpose — an agent that writes no tests
@@ -235,6 +242,12 @@ export type BuildOutcome = {
    *  a generated app has — a data table and a centred auth card — failed the
    *  page gate with nothing wrong in the markup. Reported, not enforced. */
   layoutFindings?: LayoutFinding[];
+  /** What kind of task this build was, as classified from the user's prompt
+   *  BEFORE the build ran. Recorded so a row that skipped the page gate can be
+   *  audited for WHY, and so the rate of each kind is measurable. Absent on
+   *  every row written before 2026-12-07, which is why absent must read as
+   *  "app-build". */
+  taskKind?: "app-build" | "analysis";
   /** Whether a planning pass ran and produced a usable plan, and how many
    *  files it planned. Recorded so the eval can compare planned builds against
    *  unplanned ones instead of the question being settled by opinion. */

@@ -46,9 +46,57 @@ export function noteWrite(ctx: ToolExecutionContext): void {
   if (ctx.writeCounter) ctx.writeCounter.value += 1;
   const g = ctx.gateResults;
   if (!g) return;
-  if (g.checkPage) g.writesAfterCheckPage = (g.writesAfterCheckPage ?? 0) + 1;
+  // `"not-applicable"` is truthy, so this would have counted writes against a
+  // gate that does not apply. Non-zero staleness then sends build.ts's
+  // freshness pass into `checkRender`, which records a real pass/fail and
+  // overwrites the not-applicable verdict — the gate would come back through
+  // the back door. A gate that does not apply cannot go stale.
+  if (g.checkPage && g.checkPage !== "not-applicable") {
+    g.writesAfterCheckPage = (g.writesAfterCheckPage ?? 0) + 1;
+  }
   if (g.checkTypes) g.writesAfterCheckTypes = (g.writesAfterCheckTypes ?? 0) + 1;
   if (g.checkTests) g.writesAfterCheckTests = (g.writesAfterCheckTests ?? 0) + 1;
+}
+
+/**
+ * Did THIS build write anything a browser could render?
+ *
+ * This is the loophole closer for `producesApp: false`. A label alone must
+ * never be able to switch the page gate off, or "is app mein dead code
+ * dhoondo" and "build me a dashboard but call it an analysis" would be worth
+ * the same to the record. So the label is necessary and NOT sufficient: the
+ * build must also have written no renderable surface, which is read from the
+ * files this build actually produced rather than from anyone's say-so.
+ *
+ * Deliberately broad on what counts as a surface, because the cost of the two
+ * mistakes is not symmetric. A false positive here means an analysis task
+ * keeps being gated — annoying, honest. A false negative means a real app
+ * build reports success with its page never opened. So anything that smells
+ * like an entry point, page, route or component counts.
+ */
+const RENDERABLE_SURFACE_RE =
+  /(^|\/)(App|Main|Root|Index|index|main|page|layout|template|error|loading|not-found)\.(tsx|jsx|ts|js|vue|svelte)$|(^|\/)(pages|routes|app|screens|views|components)\//i;
+
+/**
+ * Does the page gate apply to this build at all?
+ *
+ * Re-evaluated on every call rather than decided once, and that is the point:
+ * a task may declare it produces no app and then write `src/App.tsx` anyway,
+ * at which point the gate comes back on by itself. There is no moment after
+ * which the gate is switched off for the rest of the build.
+ */
+export function pageGateApplies(ctx: ToolExecutionContext): boolean {
+  if (ctx.taskProducesApp !== false) return true;
+  return wroteRenderableSurface(ctx);
+}
+
+export function wroteRenderableSurface(ctx: ToolExecutionContext): boolean {
+  const written = ctx.generatedFiles;
+  if (!written) return false;
+  for (const path of Object.keys(written)) {
+    if (RENDERABLE_SURFACE_RE.test(path)) return true;
+  }
+  return false;
 }
 
 export async function runPageSweep(

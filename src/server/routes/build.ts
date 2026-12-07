@@ -1217,6 +1217,19 @@ export async function runFastBuild(
       provider,
     });
 
+    // Locked here, before any build work, and never recomputed. The whole
+    // safety of the `not-applicable` page gate rests on this being decided
+    // from the user's own words up front rather than chosen once a gate has
+    // gone red. `true` on every path except an explicit model `false`.
+    const taskProducesApp = promptIntent.type !== "build" || promptIntent.producesApp;
+    const taskKind: NonNullable<BuildOutcome["taskKind"]> = taskProducesApp ? "app-build" : "analysis";
+    if (!taskProducesApp) {
+      logger.info(
+        { sessionId, projectId, reason: promptIntent.reason, prompt: prompt.slice(0, 80) },
+        "[build] classified as an analysis task — the page gate does not apply unless it writes a page",
+      );
+    }
+
     if (promptIntent.type === "query") {
       logger.info(
         { sessionId, projectId, category: promptIntent.queryCategory, reason: promptIntent.reason, prompt: prompt.slice(0, 80) },
@@ -2244,6 +2257,7 @@ export async function runFastBuild(
       onEvent: (event) => recorder.record(event),
       // Only on an edit — on a new build there is no prior project, and an
       // empty map would make list_files fall through to the sandbox anyway.
+      taskProducesApp,
       ...(hasExistingCode ? { projectFiles: existingFiles } : {}),
       ...(hasExistingCode && contextFiles ? { contextFiles: Object.entries(contextFiles).map(([path, content]) => ({ path, content })) } : {}),
       onSandboxLog: (line: string) =>
@@ -2279,6 +2293,11 @@ export async function runFastBuild(
       ...(result.gateResults.layoutFindings === undefined
         ? {}
         : { layoutFindings: result.gateResults.layoutFindings }),
+      // Always written, unlike the two above: a row must say which kind of
+      // task it was, so a row whose page gate did not apply can be audited for
+      // why, and so the two kinds can be counted separately. Absent only on
+      // rows written before 2026-12-07.
+      taskKind,
       staleCheckPage: result.gateResults.writesAfterCheckPage ?? 0,
       staleCheckTypes: result.gateResults.writesAfterCheckTypes ?? 0,
       staleCheckTests: result.gateResults.writesAfterCheckTests ?? 0,
@@ -5982,6 +6001,19 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     // Never call a build successful when a mandatory verification gate did
     // not run or could not run. A preview is still delivered as "completed",
     // but the record must not claim the app was verified.
+    // `not-applicable` is deliberately NOT here, and that is the one behaviour
+    // this whole state exists to produce. "The page gate does not apply to
+    // this task" is not the same claim as "the page was never checked": the
+    // second is a gap in the evidence, the first is that there was nothing to
+    // have evidence about. Treating them alike meant an analysis task could
+    // never be reported successful — not because anything was wrong with it,
+    // but because a gate it had no page for read `never`.
+    //
+    // The protection against this becoming a loophole is upstream, not here:
+    // `not-applicable` can only be recorded while the build has written no
+    // page, route or component (`pageGateApplies`), it cannot be chosen after
+    // a verdict exists, and a write that creates a page turns the gate back
+    // on. By the time this line runs the decision is already evidence.
     const pageUnverified = outcome.checkPage === "never" || outcome.checkPage === "unavailable";
     const typesUnverified = outcome.checkTypes === "never" || outcome.checkTypes === "unavailable";
     const auditUnresolvedCount = completionAudit

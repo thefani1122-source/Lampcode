@@ -6692,3 +6692,68 @@ criteria contradicted or unverified), and either condition alone forces
 `completed`. Separately, two recent "unproven" rows are not app builds at all
 — a report request and a dead-code analysis — yet both ran the `opens` check
 and failed it.
+
+## 2026-12-07 — The page gate learned a fourth state: `not-applicable`
+
+Measured in production, two rows, both 2026-12-05/06:
+
+| prompt | status | checkPage |
+|---|---|---|
+| `casualloom repo analyz karo` | success | *(no outcome row)* |
+| `components ka map banao` | completed | `never` |
+| `dead code aur unused files dhoondo` | completed | **`fail`** |
+
+This corrects an earlier note in this file. The repo review never entered the
+build pipeline at all, and the component-map task correctly declined to run
+the page sweep. Only the dead-code analysis actually ran a sweep — through the
+AUTOMATIC path in `write-files.ts`, not `check_page`, since the model never
+asked for it — and failed it on a task that produced no page.
+
+The deeper problem was the second row, not the third. `buildIncomplete` counts
+`pageUnverified = checkPage === "never"`, so an analysis task could **never**
+be reported successful. Not because anything was wrong with it, but because a
+gate it had no page for read `never`, and `never` means unverified — rightly,
+since unknown is not a pass. The doctrine was correct and was being applied to
+a gate that did not apply.
+
+So: a fourth state. `not-applicable` is "this gate does not apply", as against
+`never`'s "it applies and did not run". The precedent was already here —
+`PlanningBuildShape["databaseAccess"]` has carried `not-applicable` separately
+from `unknown` for exactly this reason.
+
+This creates a NEW path to a verified success, so most of the work is in making
+it unusable as one:
+
+* **Absent means the gate applies.** `producesApp` is additive on the `build`
+  intent; routing is untouched. A missing field, `null`, the string `"false"`,
+  `0`, a classifier outage and an unparsable answer all read as an app build.
+  Only an explicit `false` lifts anything.
+* **The label is necessary and not sufficient.** `pageGateApplies` also
+  requires `wroteRenderableSurface(ctx) === false`, read from the files THIS
+  build produced. Writing `src/App.tsx`, `app/page.tsx`, anything under
+  `components/`, `routes/`, `screens/` — the gate comes straight back on, in
+  the same call as the write.
+* **Decided before the build and never revised**, from the user's prompt, so
+  it cannot be chosen after a verdict exists.
+* **Both sweep callers obey it**, the automatic one included. Guarding only
+  `check_page` would have left the path that actually caused the failure.
+* **A gate that does not apply cannot go stale.** `"not-applicable"` is truthy,
+  so `noteWrite` was counting writes against it; non-zero staleness sends
+  build.ts's freshness pass into `checkRender`, which records a real pass/fail
+  and overwrites the decision. The gate would have returned through the back
+  door.
+* **`GateOutcome` was NOT widened.** Only `checkPage` gained the state, via
+  `PageGateOutcome`. `checkTypes = "not-applicable"` would be nonsense: code
+  either compiles or it does not, whatever the task asked for. The compiler
+  found three more places that had to decide once the state existed.
+* The card says "does not apply: this task produced no page to open". `never`
+  still reads "not checked", because a gap in the evidence must keep reading
+  like one.
+* `build_outcome.taskKind` records which kind every row was.
+
+68 cases in `scripts/page-gate-applies.test.ts`, eight canaries, each reverting
+one piece and turning the named case red. That file must `process.exit`
+explicitly: it imports `prompt-intent.js` to test the parse for real, which
+pulls in server/logger and its Redis client, whose retries keep the event loop
+alive forever. The suites are `&&`-joined, so without the exit `npm test` would
+hang after printing a clean pass — green and never finishing.

@@ -30,6 +30,7 @@ import {
   SELF_AUTHORED_TOOLS,
   executeTool,
   type GateOutcome,
+  type PageGateOutcome,
   type TestGateOutcome,
 } from "./tools.js";
 import {
@@ -169,6 +170,13 @@ export type DispatchOptions = z.infer<typeof dispatchOptionsSchema> & {
   /** The project's current files on a follow-up edit. Lets the agentic tools
    *  serve reads from memory and keep the sandbox holding the whole project. */
   projectFiles?: Record<string, string> | undefined;
+  /** Does the task promise a RENDERABLE app? Decided from the user's prompt
+   *  BEFORE the build starts (prompt-intent.ts) and never revised during it,
+   *  so it cannot be chosen after a gate goes red. Absent reads as `true`:
+   *  nothing failing to supply this can ever relax a gate. `false` only takes
+   *  effect while the build has also written no page, route or component —
+   *  see `pageGateApplies` in agents/tools/shared.ts. */
+  taskProducesApp?: boolean | undefined;
   /** Source directory for on-disk project skill discovery beyond the capped file snapshot. */
   projectSkillDir?: string | undefined;
   /** What `deploy_app` needs, resolved by the caller. Passed through rather than
@@ -243,7 +251,7 @@ export interface DispatchResult {
   /** Last model-authored end-to-end browser journey, if the model ran one. */
   journeyEvidence?: { steps: JourneyStep[]; report: JourneyReport; writeCountAtRun: number };
   gateResults: {
-    checkPage?: GateOutcome;
+    checkPage?: PageGateOutcome;
     checkTypes?: GateOutcome;
     checkTests?: TestGateOutcome;
     /** Writes since each gate ran. Non-zero means that verdict is about code
@@ -745,7 +753,7 @@ export class AgentDispatcher {
     // check again, so each call overwrites the last and the final value is the
     // state the build actually ended in.
     const gateResults: {
-      checkPage?: GateOutcome;
+      checkPage?: PageGateOutcome;
       checkTypes?: GateOutcome;
       checkTests?: TestGateOutcome;
       writesAfterCheckPage?: number;
@@ -1103,6 +1111,7 @@ export class AgentDispatcher {
                 projectId,
                 requireInitialContent,
                 requireCollectionSurface,
+                taskProducesApp: options.taskProducesApp,
                 generatedFiles,
                 deletedFiles,
                 checkpoints,

@@ -1176,6 +1176,12 @@ export type GateOutcome = "pass" | "fail" | "unavailable";
  *  project has no tests. That is not a pass — an agent told "tests passed"
  *  after writing none has been handed proof it never earned. */
 export type TestGateOutcome = GateOutcome | "none";
+/** The page gate alone has a fourth state. It is NOT folded into
+ *  `GateOutcome`, because `checkTypes = "not-applicable"` would be nonsense:
+ *  code either compiles or it does not, whatever the task was asked for. Only
+ *  the page can be inapplicable, because only the page depends on the task
+ *  having promised something to render. */
+export type PageGateOutcome = GateOutcome | "not-applicable";
 
 
 
@@ -1248,6 +1254,12 @@ export interface ToolExecutionContext {
    *  caller ends up with the same file map the old fence-parsing path produced
    *  and every downstream gate keeps working unchanged. */
   generatedFiles?: Record<string, string> | undefined;
+  /** Does the task this build is running promise a RENDERABLE app? Decided
+   *  from the user's prompt BEFORE the build starts (prompt-intent.ts) and
+   *  never revised, so it cannot be chosen after a gate goes red. `false`
+   *  only has an effect alongside `wroteRenderableSurface(ctx) === false`;
+   *  absent reads as `true`. */
+  taskProducesApp?: boolean | undefined;
   /** Paths removed this dispatch; projectFiles remains the build-start snapshot. */
   deletedFiles?: Set<string> | undefined;
   /** Named snapshots live only for this agentic dispatch. */
@@ -1261,7 +1273,7 @@ export interface ToolExecutionContext {
    *  to check, fix, and check again, and the final state is the real one. */
   gateResults?:
     | {
-        checkPage?: GateOutcome;
+        checkPage?: PageGateOutcome;
         checkTypes?: GateOutcome;
         checkTests?: TestGateOutcome;
         /** Files written since the last gate call, per gate. A gate is only
