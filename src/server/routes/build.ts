@@ -102,6 +102,7 @@ import {
 import { tallyInteractions, formatInteractionsForUser } from "../../verify/interactions.js";
 import type { StorageSnapshot } from "../../verify/storage.js";
 import { allRoutesOk, routesToVisit, shouldRequireInitialContent, shouldRequireCollectionSurface, shouldRequireCoreJourney } from "../../verify/render.js";
+import { pageFailureLine } from "../../verify/page-failure.js";
 import { parseJourney, MAX_JOURNEY_STEPS } from "../../verify/journey.js";
 import { formatPreviewEmailConfirmationGuidance } from "../../verify/preview-auth-guidance.js";
 import {
@@ -2266,6 +2267,12 @@ export async function runFastBuild(
       checkPage: result.gateResults.checkPage ?? "never",
       checkTypes: result.gateResults.checkTypes ?? "never",
       checkTests: result.gateResults.checkTests ?? "never",
+      // The reason, carried next to the verdict. Spread only when present:
+      // absent must keep meaning "no reason recorded", never an empty object
+      // that reads like a page with no problems.
+      ...(result.gateResults.pageFailure === undefined
+        ? {}
+        : { pageFailure: result.gateResults.pageFailure }),
       staleCheckPage: result.gateResults.writesAfterCheckPage ?? 0,
       staleCheckTypes: result.gateResults.writesAfterCheckTypes ?? 0,
       staleCheckTests: result.gateResults.writesAfterCheckTests ?? 0,
@@ -5844,6 +5851,19 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       ...(auditRepair ? { auditRepair } : {}),
     };
 
+    // The REASON must follow the FOLD's verdict, not the draft's.
+    //
+    // `checkPage` above comes from `...projected` — the event fold owns every
+    // gate verdict — while `pageFailure` arrives on `...outcomeDraft`. Nothing
+    // made the two agree, so a row could carry `checkPage: "pass"` beside a
+    // stale reason from a round the model has since fixed, or the fold could
+    // raise a failure the draft had no reason for. A verdict and its
+    // explanation disagreeing is worse than no explanation, because the next
+    // reader trusts it.
+    if (outcome.checkPage !== "fail" && outcome.pageFailure !== undefined) {
+      delete outcome.pageFailure;
+    }
+
     // ── What used to work, and does not now ─────────────────────────────────
     // The card is built HERE rather than at the emit below, for one reason:
     // its rows are the baseline the NEXT build compares against, so they have
@@ -5867,6 +5887,9 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
 
     const checksCard = buildChecksCard({
       checkPage: outcome.checkPage,
+      // Name the routes and what went wrong on each, instead of the generic
+      // three-way sentence the row used to show whatever the real cause was.
+      pageFailure: outcome.pageFailure ?? null,
       checkTypes: outcome.checkTypes,
       checkTests: outcome.checkTests,
       turnsExhausted: outcome.turnsExhausted,
@@ -5967,7 +5990,8 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     if (buildIncomplete) {
       console.log(
         `[build] honest-status session=${sessionId} status=completed ` +
-        `page=${outcome.checkPage} types=${outcome.checkTypes} testsFailed=${testsFailed} ` +
+        `page=${outcome.checkPage} ${pageFailureLine(outcome.pageFailure ?? null)} ` +
+        `types=${outcome.checkTypes} testsFailed=${testsFailed} ` +
         `planUnverified=${planningUnverified} auditUnresolved=${auditUnresolvedCount} ` +
         `auditUnavailable=${auditUnavailable} hollowControls=${hollowControls} ` +
         `dataLayerFindings=${dataLayerFindings.length} stale=${stillStale.length} ` +

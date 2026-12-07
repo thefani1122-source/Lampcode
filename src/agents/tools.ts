@@ -1,4 +1,5 @@
 import type { Exchange } from "../verify/http-shape.js";
+import type { PageFailureSummary } from "../verify/page-failure.js";
 import { randomUUID } from "node:crypto";
 import { describeTier } from "../mcp/tiers.js";
 import { logger } from "../server/logger.js";
@@ -1272,6 +1273,15 @@ export interface ToolExecutionContext {
         writesAfterCheckPage?: number;
         writesAfterCheckTypes?: number;
         writesAfterCheckTests?: number;
+        /** WHY checkPage failed, not just that it did. Without this the word
+         *  "fail" was the only thing that survived the build: five consecutive
+         *  production builds showed page=fail with compiles=pass and nothing
+         *  anywhere could say what the browser saw. Set by the sweep that
+         *  decides the verdict, so the two can never disagree.
+         *
+         *  NOTE: this shape is declared three times — here, and twice in
+         *  dispatcher.ts. `scripts/page-failure.test.ts` fails if they drift. */
+        pageFailure?: PageFailureSummary | undefined;
       }
     | undefined;
   /**

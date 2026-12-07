@@ -1,6 +1,7 @@
 import { declaredRoutes } from "../../verify/wiring.js";
 import { currentProjectFiles } from "../file-deletion.js";
 import { routesToVisit, formatRenderForAgent, allRoutesOk } from "../../verify/render.js";
+import { summarisePageFailure } from "../../verify/page-failure.js";
 import {
   compareDeclaredObserved,
   formatApiProblems,
@@ -71,8 +72,28 @@ export async function runPageSweep(
   if (!ran || !report) return null;
 
   if (ctx.gateResults) {
-    ctx.gateResults.checkPage = allRoutesOk(report) ? "pass" : "fail";
+    const passed = allRoutesOk(report);
+    ctx.gateResults.checkPage = passed ? "pass" : "fail";
     ctx.gateResults.writesAfterCheckPage = 0;
+    // Set from the SAME report that decided the verdict, so the two can never
+    // disagree, and cleared on a pass so a failure the model has since fixed
+    // cannot outlive it — last call wins, exactly as the verdict does.
+    // `summarisePageFailure` returns null only when there is nothing to
+    // explain, which cannot be true once the verdict is "fail" — but if the
+    // two ever diverge, record that rather than leaving the reason blank.
+    ctx.gateResults.pageFailure = passed
+      ? undefined
+      : summarisePageFailure(report) ?? {
+          routes: [{
+            route: "(unknown)",
+            kinds: ["no-reason-recorded"],
+            reasons: ["the page gate failed but the sweep summary found nothing to report"],
+          }],
+          routesOmitted: 0,
+          kindCounts: { "no-reason-recorded": 1 },
+          failingRoutes: 1,
+          routesChecked: report.routes.length,
+        };
   }
 
   // Only what moved since last time. The sweep costs the same either way; what

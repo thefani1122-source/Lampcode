@@ -6553,3 +6553,93 @@ path '/home/user/app/index.html' does not exist`, on every write to a Next.js sa
 `hideViteOverlay` runs from `patchSandboxTypeShims` with no framework check, and Next.js has no
 `index.html`. Harmless — it is caught and logged — but it is noise on every write and the next
 thing to tidy here.
+
+## 2026-12-07 — Build success rate, measured from production instead of bought
+
+The owner asked for the build success rate. The eval harness would have answered it with five
+synthetic smoke tasks against a live API — up to **$15** at `MAX_BUILD_COST_USD=3.0` per build,
+plus E2B time, plus the owner's own password for `EVAL_EMAIL`/`EVAL_PASSWORD`. None of that was
+needed: `build_sessions` already held **585 real builds**.
+
+**The denominator had to be fixed first, and that was most of the work.** `build.ts:5992` writes
+`status: buildIncomplete ? "completed" : "success"` — not a rename, a deliberate distinction:
+
+| status | meaning |
+|---|---|
+| `success` | an app, and every mandatory gate ran and passed |
+| `completed` | an app and a preview, but something was not PROVEN |
+| `failed` | no app |
+| `running` | never resolved — unknown, not a failure |
+
+That honest-status logic landed **2026-10-23**, and the code comment names the measured session
+that forced it (`df827368`: `checkPage=fail`, `checkTypes=fail`, row written `status="success"`).
+`completed` first appears in the data on exactly that date. So the 359 `success` rows before it
+include builds the current code would call `completed` — **a rate computed over all 585 rows is
+measuring two different definitions** and would have read ~79%.
+
+**Since 2026-10-23, over 139 builds:** 78 verified (56.1%), 23 delivered-but-unproven (16.5%),
+36 failed (25.9%), 2 unknown (1.4%).
+
+**The real finding is the trend, not the average.** Verified successes per week:
+13, 17, 38, 10, then **0, 0, 0**. Twenty-seven builds since 2026-11-16, not one clean.
+
+Two independent causes, from `build_outcome` and the `[build] honest-status` log lines:
+
+1. **`page=fail` with `compiles=pass` on 5/5 recent app builds**, across unrelated prompts — a
+   weather app, a movie app, a dead-code analysis, a 3D site. Identical shape every time:
+   `opens: fail`, everything else passing. No `[e2b] render check unavailable` warnings in the
+   logs, so the sweep ran and parsed; these are reported issues, not infrastructure.
+2. **`auditUnresolved` 2–5 on every one of them.** Either condition alone forces `completed`,
+   so fixing the page alone will not restore a verified success.
+
+The 2026-11-21/29 failures were the Azure migration, and have stopped: `Function tools with
+reasoning_effort are not supported` (bite #16), `Modal rate limit exceeded ... gpt-6-sol`,
+`EACCES mkdir '/app/workspace'` (bite #18), and one `model 'deepseek.v3.2 ' does not exist` —
+note the **trailing space** in the configured name.
+
+**A denominator caveat worth keeping:** two of the recent "unproven" rows are not app builds at
+all. 2026-12-06 02:09 was a report request ("sirf report di jaye", `filesWritten: 1`) and
+2026-12-05 13:20 was a dead-code analysis. Both still ran an `opens` check and failed it. An
+analysis task has no page to open, so counting it against the page gate inflates the failure
+rate. Not fixed yet.
+
+## 2026-12-07 — "fail" was the whole explanation, and allRoutesOk passed an empty sweep
+
+Chasing the `page=fail` above hit a wall that is itself the bug: **nothing anywhere recorded why
+the page gate failed.** `verify_report` was null on every recent row, `build_outcome` kept only
+the verdict, and the `build_messages` tool rows cap at **28 characters** — names, not results.
+The sweep's own account of the failure existed only inside one model's conversation and was gone
+when the build ended. The product could not explain its most important gate.
+
+Fixed. `src/verify/page-failure.ts` turns a `RenderReport` into a bounded, storable summary —
+`RouteRender` already carried `blank`, `errors`, `overlay`, `failedRequests`, `emptyState`,
+`contentIssue` and `layoutIssues`; none of it was being kept. It now reaches `build_outcome`, the
+`[build] honest-status` log line, and the `opens` row of the checks card, which until now showed
+*"the page is blank, missing expected first-run content, or reports a browser error"* — three
+different failures and never which one.
+
+Three things were deliberate:
+
+- **Absent means no reason recorded, NOT a healthy page.** Only `checkPage: "pass"` means that.
+  A route marked failed with every reason field empty gets kind `no-reason-recorded` rather than
+  being dropped, because a dropped entry would make the summary agree with a clean page.
+- **A cap cannot hide a kind.** At most 6 routes are stored, but `routesOmitted` states the
+  overflow and `kindCounts` counts every failing route including the omitted ones.
+- **The verdict and the reason cannot disagree.** The sweep sets both from the same `passed`,
+  and a pass CLEARS the reason so a fixed failure cannot outlive it. The persisted row needed
+  one more step: it is `{ ...outcomeDraft, ...projected }`, and the event fold owns every gate
+  verdict while the draft carries the reason — so a row could have said `checkPage: "pass"`
+  beside a stale reason. The reason is now reconciled to the fold's verdict after both spreads.
+
+**And a false pass found on the way.** `allRoutesOk` was
+`report.unreachable.length === 0 && report.routes.every((r) => r.ok)` — and `[].every(...)` is
+**true**, so a parseable report carrying an empty route list read as a clean PASS. It reached all
+three callers: the page verdict, the post-repair revalidation status, and the gate that decides
+whether the interaction probe may run. `routesToVisit` always seeds `"/"`, so an empty list means
+the sandbox script came back without observing the page — never that there was nothing to
+observe. Now fail-closed. No existing case depended on the old behaviour; the suite stayed green.
+
+`scripts/page-failure.test.ts` (48 cases) covers it, including a guard that the gate-results
+shape — declared **three times**, once in `tools.ts` and twice in `dispatcher.ts` — carries the
+same fields in all three, because a field added to one and not the others compiles fine and
+silently loses data on the way out. Nine canaries confirmed red.

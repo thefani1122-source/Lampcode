@@ -568,6 +568,15 @@ export function parseRenderReport(stdout: string): RenderReport | null {
 
 /** Everything rendered and nothing errored. */
 export function allRoutesOk(report: RenderReport): boolean {
+  // A sweep that visited NO route has not shown that anything renders.
+  // `[].every(...)` is true, so without this line a parseable report carrying
+  // an empty route list read as a clean PASS — the exact false pass this gate
+  // exists to prevent, and it reached all three callers: the page verdict, the
+  // post-repair revalidation status, and the gate that lets the interaction
+  // probe run. `routesToVisit` always seeds "/", so an empty list means the
+  // sandbox script came back without having observed the page, not that there
+  // was nothing to observe.
+  if (report.routes.length === 0) return false;
   return report.unreachable.length === 0 && report.routes.every((r) => r.ok);
 }
 

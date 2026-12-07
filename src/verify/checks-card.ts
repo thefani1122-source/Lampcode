@@ -1,3 +1,4 @@
+import type { PageFailureSummary } from "./page-failure.js";
 /**
  * The build's own verdict on itself, in the user's words.
  *
@@ -107,6 +108,13 @@ export interface ChecksInput {
   frameworkRules?: { exact: number; likely: number; total: number } | undefined;
   audit?: { criteria: AcceptanceCriterion[]; verdicts: CriterionVerdict[] } | null;
   auditRepaired?: number;
+  /** WHY the page gate failed, when the sweep recorded it. Used to replace the
+   *  generic "the page is blank, missing expected first-run content, or
+   *  reports a browser error" with what actually happened — that sentence
+   *  lists three different failures and never said which one, so the row told
+   *  the owner nothing they could act on. Absent keeps the generic wording,
+   *  because no reason recorded is not a reason to invent one. */
+  pageFailure?: PageFailureSummary | null | undefined;
 }
 
 function gateRow(id: string, label: string, gate: Gate, passDetail: string, failDetail: string): CheckRow {
@@ -118,6 +126,22 @@ function gateRow(id: string, label: string, gate: Gate, passDetail: string, fail
   return { id, label, status: "skip", detail: "not checked" };
 }
 
+/** The failing routes and their first reason each, or the generic sentence
+ *  when the sweep recorded nothing. Named routes first: "/pricing is blank"
+ *  is actionable where "the page is blank, missing expected first-run content,
+ *  or reports a browser error" is three guesses. */
+function pageFailureDetail(summary: PageFailureSummary | null): string {
+  if (summary === null || summary.routes.length === 0) {
+    return "the page is blank, missing expected first-run content, or reports a browser error";
+  }
+  const parts = summary.routes.map((r) => {
+    const why = r.reasons[0] ?? "no reason was recorded";
+    return `${r.route}: ${why}`;
+  });
+  const more = summary.routesOmitted > 0 ? ` (and ${summary.routesOmitted} more route(s))` : "";
+  return parts.join("; ") + more;
+}
+
 export function buildChecksCard(input: ChecksInput): ChecksCard {
   const rows: CheckRow[] = [
     gateRow(
@@ -125,7 +149,7 @@ export function buildChecksCard(input: ChecksInput): ChecksCard {
       "The app opens and shows its main content",
       input.checkPage,
       "no page errors or initial empty-state placeholders",
-      "the page is blank, missing expected first-run content, or reports a browser error",
+      pageFailureDetail(input.pageFailure ?? null),
     ),
     gateRow("compiles", "The code compiles", input.checkTypes, "no type errors", "there are type errors"),
   ];

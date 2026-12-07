@@ -188,6 +188,8 @@ export type VerifyReport = {
  * prompt or the harness a matter of opinion, which is how both of yesterday's
  * prompt changes were judged, on one build each.
  */
+import type { PageFailureSummary } from "../verify/page-failure.js";
+
 export type BuildOutcome = {
   /** Tool-loop rounds the model used. */
   rounds: number;
@@ -214,6 +216,20 @@ export type BuildOutcome = {
   staleCheckPage?: number;
   staleCheckTypes?: number;
   staleCheckTests?: number;
+  /** WHY the page gate failed, when it did.
+   *
+   *  Added 2026-12-07 because "fail" on its own could not be acted on. Five
+   *  consecutive production builds carried `checkPage: "fail"` with
+   *  `checkTypes: "pass"` across unrelated prompts and nothing anywhere said
+   *  what the browser saw: `verify_report` was null, this object kept only the
+   *  verdict, and the build_messages tool rows cap at 28 characters. The
+   *  sweep's own account lived in one model's conversation and was lost.
+   *
+   *  ABSENT means no reason was recorded — which is NOT the same as the page
+   *  being fine. Only a `checkPage` of "pass" means that. Every row written
+   *  before this field existed has none, so a reader must treat it as unknown
+   *  rather than assume a clean page. */
+  pageFailure?: PageFailureSummary;
   /** Whether a planning pass ran and produced a usable plan, and how many
    *  files it planned. Recorded so the eval can compare planned builds against
    *  unplanned ones instead of the question being settled by opinion. */
