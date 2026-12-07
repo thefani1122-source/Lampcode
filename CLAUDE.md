@@ -511,6 +511,30 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     template files themselves, so a template whose alias moves fails the suite before the
     repair can silently write to the wrong place again.
 
+22. **An advisory signal must never be ANDed into a gate — and "advisory" is one step from
+    "deleted".** `layoutIssues.length === 0` sat inside a route's `ok`, so a layout note was
+    a page failure. Measured with a Playwright harness against the real `inspectLayout` and
+    the real rules: an ordinary 5-column data table overflows by **73px at 390px**, and an
+    ordinary `max-width: 420px` centred login card measures **390px at a 390px viewport**,
+    which the auth rule reads as a form filling the screen. Both are correct markup; both
+    failed the gate. Two of the commonest shapes a generated app has, so the damage looked
+    systemic rather than like a rule needing a tolerance. It contributed to **zero verified
+    successes across 27 builds** from 2026-11-16.
+
+    The precedent was already in the codebase: `wiring.ts` reports `orphan-endpoint` and
+    `placeholder-text` without enforcing them, because their fix is a product decision, not a
+    defect. Layout is the same kind of signal. So the rule: a check whose fix is a judgement
+    call gets a `warn` row, never a `fail`, and never a term in a gate's boolean.
+
+    The second half matters as much. Making something advisory is a sentence away from
+    switching it off, so every such change owes **two** cases, not one: the finding must still
+    be produced and still reach the owner (`summariseLayoutFindings` → `build_outcome
+    .layoutFindings` → a `warn` row), AND a genuine failure beside the same finding must still
+    fail. Note also that `layoutFindings` is deliberately NOT reconciled away with
+    `pageFailure` when the verdict is not `fail`: advisory findings live on the builds that
+    PASS, so folding the two conditions together would discard every one worth reading. There
+    is a case asserting exactly that tidy-up stays undone.
+
 ## What makes this product different — and why it is currently invisible
 
 The build loop is table stakes; every competitor has one, on better models. Three things here

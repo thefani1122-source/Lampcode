@@ -1,4 +1,4 @@
-import type { PageFailureSummary } from "./page-failure.js";
+import type { LayoutFinding, PageFailureSummary } from "./page-failure.js";
 /**
  * The build's own verdict on itself, in the user's words.
  *
@@ -115,6 +115,15 @@ export interface ChecksInput {
    *  the owner nothing they could act on. Absent keeps the generic wording,
    *  because no reason recorded is not a reason to invent one. */
   pageFailure?: PageFailureSummary | null | undefined;
+  /** Layout notes from the same sweep. These get a `warn` row, never a `fail`:
+   *  until 2026-12-07 they were ANDed into the page gate, and an ordinary
+   *  5-column data table (73px of overflow at 390px) and an ordinary
+   *  `max-width:420px` login card both failed it with nothing wrong in the
+   *  markup. Same reasoning as the two wiring kinds left out below — the fix
+   *  is a product decision. Absent means the sweep found none OR did not run;
+   *  either way there is no row, because a row saying "no layout problems"
+   *  would claim a sweep that may never have happened. */
+  layoutFindings?: LayoutFinding[] | null | undefined;
 }
 
 function gateRow(id: string, label: string, gate: Gate, passDetail: string, failDetail: string): CheckRow {
@@ -160,6 +169,25 @@ export function buildChecksCard(input: ChecksInput): ChecksCard {
     rows.push(
       gateRow("tests", "The tests pass", input.checkTests, "all green", "some tests fail"),
     );
+  }
+
+  // Advisory, and deliberately AFTER the gates: the owner reads the verdict
+  // first, then the notes. A finding here never changes `opens`.
+  const layout = input.layoutFindings;
+  if (layout && layout.length > 0) {
+    const routes = layout.length === 1 ? "route" : "routes";
+    const first = layout[0];
+    const detail =
+      first === undefined
+        ? `${layout.length} ${routes} have layout notes`
+        : `${first.route}: ${first.issues[0] ?? "layout note recorded without a description"}` +
+          (layout.length > 1 ? ` (and ${layout.length - 1} more ${layout.length - 1 === 1 ? "route" : "routes"})` : "");
+    rows.push({
+      id: "layout",
+      label: "The layout fits the screens it was checked at",
+      status: "warn",
+      detail,
+    });
   }
 
   if (input.turnsExhausted || input.budgetExhausted) {

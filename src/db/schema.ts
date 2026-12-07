@@ -188,7 +188,7 @@ export type VerifyReport = {
  * prompt or the harness a matter of opinion, which is how both of yesterday's
  * prompt changes were judged, on one build each.
  */
-import type { PageFailureSummary } from "../verify/page-failure.js";
+import type { LayoutFinding, PageFailureSummary } from "../verify/page-failure.js";
 
 export type BuildOutcome = {
   /** Tool-loop rounds the model used. */
@@ -230,6 +230,11 @@ export type BuildOutcome = {
    *  before this field existed has none, so a reader must treat it as unknown
    *  rather than assume a clean page. */
   pageFailure?: PageFailureSummary;
+  /** Layout notes from the page sweep. Advisory: these do NOT decide
+   *  `checkPage`. Until 2026-12-07 they did, and both of the commonest shapes
+   *  a generated app has — a data table and a centred auth card — failed the
+   *  page gate with nothing wrong in the markup. Reported, not enforced. */
+  layoutFindings?: LayoutFinding[];
   /** Whether a planning pass ran and produced a usable plan, and how many
    *  files it planned. Recorded so the eval can compare planned builds against
    *  unplanned ones instead of the question being settled by opinion. */

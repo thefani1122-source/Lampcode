@@ -543,7 +543,25 @@ export function parseRenderReport(stdout: string): RenderReport | null {
 
     routes.push({
       route,
-      ok: !blank && !overlay && !emptyState && !contentIssue && errors.length === 0 && failedRequests.length === 0 && layoutIssues.length === 0,
+      // Layout findings are ADVISORY and deliberately not part of `ok`.
+      //
+      // Measured 2026-12-07 by running this file's own three rules, through
+      // the same Playwright measurement, against ordinary pages: a correct
+      // five-column data table inside a `max-width` wrapper overflows a 390px
+      // viewport by 73px, and a `max-width: 420px` card centred with `mx-auto`
+      // is exactly 390px wide on a 390px screen — so BOTH of the most common
+      // shapes a generated app has failed this gate with nothing wrong in the
+      // markup. While they were ANDed in here, a 73px mobile overflow carried
+      // the same verdict as a page that renders nothing, and production went
+      // three weeks with zero verified successes.
+      //
+      // Same treatment, for the same stated reason, as `orphan-endpoint` and
+      // `placeholder-text` in wiring.ts: the fix is a product decision, so it
+      // is reported, not enforced. `formatRenderForAgent` still presses the
+      // model to fix them during the build, and `layoutFindings` keeps them on
+      // the checks card — what changed is only that a design note can no
+      // longer claim the app does not open.
+      ok: !blank && !overlay && !emptyState && !contentIssue && errors.length === 0 && failedRequests.length === 0,
       blank,
       errors,
       ...(emptyState ? { emptyState } : {}),

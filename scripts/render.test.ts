@@ -223,11 +223,34 @@ const authLayoutReport = parseRenderReport(line({
   }],
   unreachable: [],
 }))!;
-ok("a stretched desktop login form fails the layout gate", authLayoutReport.routes[0]?.ok === false);
+// Advisory since 2026-12-07. This route has THREE real layout findings and
+// still passes, on purpose: an ordinary `max-width:420px` login card measures
+// 390px at a 390px viewport, and an ordinary 5-column data table overflows by
+// 73px — so enforcing these failed the page gate on two of the commonest
+// shapes a generated app has, with nothing wrong in the markup. The findings
+// below must still be produced and still reach the agent; only the VERDICT
+// changed. If this flips back to `false`, the three cases after it will keep
+// passing and the regression would be invisible without this one.
+ok("layout findings alone no longer fail the page gate", authLayoutReport.routes[0]?.ok === true);
 ok("mobile horizontal overflow fails the layout gate", authLayoutReport.routes[0]?.layoutIssues?.some((x) => x.includes("overflows horizontally")) === true);
 ok("a full-width desktop password form is specifically identified", authLayoutReport.routes[0]?.layoutIssues?.some((x) => x.includes("authentication form is too wide")) === true);
 ok("mobile form edge-to-edge layout is specifically identified", authLayoutReport.routes[0]?.layoutIssues?.some((x) => x.includes("safe mobile side margin")) === true);
 ok("layout findings are passed back to the agent", formatRenderForAgent(authLayoutReport).includes("UI FIX REQUIRED"));
+
+// The other half of the pair above: with layout out of `ok`, something that
+// is genuinely broken must still fail, or the advisory change would have
+// emptied the gate rather than corrected it.
+const brokenBesideLayout = parseRenderReport(line({
+  routes: [{
+    route: "/login", blank: false, errors: ["TypeError: x is not a function"], text: "Sign in",
+    layout: {
+      desktop: { width: 1440, height: 900, scrollWidth: 1440, horizontalOverflow: 0, mainCount: 1, navCount: 0, asideCount: 0, headingCount: 1, passwordFormWidth: 900, bodyFontFamily: "Inter", bodyBackground: "rgb(248, 250, 252)" },
+      mobile: { width: 390, height: 844, scrollWidth: 412, horizontalOverflow: 22, mainCount: 1, navCount: 0, asideCount: 0, headingCount: 1, passwordFormWidth: 390, bodyFontFamily: "Inter", bodyBackground: "rgb(248, 250, 252)" },
+    },
+  }],
+  unreachable: [],
+}))!;
+ok("a console error beside layout findings still fails", brokenBesideLayout.routes[0]?.ok === false);
 
 const goodAuthLayout = parseRenderReport(line({
   routes: [{

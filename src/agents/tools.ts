@@ -1,5 +1,5 @@
 import type { Exchange } from "../verify/http-shape.js";
-import type { PageFailureSummary } from "../verify/page-failure.js";
+import type { LayoutFinding, PageFailureSummary } from "../verify/page-failure.js";
 import { randomUUID } from "node:crypto";
 import { describeTier } from "../mcp/tiers.js";
 import { logger } from "../server/logger.js";
@@ -1282,6 +1282,11 @@ export interface ToolExecutionContext {
          *  NOTE: this shape is declared three times — here, and twice in
          *  dispatcher.ts. `scripts/page-failure.test.ts` fails if they drift. */
         pageFailure?: PageFailureSummary | undefined;
+        /** Layout notes from the same sweep. Advisory — they do NOT decide
+         *  `checkPage` (see the comment on `ok` in render.ts) — but they must
+         *  still reach the owner, or making them advisory would just delete
+         *  the check. */
+        layoutFindings?: LayoutFinding[] | undefined;
       }
     | undefined;
   /**

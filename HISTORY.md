@@ -6643,3 +6643,52 @@ observe. Now fail-closed. No existing case depended on the old behaviour; the su
 shape — declared **three times**, once in `tools.ts` and twice in `dispatcher.ts` — carries the
 same fields in all three, because a field added to one and not the others compiles fine and
 silently loses data on the way out. Nine canaries confirmed red.
+
+## 2026-12-07 — Layout findings became advisory, and the page gate got its meaning back
+
+Three weeks with zero verified successes (27 builds, 2026-11-16 onward) traced
+back, in part, to one `&&`. `layoutIssues.length === 0` was ANDed into a
+route's `ok`, so a layout note was a page failure.
+
+Measured, not guessed. A Playwright harness ran the real `inspectLayout` and
+the real rules against two ordinary shapes:
+
+* a 5-column data table — **73px of horizontal overflow at 390px**
+* a `max-width: 420px` centred login card — **390px wide at a 390px viewport**,
+  which the auth rule reads as a form filling the screen
+
+Both are correct markup. Both failed the page gate. They are also two of the
+commonest shapes a generated app has, which is why the failure looked
+systemic rather than like a rule needing a tolerance.
+
+The fix follows the precedent already in `wiring.ts`, where `orphan-endpoint`
+and `placeholder-text` are reported and not enforced because their fix is a
+product decision:
+
+* `layoutIssues` is out of `ok` (`src/verify/render.ts`). A console error, a
+  blank page, an overlay, an empty state or a failed request still fails it.
+* The `"layout"` kind is gone from `routeFailureReasons`. Naming a layout note
+  as the reason the page gate failed would now be a false explanation.
+* `summariseLayoutFindings` carries the findings instead, onto a **passing**
+  build's outcome and onto the checks card as a `warn` row. Capped at 6 routes
+  and clipped, like the failure summary, because it lands in a DB row.
+* `layoutFindings` is deliberately NOT reconciled away with `pageFailure` when
+  the verdict is not `fail`. Doing so would discard every finding worth
+  reading, since they live on the builds that pass. There is a case against
+  that specific tidy-up.
+
+`formatRenderForAgent` already printed `UI FIX REQUIRED` per issue regardless
+of `ok`, so the model still gets told; only the verdict changed.
+
+Advisory is one step from deleted, so the proof is a pair rather than a single
+case: a route with three real layout findings must PASS, and a route with a
+console error beside the same findings must still FAIL. 68 cases in
+`scripts/page-failure.test.ts`. Seven canaries, each reverting one piece of the
+change, each turning the named case red.
+
+Still open, and the reason this alone will not restore a verified success:
+`auditUnresolved` is a second independent cause on every recent build (2-5
+criteria contradicted or unverified), and either condition alone forces
+`completed`. Separately, two recent "unproven" rows are not app builds at all
+— a report request and a dead-code analysis — yet both ran the `opens` check
+and failed it.

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import {
   pageFailureLine,
   routeFailureReasons,
+  summariseLayoutFindings,
   summarisePageFailure,
   type PageFailureSummary,
 } from '../src/verify/page-failure.js'
@@ -73,9 +74,18 @@ ok(
     .kinds.includes('content'),
 )
 ok(
-  'layout issues are reported',
-  routeFailureReasons(route({ ok: false, layoutIssues: ['horizontal overflow at 375px'] }))
+  'a layout issue is NOT named as a reason the page gate failed',
+  !routeFailureReasons(route({ ok: false, layoutIssues: ['horizontal overflow at 375px'] }))
     .kinds.includes('layout'),
+)
+// Advisory since 2026-12-07, so naming one here would be a false explanation:
+// layout no longer decides `ok`, and a row reading "the app does not open —
+// horizontal overflow at 375px" would send the owner after the wrong thing.
+// The finding itself must survive, through `summariseLayoutFindings` below.
+ok(
+  'a route failing ONLY on layout therefore has no reason left to give',
+  routeFailureReasons(route({ ok: false, layoutIssues: ['horizontal overflow at 375px'] }))
+    .kinds.includes('no-reason-recorded'),
 )
 
 // Empty strings are not reasons. A blank overlay or a whitespace error must not
@@ -198,20 +208,115 @@ ok(
   reconcileIdx > projIdx,
 )
 
+// ── layout findings: reported, not enforced ─────────────────────────────────
+// The pair that proves "advisory" did not become "deleted". Removing
+// `layoutIssues` from `ok` is only correct if the finding still reaches the
+// owner by another route; otherwise it is just a check quietly switched off.
+const layoutReport = report({
+  routes: [
+    route({ route: '/users', layoutIssues: ['the table overflows horizontally by 73px at 390px'] }),
+    route({ route: '/settings' }),
+  ],
+})
+const findings = summariseLayoutFindings(layoutReport)
+ok('a layout finding on a PASSING route is still reported', findings !== null)
+ok('only the route that has one is listed', findings?.length === 1)
+ok('and it is the right route', findings?.[0]?.route === '/users')
+ok('with the measurement kept', findings?.[0]?.issues[0]?.includes('73px') === true)
+ok('a sweep with no layout findings reports none', summariseLayoutFindings(report()) === null)
+ok(
+  'an empty issue list is not a finding',
+  summariseLayoutFindings(report({ routes: [route({ layoutIssues: [] })] })) === null,
+)
+ok(
+  'a sweep that saw no routes has no findings to report either',
+  summariseLayoutFindings(report({ routes: [] })) === null,
+)
+// Capped like the failure summary, for the same reason: this goes in a DB row
+// and a UI card, and an app with 40 routes must not write 40 entries.
+const manyRoutes = report({
+  routes: Array.from({ length: 12 }, (_, i) =>
+    route({ route: `/r${i}`, layoutIssues: [`overflow at ${i}px`] })),
+})
+ok('the finding list is capped', (summariseLayoutFindings(manyRoutes)?.length ?? 99) <= 6)
+const longIssue = summariseLayoutFindings(
+  report({ routes: [route({ layoutIssues: ['x'.repeat(5000)] })] }),
+)
+ok('and each issue is clipped', (longIssue?.[0]?.issues[0]?.length ?? 0) <= 220)
+
+// ── the card shows them as a warn, never as a failure ───────────────────────
+const layoutCard = buildChecksCard({
+  checkPage: 'pass', checkTypes: 'pass', checkTests: 'none',
+  turnsExhausted: false, budgetExhausted: false,
+  layoutFindings: findings,
+})
+const layoutRow = layoutCard.rows.find((r) => r.id === 'layout')
+ok('a layout row appears on the card', layoutRow !== undefined)
+ok('it is a warn, not a fail', layoutRow?.status === 'warn')
+ok('the page gate is untouched by it', layoutCard.rows.find((r) => r.id === 'opens')?.status === 'pass')
+ok('the row names the route', layoutRow?.detail.includes('/users') === true)
+ok(
+  'no findings means no row — not a clean bill of health for a sweep that may not have run',
+  buildChecksCard({
+    checkPage: 'pass', checkTypes: 'pass', checkTests: 'none',
+    turnsExhausted: false, budgetExhausted: false,
+  }).rows.find((r) => r.id === 'layout') === undefined,
+)
+const twoFindings = buildChecksCard({
+  checkPage: 'pass', checkTypes: 'pass', checkTests: 'none',
+  turnsExhausted: false, budgetExhausted: false,
+  layoutFindings: [
+    { route: '/users', issues: ['overflow by 73px'] },
+    { route: '/login', issues: ['the form fills the viewport width'] },
+  ],
+}).rows.find((r) => r.id === 'layout')
+ok('a second route is counted rather than dropped', twoFindings?.detail.includes('1 more') === true)
+
+// ── findings must survive a PASSING build's persistence ─────────────────────
+// `pageFailure` is deleted when the verdict is not "fail". Layout findings must
+// NOT be, or every finding worth reading would be thrown away: they live on the
+// builds that pass. This is the case that catches someone "tidying" the two
+// into one condition.
+ok(
+  'layoutFindings is not reconciled away alongside pageFailure',
+  !/checkPage !== "fail"[\s\S]{0,200}?delete outcome\.layoutFindings/.test(buildSrc),
+)
+ok(
+  'and it is persisted into the outcome draft at all',
+  /layoutFindings: result\.gateResults\.layoutFindings/.test(buildSrc),
+)
+ok(
+  'and handed to the card',
+  /layoutFindings: outcome\.layoutFindings \?\? null/.test(buildSrc),
+)
+
 // ── the gate-results shape is declared three times; keep them in step ───────
 // tools.ts carries the note promising this case exists. Without it, a fourth
 // field added to one declaration and not the others compiles fine and silently
 // loses data on the way out.
 const toolsSrc = readFileSync(new URL('../src/agents/tools.ts', import.meta.url), 'utf8')
 const dispatchSrc = readFileSync(new URL('../src/agents/dispatcher.ts', import.meta.url), 'utf8')
-const declarations = [
-  ...toolsSrc.matchAll(/writesAfterCheckTests\?: number;[\s\S]{0,900}?\n\s*\}/g),
-  ...dispatchSrc.matchAll(/writesAfterCheckTests\?: number;[\s\S]{0,900}?\n\s*\}/g),
+// The window is a budget, not a guess: the match is lazy, so it stops at the
+// declaration's own closing brace and the cap only has to EXCEED the real
+// length (947 / 286 / 141 chars as of 2026-12-07). If a comment inside one of
+// them grows past this, the three cases below go red rather than silently
+// matching nothing — which is how this cap earned its number.
+const DECL_WINDOW = 1400
+const DECL_RE = (): RegExp =>
+  new RegExp(`writesAfterCheckTests\\?: number;[\\s\\S]{0,${DECL_WINDOW}}?\\n\\s*\\}`, 'g')
+const declarationsFound = [
+  ...toolsSrc.matchAll(DECL_RE()),
+  ...dispatchSrc.matchAll(DECL_RE()),
 ].map((m) => m[0])
+const declarations = declarationsFound
 ok('all three gate-result declarations were found', declarations.length === 3)
 ok(
   'every one of them carries pageFailure',
   declarations.length === 3 && declarations.every((d) => d.includes('pageFailure')),
+)
+ok(
+  'and every one of them carries layoutFindings',
+  declarations.length === 3 && declarations.every((d) => d.includes('layoutFindings')),
 )
 
 console.log(failures === 0 ? '\nAll page-failure cases passed.' : `\n${failures} case(s) failed.`)

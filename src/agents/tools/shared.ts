@@ -1,7 +1,7 @@
 import { declaredRoutes } from "../../verify/wiring.js";
 import { currentProjectFiles } from "../file-deletion.js";
 import { routesToVisit, formatRenderForAgent, allRoutesOk } from "../../verify/render.js";
-import { summarisePageFailure } from "../../verify/page-failure.js";
+import { summariseLayoutFindings, summarisePageFailure } from "../../verify/page-failure.js";
 import {
   compareDeclaredObserved,
   formatApiProblems,
@@ -94,6 +94,9 @@ export async function runPageSweep(
           failingRoutes: 1,
           routesChecked: report.routes.length,
         };
+    // Set on a PASS too, unlike the failure reason: a layout note is not a
+    // failure, so a page that renders correctly can still carry one.
+    ctx.gateResults.layoutFindings = summariseLayoutFindings(report) ?? undefined;
   }
 
   // Only what moved since last time. The sweep costs the same either way; what

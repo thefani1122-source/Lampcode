@@ -35,7 +35,6 @@ export type PageFailureKind =
   | "failed-request"
   | "empty-state"
   | "content"
-  | "layout"
   | "unreachable"
   /** The sweep said this route failed and recorded nothing to explain it.
    *  Kept as its own kind rather than dropped: a reason that was never
@@ -93,9 +92,10 @@ export function routeFailureReasons(r: RouteRender): { kinds: PageFailureKind[];
   if (r.contentIssue !== undefined && r.contentIssue.trim() !== "") {
     add("content", r.contentIssue);
   }
-  for (const l of r.layoutIssues ?? []) {
-    if (l.trim() !== "") add("layout", l);
-  }
+  // Layout findings are deliberately NOT listed here. They no longer make a
+  // route fail (see the comment on `ok` in render.ts), so naming one as a
+  // reason the gate failed would be false. They travel on their own, through
+  // `summariseLayoutFindings`.
 
   // The honest case. A route marked failed with every reason field empty is
   // a gap in the sweep, not a healthy page, and it must read that way.
@@ -174,4 +174,28 @@ export function pageFailureLine(summary: PageFailureSummary | null): string {
     `failingRoutes=${summary.failingRoutes}/${summary.routesChecked} ` +
     `first=${first ? `${first.route} ${first.reasons[0] ?? ""}` : "(none)"}`
   );
+}
+
+
+/** One route's layout notes — advisory, never a gate failure. */
+export interface LayoutFinding {
+  route: string;
+  issues: string[];
+}
+
+/**
+ * The layout notes across a sweep, or `null` when there are none.
+ *
+ * Separate from `PageFailureSummary` on purpose. These used to be ANDed into
+ * the page verdict, which made a 73px mobile overflow indistinguishable from a
+ * page that rendered nothing. They are worth showing and worth fixing; they
+ * are not evidence that the app does not work.
+ */
+export function summariseLayoutFindings(report: RenderReport): LayoutFinding[] | null {
+  const out: LayoutFinding[] = [];
+  for (const r of report.routes ?? []) {
+    const issues = (r.layoutIssues ?? []).map(clip).filter((x) => x !== "");
+    if (issues.length > 0) out.push({ route: r.route, issues: issues.slice(0, MAX_REASONS_PER_ROUTE) });
+  }
+  return out.length === 0 ? null : out.slice(0, MAX_ROUTES);
 }

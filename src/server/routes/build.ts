@@ -2273,6 +2273,12 @@ export async function runFastBuild(
       ...(result.gateResults.pageFailure === undefined
         ? {}
         : { pageFailure: result.gateResults.pageFailure }),
+      // Layout notes, spread the same way and for the same reason: absent
+      // means the sweep found none OR never ran, and an empty array would
+      // claim the first.
+      ...(result.gateResults.layoutFindings === undefined
+        ? {}
+        : { layoutFindings: result.gateResults.layoutFindings }),
       staleCheckPage: result.gateResults.writesAfterCheckPage ?? 0,
       staleCheckTypes: result.gateResults.writesAfterCheckTypes ?? 0,
       staleCheckTests: result.gateResults.writesAfterCheckTests ?? 0,
@@ -5863,6 +5869,12 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     if (outcome.checkPage !== "fail" && outcome.pageFailure !== undefined) {
       delete outcome.pageFailure;
     }
+    // `layoutFindings` is deliberately NOT reconciled the same way. It is not
+    // an explanation of the verdict, so it does not contradict one: a page
+    // that renders perfectly can still be 73px too wide at 390px, and that
+    // note is exactly the thing worth keeping on a PASSING build. Adding it
+    // to the condition above would silently throw away every finding on every
+    // build that passed — which is all of the ones worth reading.
 
     // ── What used to work, and does not now ─────────────────────────────────
     // The card is built HERE rather than at the emit below, for one reason:
@@ -5890,6 +5902,9 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       // Name the routes and what went wrong on each, instead of the generic
       // three-way sentence the row used to show whatever the real cause was.
       pageFailure: outcome.pageFailure ?? null,
+      // Advisory `warn` row. Null keeps the row off entirely rather than
+      // printing a clean bill of health for a sweep that may not have run.
+      layoutFindings: outcome.layoutFindings ?? null,
       checkTypes: outcome.checkTypes,
       checkTests: outcome.checkTests,
       turnsExhausted: outcome.turnsExhausted,
