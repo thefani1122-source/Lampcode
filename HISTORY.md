@@ -15,6 +15,50 @@ below was measured on Kimi K3 via Modal, which this account can no longer reach.
 ---
 
 Commit this file at the repo root. Claude Code reads it automatically every session.
+## A step the build never ran no longer looks like a step that failed
+
+The owner's screenshot showed a red "Checking GitHub" on a build whose GitHub
+call was never made. The cost guard had tripped while the model still had tool
+calls pending; those calls are deliberately not executed, and both sites that
+close their indicators — the budget ceiling and the round limit — emitted them
+as `result: "error"`. A call that did not run is not a call that failed.
+
+The badge was the visible half. The invisible half was worse: the recorder
+writes `ok: data["success"] !== false && data["ok"] !== false`, so an emit
+carrying neither flag reads as a SUCCESS. Every cancelled tool call was being
+stored as a successful one — and since the tool-result work earlier today those
+rows are read back into later prompts, so a build could be told it had
+successfully queried a repository it never touched.
+
+Now `result: "cancelled"`, `ok: false`, and a reason naming which limit stopped
+the step, through one `emitCancelledToolCalls` helper: two sites emitting the
+same wrong thing independently is how they stayed wrong together. The recorder
+stores `cancelled: true` and `cancelReason` as their own fields rather than
+inferring them from `ok: false`, because a tool that was tried and failed is
+also `ok: false` and the two are different facts. The client gets a third
+`activityStatus`, rendered as a dash in amber with the reason inline — not a
+red cross, not a spinner, not a green tick.
+
+Both sides had to ship together. The client settles a pending row on
+`build:tool_result` and ignores a result value it does not recognise, so a new
+value on the wire alone would have left the row spinning for the rest of the
+session. Neither repository can read the other's source, so each guards its own
+side and names its twin: `scripts/tool-result-contract.test.ts` in the backend,
+`scripts/tool-result-states.test.tsx` in the frontend.
+
+8 canaries. Three did not fire on the first attempt, and each one was a real
+hole in the test rather than a formality:
+
+  * The emitted-value check matched `result: "cancelled"` inside the helper's
+    own docstring, so a comment satisfied the guard. Comments are now stripped
+    before anything is matched, with an assertion that the stripping works.
+  * The "says why it was not run" check passed with the visible text deleted,
+    because the same words are in the `aria-label`. It now pins the visible
+    span and the label separately.
+  * The collapsed-group check asserted the absence of a colour. The group marks
+    a failure with the words "with problems", so that assertion would have
+    stayed green however the group was counted.
+
 ## A build with no audit now says why it had none
 
 `completionAudit: null` was written for eight structurally different

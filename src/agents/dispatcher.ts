@@ -941,18 +941,11 @@ export class AgentDispatcher {
             // they are deliberately not executed after the budget is reached.
             // Close their pending indicators rather than leaving a spinner
             // attached to a build that has already stopped.
-            for (const tc of streamResult.toolCalls) {
-              try {
-                getWebSocketServer().emitToRoom(sessionId, "build:tool_result", {
-                  id: tc.id,
-                  tool: tc.name,
-                  result: "error",
-                  sessionId,
-                });
-              } catch {
-                // The build's incomplete status is recorded independently.
-              }
-            }
+            emitCancelledToolCalls(
+              sessionId,
+              streamResult.toolCalls,
+              "the build reached its spending limit before this step ran",
+            );
           }
           logger.warn(
             {
@@ -1052,18 +1045,11 @@ export class AgentDispatcher {
         // and breaking here skips execution, so those results never came and
         // the last tool spun forever on a finished build. Whoever reads this
         // next: these emits are the only thing that ends that spinner.
-        for (const tc of streamResult.toolCalls) {
-          try {
-            getWebSocketServer().emitToRoom(sessionId, "build:tool_result", {
-              id: tc.id,
-              tool: tc.name,
-              result: "error",
-              sessionId,
-            });
-          } catch {
-            // WS unavailable — same non-fatal treatment as every other emit here.
-          }
-        }
+        emitCancelledToolCalls(
+          sessionId,
+          streamResult.toolCalls,
+          "the build reached its work-turn limit before this step ran",
+        );
         break;
       }
 
@@ -1460,6 +1446,51 @@ export function getDispatcher(): AgentDispatcher {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+/**
+ * Close the pending indicators of tool calls the model asked for and this loop
+ * deliberately did NOT run — the budget ceiling or the round limit stopped it
+ * first.
+ *
+ * `result: "cancelled"`, not `"error"`. Until 2026-12-07 both of these sites
+ * sent `"error"`, and the product showed a red "Checking GitHub" for a GitHub
+ * call that was never made: the owner reasonably read that as GitHub being
+ * broken. A call that did not run is not a call that failed — the same
+ * unknown-vs-none rule the gates follow, applied to the UI.
+ *
+ * `ok: false` is explicit because the recorder's default is the opposite:
+ * `ok: data["success"] !== false && data["ok"] !== false` makes an emit that
+ * carries neither flag read as a SUCCESS, so these rows were being stored as
+ * successful tool calls. That is worse than the red badge — the badge was
+ * merely alarming, the row was wrong, and `loadProjectConversation` now reads
+ * these rows back into later prompts.
+ *
+ * Every consumer of a third `result` value must handle it or it is worse than
+ * the lie: the client settles a spinner on `build:tool_result` and ignores a
+ * value it does not know, which leaves the row spinning forever. See CLAUDE.md
+ * bite 24.
+ */
+function emitCancelledToolCalls(
+  sessionId: string,
+  toolCalls: readonly { id: string; name: string }[],
+  reason: string,
+): void {
+  for (const tc of toolCalls) {
+    try {
+      getWebSocketServer().emitToRoom(sessionId, "build:tool_result", {
+        id: tc.id,
+        tool: tc.name,
+        result: "cancelled",
+        ok: false,
+        reason,
+        sessionId,
+      });
+    } catch {
+      // WS unavailable — non-fatal, as with every other emit here. The build's
+      // incomplete status is recorded independently of the indicators.
+    }
+  }
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));

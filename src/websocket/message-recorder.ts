@@ -192,12 +192,22 @@ export function recordEvent(sessionId: string, event: string, data: Record<strin
         const keepResult = resultText !== "" && state.resultRows < STORED_RESULT_ROWS;
         if (keepResult) state.resultRows += 1;
 
+        // A call the loop deliberately never ran — the budget ceiling or the
+        // round limit stopped it first. Recorded as its own state because the
+        // two alternatives are both false: `ok: true` claims a lookup that
+        // never happened (and `ok` DEFAULTS to true below, so that is exactly
+        // what these rows used to say), and `ok: false` reads as a tool that
+        // was tried and failed. Same unknown-vs-none rule as the gates.
+        const cancelled = str("result") === "cancelled";
+
         write(sessionId, "tool", tool, {
           tool,
           ...(keepResult ? { resultText } : {}),
           ...(resultText !== "" && !keepResult ? { resultDropped: true } : {}),
           ...(str("id") ? { toolCallId: str("id") } : {}),
-          ok: data["success"] !== false && data["ok"] !== false,
+          ...(cancelled ? { cancelled: true } : {}),
+          ...(cancelled && str("reason") ? { cancelReason: str("reason") } : {}),
+          ok: !cancelled && data["success"] !== false && data["ok"] !== false,
           ...(str("label") ? { label: str("label") } : {}),
           ...(Array.isArray(data["paths"]) ? { paths: data["paths"] } : {}),
           ...(Array.isArray(data["deleted"]) ? { deleted: data["deleted"] } : {}),

@@ -580,11 +580,22 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
       per session, and the user's own text must come from `build_sessions.prompt` — a prompt
       is never written as a message row, so a history built from `build_messages` alone holds
       the replies and not the questions.
-    * **The red indicator was the cost guard, not GitHub.** When `costGuard` trips while
-      `stopReason === "tool_use"`, the pending calls are never run and each is emitted as
-      `result: "error"`. Before changing that, note the frontend accepts only `"success"` or
-      `"error"` (`workspace.$projectId.tsx`): a third value is dropped and the spinner runs
-      forever. Say what happened in the reply instead.
+    * **The red indicator was the cost guard, not GitHub** — **fixed 2026-12-07, on both
+      sides at once.** When `costGuard` trips while `stopReason === "tool_use"`, the pending
+      calls are never run; both that site and the round-limit site emitted them as
+      `result: "error"`, so the product showed a red cross on a GitHub call that was never
+      made. They now emit `result: "cancelled"` with `ok: false` and a reason, through the
+      single `emitCancelledToolCalls` helper — two sites emitting the same wrong thing
+      independently is how they stayed wrong together. The worse half was invisible: the
+      recorder's `ok` DEFAULTS to true (`data["success"] !== false && data["ok"] !== false`),
+      and these emits carried neither flag, so **every cancelled call was stored as a
+      successful one** — and since 2026-12-07 those rows are read back into later prompts.
+      A third wire value and a third client value HAVE TO ship together: the client settles
+      a pending row on this event and ignores a value it does not recognise, which leaves
+      the row spinning for the rest of the session. Both sides are guarded, each naming the
+      other, because neither repository can read the other's source:
+      `scripts/tool-result-contract.test.ts` here, `scripts/tool-result-states.test.tsx`
+      there.
     * **An empty answer was recorded `success`.** The build path's rule applies here too —
       `completed`, not `success`, when the user got no answer.
 
