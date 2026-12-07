@@ -17,6 +17,8 @@
  */
 import { readFileSync } from 'node:fs'
 import { assembleConversation, type ConversationSource } from '../src/websocket/message-recorder.js'
+import { clipStoredResult, STORED_RESULT_CHARS, STORED_RESULT_ROWS } from '../src/agents/tool-result-limit.js'
+import { redactShellOutput } from '../src/verify/shell-policy.js'
 
 let failures = 0
 const ok = (name: string, cond: boolean): void => {
@@ -78,6 +80,77 @@ ok(
     ?.content.includes('\n') === false,
 )
 
+// ── FINDINGS TRAVEL, SO A RETRY CAN RESUME INSTEAD OF PAYING AGAIN ──────────
+// Until 2026-12-07 a tool row stored the tool's NAME and nothing else, so the
+// six successful github_query calls and the ingest_repo above left no trace.
+const withFindings: ConversationSource[] = [
+  {
+    id: 'newest', prompt: 'ok again try kare', assistant: '',
+    toolFindings: [{ tool: 'github_query', text: 'casualloom: 142 files, TypeScript, has a review engine' }],
+  },
+  { id: 'older', prompt: 'review the casualloom repo', assistant: 'I could not write the answer out' },
+]
+const carried = assembleConversation(withFindings)
+ok('the finding reaches the next turn', carried.some((t) => t.content.includes('142 files')))
+ok('and says it need not be re-run', carried.some((t) => t.content.includes('not need to run them again')))
+ok('named by the tool that found it', carried.some((t) => t.content.includes('github_query')))
+
+// Only the NEWEST turn's. An older turn describes the repository as it was
+// several turns ago, and a stale reading presented as current is worse than
+// none at all.
+const staleOnly = assembleConversation([
+  { id: 'newest', prompt: 'and now?', assistant: 'sure', toolFindings: [] },
+  { id: 'older', prompt: 'review it', assistant: 'done', toolFindings: [{ tool: 'github_query', text: 'STALE READING' }] },
+])
+ok('an older turn\'s findings are NOT promoted into the present', !staleOnly.some((t) => t.content.includes('STALE READING')))
+// "Newest" means newest ELIGIBLE: the turn being answered is excluded, so the
+// one before it is the present as far as this prompt is concerned, and its
+// findings are the ones worth carrying. (This is the normal case — the current
+// session always excludes itself.)
+ok(
+  'excluding the current turn makes the one before it the newest, and its findings travel',
+  assembleConversation(
+    [
+      { id: 'cur', prompt: 'now', assistant: '', toolFindings: [] },
+      { id: 'prev', prompt: 'before', assistant: '', toolFindings: [{ tool: 't', text: 'PREV FINDING' }] },
+    ],
+    { excludeSessionId: 'cur' },
+  ).some((t) => t.content.includes('PREV FINDING')),
+)
+ok(
+  'a turn with no findings adds no empty heading',
+  !assembleConversation([{ id: 'a', prompt: 'q', assistant: 'a', toolFindings: [] }])
+    .some((t) => t.content.includes('What my tools found')),
+)
+ok(
+  'a finding whose text is blank is not listed',
+  !assembleConversation([{ id: 'a', prompt: 'q', assistant: '', toolFindings: [{ tool: 't', text: '  ' }] }])
+    .some((t) => t.content.includes('What my tools found')),
+)
+const manyFindings = assembleConversation([{
+  id: 'a', prompt: 'q', assistant: '',
+  toolFindings: Array.from({ length: 20 }, (_, i) => ({ tool: `t${i}`, text: `f${i}` })),
+}])
+ok('findings are capped in number', (manyFindings.find((t) => t.content.includes('What my tools found'))?.content.match(/\n- /g) ?? []).length <= 4)
+const hugeFinding = assembleConversation([{
+  id: 'a', prompt: 'q', assistant: '', toolFindings: [{ tool: 't', text: 'y'.repeat(9000) }],
+}])
+ok('and each one is clipped', (hugeFinding.find((t) => t.content.includes('What my tools found'))?.content.length ?? 0) < 700)
+
+// ── WHAT GETS STORED IS BOUNDED AND SCRUBBED ────────────────────────────────
+ok('a short result is stored whole', clipStoredResult('142 files found') === '142 files found')
+ok('an empty result stores nothing', clipStoredResult('   ') === '')
+ok('a non-string stores nothing', clipStoredResult(undefined as unknown as string) === '')
+const clipped = clipStoredResult('z'.repeat(50_000))
+ok('a huge result is clipped', clipped.length < STORED_RESULT_CHARS + 120)
+ok('and says how much was dropped, rather than ending mid-word', clipped.includes('more characters were not stored'))
+ok('the head is kept, because a tool result leads with its finding', clipStoredResult(`FOUND IT${'z'.repeat(50_000)}`).startsWith('FOUND IT'))
+// Secrets never reach the database. The emit site runs this before clipping.
+const secret = redactShellOutput('token ghp_' + 'a'.repeat(36) + ' and postgres://u:pw@h/db')
+ok('a GitHub token is redacted before storage', !secret.text.includes('ghp_a'))
+ok('a Postgres URL with credentials is redacted too', !secret.text.includes(':pw@'))
+ok('and the redaction is counted, not silent', secret.redacted >= 2)
+
 // ── WIRING ──────────────────────────────────────────────────────────────────
 const buildSrc = readFileSync(new URL('../src/server/routes/build.ts', import.meta.url), 'utf8')
 ok(
@@ -102,6 +175,27 @@ ok(
 ok(
   'the generic wording survives for an empty answer with no known cause',
   /couldn't write the answer out/.test(buildSrc),
+)
+
+const dispatchSrc = readFileSync(new URL('../src/agents/dispatcher.ts', import.meta.url), 'utf8')
+ok(
+  'the result is redacted AND clipped at the one emit site every tool passes through',
+  /clipStoredResult\(redactShellOutput\(result\)\.text\)/.test(dispatchSrc),
+)
+ok('and it is actually sent', /\.\.\.\(resultText \? \{ resultText \} : \{\}\)/.test(dispatchSrc))
+const recorderSrc = readFileSync(new URL('../src/websocket/message-recorder.ts', import.meta.url), 'utf8')
+ok(
+  'the recorder bounds how many rows per session carry one',
+  /state\.resultRows < STORED_RESULT_ROWS/.test(recorderSrc),
+)
+ok(
+  'and a dropped one leaves a visible gap rather than silence',
+  /resultDropped: true/.test(recorderSrc),
+)
+ok('the row budget is a real number', STORED_RESULT_ROWS > 0 && STORED_RESULT_ROWS <= 50)
+ok(
+  'history skips a tool row that carries only a name',
+  /"github_query" in a prompt is not/.test(recorderSrc),
 )
 
 console.log(failures === 0 ? '\nAll query-history cases passed.' : `\n${failures} case(s) failed.`)

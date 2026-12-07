@@ -3,6 +3,7 @@ import { desc, eq, inArray } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { buildMessages, buildSessions } from "../db/schema.js";
 import { logger } from "../server/logger.js";
+import { STORED_RESULT_ROWS } from "../agents/tool-result-limit.js";
 
 /**
  * Durable chat history for a build session.
@@ -39,6 +40,9 @@ interface SessionState {
    *  it belongs to — a card that is only emitted is gone on the next reload,
    *  which is the same mistake the preview URL made. */
   checks: unknown;
+  /** How many rows in this session already carry a stored tool result.
+   *  Bounded so one long build cannot fill build_messages on its own. */
+  resultRows: number;
 }
 
 const sessions = new Map<string, SessionState>();
@@ -54,7 +58,7 @@ function stateFor(sessionId: string): SessionState {
       const oldest = sessions.keys().next().value;
       if (oldest !== undefined) sessions.delete(oldest);
     }
-    s = { projectId: null, resolving: null, seq: 0, openThinking: null, checks: null };
+    s = { projectId: null, resolving: null, seq: 0, openThinking: null, checks: null, resultRows: 0 };
     sessions.set(sessionId, s);
   }
   return s;
@@ -176,8 +180,22 @@ export function recordEvent(sessionId: string, event: string, data: Record<strin
         const diffs = Array.isArray(data["diffs"]) ? data["diffs"] : undefined;
         const keepDiffs = diffs && JSON.stringify(diffs).length <= 6_000;
 
+        // WHAT the tool found. Until 2026-12-07 this row held the tool's NAME
+        // and nothing else, so a repo review's six successful github_query
+        // calls and its ingest_repo left no trace — nothing could resume from
+        // them, and a retry could only pay for them again. Already redacted
+        // and clipped at the emit site; the budget here is the second bound,
+        // on how many rows one session may carry, with `resultDropped` making
+        // the gap visible exactly as `diffsDropped` already does.
+        const resultText = str("resultText");
+        const state = stateFor(sessionId);
+        const keepResult = resultText !== "" && state.resultRows < STORED_RESULT_ROWS;
+        if (keepResult) state.resultRows += 1;
+
         write(sessionId, "tool", tool, {
           tool,
+          ...(keepResult ? { resultText } : {}),
+          ...(resultText !== "" && !keepResult ? { resultDropped: true } : {}),
           ...(str("id") ? { toolCallId: str("id") } : {}),
           ok: data["success"] !== false && data["ok"] !== false,
           ...(str("label") ? { label: str("label") } : {}),
@@ -316,23 +334,42 @@ export async function loadProjectConversation(
     // One query, not one per session: this runs on the hot path of every
     // query turn, and a loop here would add a round trip per turn of history.
     const replies = await db
-      .select({ sessionId: buildMessages.sessionId, role: buildMessages.role, content: buildMessages.content })
+      .select({
+        sessionId: buildMessages.sessionId,
+        role: buildMessages.role,
+        content: buildMessages.content,
+        metadata: buildMessages.metadata,
+      })
       .from(buildMessages)
       .where(inArray(buildMessages.sessionId, ids))
       .orderBy(buildMessages.seq);
 
     const bySession = new Map<string, string[]>();
+    const findingsBySession = new Map<string, { tool: string; text: string }[]>();
     for (const r of replies) {
-      if (r.role !== "assistant") continue;
-      const list = bySession.get(r.sessionId) ?? [];
-      list.push(r.content);
-      bySession.set(r.sessionId, list);
+      if (r.role === "assistant") {
+        const list = bySession.get(r.sessionId) ?? [];
+        list.push(r.content);
+        bySession.set(r.sessionId, list);
+        continue;
+      }
+      if (r.role !== "tool") continue;
+      // Only rows that carry what the tool FOUND. A row with just the name is
+      // skipped rather than listed: "github_query" in a prompt is not
+      // evidence, it is noise that reads like evidence.
+      const meta = (r.metadata ?? {}) as Record<string, unknown>;
+      const text = typeof meta["resultText"] === "string" ? meta["resultText"] : "";
+      if (text.trim() === "") continue;
+      const list = findingsBySession.get(r.sessionId) ?? [];
+      list.push({ tool: r.content, text });
+      findingsBySession.set(r.sessionId, list);
     }
     return assembleConversation(
       sessions.map((x) => ({
         id: x.id,
         prompt: x.prompt ?? "",
         assistant: (bySession.get(x.id) ?? []).join("\n"),
+        toolFindings: findingsBySession.get(x.id) ?? [],
       })),
       opts,
     );
@@ -356,6 +393,10 @@ export interface ConversationSource {
   /** This turn's assistant replies, already joined. May be empty: a turn that
    *  produced no answer still had a question worth remembering. */
   assistant: string;
+  /** What this turn's tools actually found, newest-relevant first. Only the
+   *  most recent prior turn's are carried into a prompt — see
+   *  `assembleConversation`. */
+  toolFindings?: { tool: string; text: string }[];
 }
 
 /**
@@ -366,6 +407,11 @@ export interface ConversationSource {
  * backwards would not throw, would not fail a type check, and would quietly
  * hand the model the conversation in reverse.
  */
+/** At most this many findings travel, and at most this much of each. A prompt
+ *  that carries a whole repository scan is a prompt nobody can afford. */
+const MAX_CARRIED_FINDINGS = 4;
+const FINDING_CHARS = 400;
+
 export function assembleConversation(
   sessions: ConversationSource[],
   opts?: { excludeSessionId?: string; maxTurns?: number; maxChars?: number },
@@ -373,6 +419,7 @@ export function assembleConversation(
   const maxTurns = opts?.maxTurns ?? 6;
   const maxChars = opts?.maxChars ?? 1200;
   const turns: ConversationTurn[] = [];
+  let carriedFindings = false;
   for (const s of sessions) {
     if (opts?.excludeSessionId && s.id === opts.excludeSessionId) continue;
     if (turns.length >= maxTurns * 2) break;
@@ -380,6 +427,28 @@ export function assembleConversation(
     const prompt = s.prompt.trim();
     if (prompt) pair.push({ role: "user", content: clipTurn(prompt, maxChars) });
     if (s.assistant.trim()) pair.push({ role: "assistant", content: clipTurn(s.assistant, maxChars) });
+
+    // Findings travel for the MOST RECENT prior turn only, and once.
+    //
+    // This is the half that makes "ok again try kare" able to resume instead
+    // of paying for the same seven GitHub calls again. It is capped hard and
+    // not carried further back on purpose: older findings describe a
+    // repository or a file as it was several turns ago, and presenting stale
+    // readings as current is worse than having none. `carriedFindings` is set
+    // even when the newest turn HAS none, so an empty newest turn does not
+    // silently promote an older turn's findings into the present.
+    if (!carriedFindings) {
+      carriedFindings = true;
+      const found = (s.toolFindings ?? []).filter((x) => x.text.trim() !== "").slice(0, MAX_CARRIED_FINDINGS);
+      if (found.length > 0) {
+        pair.push({
+          role: "assistant",
+          content:
+            "What my tools found on that turn, so you do not need to run them again:\n" +
+            found.map((x) => `- ${x.tool}: ${clipTurn(x.text, FINDING_CHARS)}`).join("\n"),
+        });
+      }
+    }
     // Input is newest-first; the model reads oldest-first.
     if (pair.length > 0) turns.unshift(...pair);
   }

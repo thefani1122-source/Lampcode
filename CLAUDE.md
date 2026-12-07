@@ -588,11 +588,19 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     * **An empty answer was recorded `success`.** The build path's rule applies here too —
       `completed`, not `success`, when the user got no answer.
 
-    And the standing gap it exposed: **`build_messages` tool rows store the tool's NAME and
-    nothing else.** Twelve characters, `github_query`. Six successful lookups and a repository
-    ingest left no trace, so no retry can resume — it can only pay for them again. Same
-    disease as the page gate before 654e932: verdict recorded, evidence discarded. Do not
-    paper over it by feeding tool NAMES into a prompt as though they were findings.
+    And the standing gap it exposed, **fixed 2026-12-07**: `build_messages` tool rows stored
+    the tool's NAME and nothing else — twelve characters, `github_query` — so six successful
+    lookups and a repository ingest left no trace and no retry could resume, only pay again.
+    Same disease as the page gate before 654e932: verdict recorded, evidence discarded. Tool
+    rows now carry `metadata.resultText`, bounded twice: `redactShellOutput` then
+    `clipStoredResult` (1,500 chars) at the ONE emit site every tool passes through, and at
+    most `STORED_RESULT_ROWS` (20) rows per session, with `resultDropped: true` marking the
+    gap exactly as an oversized diff already does. The findings of the most recent prior turn
+    — four of them, 400 chars each — travel into the next prompt. **Only the most recent**:
+    an older turn describes a repository as it was several turns ago, and a stale reading
+    presented as current is worse than none, so `carriedFindings` is set even when the newest
+    turn has none. A row carrying only a NAME is still skipped: `github_query` in a prompt is
+    not evidence, it is noise shaped like evidence.
 
 ## What makes this product different — and why it is currently invisible
 

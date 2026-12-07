@@ -59,3 +59,37 @@ export function capToolResult(
 
   return value.slice(0, head) + marker + (tail > 0 ? value.slice(value.length - tail) : "");
 }
+
+/**
+ * How much of a tool result is kept in the STORED transcript.
+ *
+ * Far smaller than `AGENTIC_TOOL_RESULT_CHARS` (20,000), and for a different
+ * reason. That cap bounds what one result contributes to the live
+ * conversation; this one bounds what a finished build leaves behind in
+ * `build_messages`, which is read back on every reload and can be fed to a
+ * later turn. A 40-round build at the conversation cap would be 800 KB in the
+ * database per build.
+ */
+export const STORED_RESULT_CHARS = 1_500;
+
+/** At most this many rows per session carry a result at all. Beyond it the row
+ *  records `resultDropped: true`, the same way an oversized diff already does
+ *  — a visible gap, never a silent one. */
+export const STORED_RESULT_ROWS = 20;
+
+/**
+ * Clip a tool result for storage, keeping the START.
+ *
+ * Head-only here, unlike `capToolResult`, and deliberately: this text exists
+ * so a later turn can tell WHAT was found, and tool results lead with their
+ * finding — the repository name, the file list, the error. The tail of a long
+ * result is the part a summary would drop anyway.
+ */
+export function clipStoredResult(raw: string, max: number = STORED_RESULT_CHARS): string {
+  if (typeof raw !== "string") return "";
+  const text = raw.trim();
+  if (text === "") return "";
+  if (text.length <= max) return text;
+  const dropped = text.length - max;
+  return `${text.slice(0, max)}\n… ${dropped} more characters were not stored`;
+}

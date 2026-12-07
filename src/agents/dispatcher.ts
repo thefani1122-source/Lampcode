@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { capToolResult } from "./tool-result-limit.js";
+import { capToolResult, clipStoredResult } from "./tool-result-limit.js";
+import { redactShellOutput } from "../verify/shell-policy.js";
 import { writeFile } from "node:fs/promises";
 import { join } from "path";
 import { z } from "zod";
@@ -1225,6 +1226,11 @@ export class AgentDispatcher {
         }
         const narration = narrateTool(tc.name, tc.arguments);
         const delta = formatLineDelta(shownAdded, shownRemoved);
+        // Secrets first, then size. `redactShellOutput` is reused rather than
+        // re-implemented: it already knows the shapes (JWTs, gh/sk/AKIA keys,
+        // Postgres and Mongo URLs with credentials, private key blocks), and a
+        // second list of patterns would be the one that goes stale.
+        const resultText = clipStoredResult(redactShellOutput(result).text);
 
         try {
           getWebSocketServer().emitToRoom(sessionId, "build:tool_result", {
@@ -1236,6 +1242,14 @@ export class AgentDispatcher {
             ...(gone.length > 0 ? { deleted: gone } : {}),
             ...(delta ? { delta } : {}),
             ...(shown.length > 0 ? { diffs: shown } : {}),
+            // WHAT the tool found, not just that it ran. Until 2026-12-07 the
+            // stored row held the tool's NAME and nothing else — twelve
+            // characters, `github_query` — so a repo review's six successful
+            // lookups and its repository ingest left no trace, and a retry
+            // could not resume from them, only pay for them again. Redacted
+            // and capped here, at the one place every tool's result passes
+            // through, so no tool can be added later that skips it.
+            ...(resultText ? { resultText } : {}),
             sessionId,
           });
           // Dedicated signal for the generic "no proxy available" case.

@@ -6829,3 +6829,36 @@ What was actually established, after redoing it properly:
   commit. The red case appeared only with the query-status change made after it.
 
 Runs since use `npm test > log 2>&1; EXIT=$?`.
+
+## 2026-12-07 — Tool results are stored, so a retry can resume instead of paying again
+
+The gap recorded the same day: `build_messages` tool rows held the tool's NAME and nothing
+else. `github_query`, twelve characters. The repo review on 2026-12-06 made six successful
+GitHub lookups and ingested a repository, and none of it survived the turn — so the follow-up
+could only run them all again, on the owner's money, and the budget that cut the first turn
+short would cut the second one in the same place.
+
+The result string was already in hand at `dispatcher.ts`'s tool-result emit; it simply was not
+sent. It is now, bounded twice over:
+
+* `redactShellOutput(result)` first — reused rather than re-implemented, because it already
+  knows the shapes (JWTs, `ghp_`/`sk-`/`AKIA` keys, Postgres and Mongo URLs carrying
+  credentials, private-key blocks) and a second pattern list is the one that goes stale.
+* `clipStoredResult` second, 1,500 chars, **head-only** — unlike `capToolResult`, which keeps
+  head and tail. A stored result exists so a later turn can tell WHAT was found, and a tool
+  result leads with its finding: the repository name, the file list, the error.
+* At most 20 rows per session carry one at all. Past that the row records `resultDropped:
+  true`, the visible-gap pattern an oversized diff already uses.
+
+Both bounds sit at the single emit site every tool passes through, so a tool added later
+cannot skip them.
+
+The payoff is in `assembleConversation`: the findings of the most recent prior turn travel
+into the next prompt, four of them at 400 chars, under a line saying they need not be run
+again. **Only the most recent.** An older turn describes a repository as it was several turns
+ago, and presenting a stale reading as current is worse than having none — so `carriedFindings`
+is set even when the newest eligible turn has no findings, which stops an empty newest turn
+from silently promoting an older one's. A row carrying only a tool NAME is still skipped:
+`github_query` in a prompt is not evidence, it is noise shaped like evidence.
+
+47 cases in `scripts/query-history.test.ts`, six canaries.
