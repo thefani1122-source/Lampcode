@@ -941,6 +941,60 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     asserts the build still speaks. Canary check: five reverts, all five red, including one
     that left the gate present **only inside a comment** (bite 27).
 
+35. **The model had no way to write anything down, and a gate that reports a verdict without
+    its evidence gets guessed at.** 2026-12-08, the owner's question: *"check page ke bharose
+    nahi baith sakte… yaadasht kiun kat rahi hai"*. Both halves are about the same thing —
+    what the agent is allowed to KNOW.
+
+    **Notes (`build-notes.ts`, the `note_finding` tool).** `ContextCompactor` caps every tool
+    result older than `AGENTIC_KEEP_RECENT_ROUNDS` at 1,800 chars and 900 under pressure, so
+    requests fit Azure's 250,000-token minute (bite 17). Correct for OUTPUT — a file can be
+    read again — and wrong for a CONCLUSION: what the model worked out in round 3 could not
+    reach round 20, and it had nowhere to put it. The engineering-memory tools it is offered
+    (`search_engineering_decisions`, `get_symbol_history`) are **read-only**; the only writer
+    runs after the dispatch is over, with the rationale field literally reading *"no separate
+    design rationale was emitted."*
+
+    A note is emitted as a **text block** in the round's user message, and that placement is
+    the entire mechanism rather than a detail: `compactMessage` rewrites `tool_result` blocks
+    and replaces `image` blocks and **touches nothing else**, so text is out of reach BY
+    CONSTRUCTION — nobody can lower a knob and erase a finding. A case asserts the compactor
+    still concerns itself with exactly those three block types, because the day a fourth
+    appears the durability argument has to be re-made rather than assumed.
+
+    Three things that look cosmetic and are not. Notes drain **after** the tool loop, not
+    beside each call: Anthropic requires every `tool_result` at the START of a user message,
+    so a note between two results is invalid there while working fine on the OpenAI-compatible
+    gateway production runs — the first draft had exactly that bug, which would have shipped
+    and broken the day a paid plan routed to Anthropic. They are appended **once, in place**
+    rather than restated per round, because a block rebuilt at the end of each request breaks
+    the cached prefix from its position on, and that prefix served 89.2% of input tokens. And
+    the two caps fail in **opposite** directions: over `NOTE_MAX_CHARS` a note is kept and
+    clipped with the dropped count named; over `NOTE_MAX_COUNT` it is **refused**, because
+    clipping cannot help and silently dropping the 31st note is the discard disease this
+    exists to end (bite 25).
+
+    **Evidence with the verdict (`runPageSweep`).** A failing sweep now carries the dev
+    server's and backend's own output — raw, tail-bounded, failure-only. "The model can just
+    call `read_logs`" was the old answer and bite 32 is the counter-example: it ran a
+    production build, a type check, the suite and a browser journey, then wrote *"No source
+    change would honestly clear that verdict based on the evidence available."* A gate that
+    makes the model go and FIND the evidence forces it to decide what to look at before it
+    knows what went wrong. Servers that logged **nothing** is reported as itself, not omitted
+    — silence from something that logs every request is what a dead port looks like from here.
+
+    **And the nudge is now two, not one** (`MAX_GATE_NUDGES`). One can be answered by
+    repeating that the work is complete, which leaves the recorded verdict red. The second
+    does not ask again — it asks for what was measured and why it cannot be cleared, and
+    accepts that as an answer. Still bounded, for bite 28's reason: *"may not finish while a
+    gate is failing"* spends the ceiling on a build nobody can fix and ends just as unverified.
+    `unfinished-gates.test.ts`'s three bound cases named the old boolean and went red on a
+    change that kept every property they protected — **the fourth time this month a case
+    pinned HOW instead of WHAT.** Rewritten to the property: the bound is a small finite
+    number, it advances before the loop goes round, the round cap still applies.
+
+    Canaries: nine reverts, nine red. `npm test` 0, typecheck 0, build 0.
+
 ## What makes this product different — and why it is currently invisible
 
 The build loop is table stakes; every competitor has one, on better models. Three things here

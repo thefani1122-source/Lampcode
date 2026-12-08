@@ -12,7 +12,7 @@ import { declaredApiShapes } from "../../verify/declared-shape.js";
 import { recordApiTraffic } from "../api-traffic.js";
 import { analysisFiles } from "../analysis-files.js";
 import { formatInteractions } from "../../verify/interactions.js";
-import { checkInteractions, checkRender, fuzzInputs, probeAuthorization } from "../../preview/e2b-service.js";
+import { checkInteractions, checkRender, fuzzInputs, probeAuthorization, readSandboxLogs } from "../../preview/e2b-service.js";
 import { formatAuthzReport, planAuthzProbe } from "../../verify/authz-probe.js";
 import { formatFuzzReport, planInputFuzz } from "../../verify/input-fuzz.js";
 import type { ToolExecutionContext } from "../tools.js";
@@ -110,6 +110,57 @@ export function wroteRenderableSurface(ctx: PageGateInputs): boolean {
   return false;
 }
 
+/** How much of the servers' own output travels with a page failure. */
+const FAILURE_LOG_CHARS = 3_000;
+
+/**
+ * The servers' own account of the moment the page failed, handed over with the
+ * failure instead of left for a second call.
+ *
+ * Why this is not "the model can just call read_logs". It can, and on the
+ * build that produced CLAUDE.md bite 32 it did — it ran a production build, a
+ * type check, the suite and a direct browser journey, and then wrote: "No
+ * source change would honestly clear that verdict based on the evidence
+ * available." A gate that reports a verdict and makes the model go and find
+ * the evidence is a gate that gets guessed at, because the model has to decide
+ * what to look at before it knows what went wrong. Claude Code does not work
+ * this way: when a command fails, its stderr is already in front of me.
+ *
+ * Only on a FAILURE, and bounded to the tail — the end is where a crash is, as
+ * with any log — so a passing sweep costs nothing and a failing one costs a few
+ * hundred tokens against a round the model was otherwise going to spend
+ * fetching the same thing.
+ */
+async function serverAccountOfFailure(projectId: string): Promise<string> {
+  try {
+    const logs = await readSandboxLogs(projectId);
+    if (!logs) return "";
+    const tail = (lines: string[]): string => {
+      const joined = lines.join("\n");
+      return joined.length <= FAILURE_LOG_CHARS
+        ? joined
+        : `[…earlier output omitted]\n${joined.slice(-FAILURE_LOG_CHARS)}`;
+    };
+    const parts: string[] = [];
+    if (logs.dev.length > 0) parts.push(`Dev server, most recent output:\n${tail(logs.dev)}`);
+    if (logs.backend.length > 0) parts.push(`Backend, most recent output:\n${tail(logs.backend)}`);
+    if (parts.length === 0) {
+      // Said out loud rather than omitted. Silence from a server that should be
+      // logging requests is itself a finding — it is what "nothing is
+      // listening on this port" looks like from here.
+      return (
+        "The servers have logged NOTHING. For a dev server that logs each request, that is " +
+        "itself evidence: it suggests nothing reached it, rather than that it answered badly."
+      );
+    }
+    return parts.join("\n\n");
+  } catch {
+    // A failure to read logs must never replace the page failure being
+    // reported. The verdict above is the answer; this was only corroboration.
+    return "";
+  }
+}
+
 export async function runPageSweep(
   ctx: ToolExecutionContext,
   projectId: string,
@@ -164,6 +215,20 @@ export async function runPageSweep(
   const previous = ctx.lastRender?.report ?? null;
   if (ctx.lastRender) ctx.lastRender.report = report;
   let out = formatRenderForAgent(report, previous);
+
+  // The evidence, with the verdict, in the same turn. See
+  // serverAccountOfFailure for why the model is not left to go and get it.
+  if (!allRoutesOk(report)) {
+    const account = await serverAccountOfFailure(projectId);
+    if (account) {
+      out +=
+        "\n\n── What the servers themselves logged ──\n" +
+        "This is their own output, not a summary of it. Read it before changing any file: it " +
+        "separates a page that loaded and misbehaved from a port with nothing behind it, and " +
+        "those have opposite remedies.\n" +
+        account;
+    }
+  }
 
   // ── what the app ASKED ITS BACKEND, and whether it got it ──────────────
   // The render sweep answers "did a page appear". It cannot answer "did the

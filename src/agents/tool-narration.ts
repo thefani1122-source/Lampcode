@@ -72,6 +72,9 @@ const PHRASES: Record<string, Phrase> = {
   // The gates. Plain language on purpose: these are the lines that tell a
   // person the build was checked rather than hoped over.
   check_page: { past: "Checked that the app opens", present: "Checking that the app opens" },
+  // Shown because it is work, not chatter: the user sees that the agent is
+  // keeping track of what it learned rather than re-deriving it later.
+  note_finding: { past: "Wrote down what it found", present: "Writing down what it found" },
   check_types: { past: "Checked that the code compiles", present: "Checking that the code compiles" },
   run_tests: { past: "Ran the tests", present: "Running the tests" },
   find_wiring_gaps: {

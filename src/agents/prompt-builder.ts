@@ -2570,7 +2570,11 @@ export class PromptBuilder {
         "why. The only tool that tells you the code is CORRECT rather than merely rendering " +
         "and compiling.\n" +
         "- read_logs(): recent dev-server and backend output — usually where the real " +
-        "reason for a broken page is.\n" +
+        "reason for a broken page is.\n" +        "- note_finding(): writes down something you worked out, so you still have it later. " +
+        "Older tool output in this conversation gets SHORTENED as the build goes on; notes do " +
+        "not. Record a cause you confirmed, a constraint you discovered, or something you " +
+        "tried that did not work and why — not a plan, and not anything you can read again " +
+        "in one call.\n" +
         "- find_dead_code(): lists what nothing in the project reaches any more — unused " +
         "imports, exports no file imports, components never rendered. Free, no sandbox, no " +
         "arguments. It answers the one question you CANNOT answer by reading a file, because " +

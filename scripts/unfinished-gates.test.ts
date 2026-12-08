@@ -251,19 +251,46 @@ ok(
 
 // ── the bound, read from the dispatcher ──────────────────────────────────────
 
+// These three used to name `nudgedForUnfinishedGates`, the boolean the bound
+// was once carried by. It became a COUNT on 2026-12-08, when a second nudge was
+// added that asks for a written reason rather than another attempt — so the
+// cases went red on a change that kept every property they existed to protect.
+// Fourth time this month a case pinned HOW rather than WHAT. Rewritten to the
+// property: the bound is a small finite number, it advances before the loop
+// goes round again, and the round cap still applies.
 ok(
-  "the nudge is bounded by a once-per-dispatch flag",
-  /let nudgedForUnfinishedGates = false;/.test(dispatcher),
+  "the nudge count is bounded by a small finite constant",
+  (() => {
+    const declared = /MAX_GATE_NUDGES = (\d+);/.exec(moduleRaw)?.[1];
+    if (declared === undefined) return false;
+    const n = Number(declared);
+    // Upper bound: an unbounded nudge spends the cost ceiling on a build nobody
+    // can fix and ends just as unverified (CLAUDE.md bite 28). Lower bound: one
+    // nudge can be answered by repeating that the work is complete.
+    return n >= 2 && n <= 3;
+  })(),
 );
 
 ok(
-  "the flag is set before the loop continues, so the nudge cannot repeat",
-  /nudgedForUnfinishedGates = true;[\s\S]{0,900}?continue;/.test(dispatcher),
+  "the dispatcher counts them from zero rather than tracking a single flag",
+  /let gateNudges = 0;/.test(dispatcher),
+);
+
+ok(
+  "the count advances before the loop continues, so the nudge cannot repeat for ever",
+  /gateNudges \+= 1;[\s\S]{0,900}?continue;/.test(dispatcher),
 );
 
 ok(
   "the nudge is also bounded by the round cap",
-  /round < maxRounds && !nudgedForUnfinishedGates/.test(dispatcher),
+  /round < maxRounds && gateNudges < MAX_GATE_NUDGES/.test(dispatcher),
+);
+
+// The last nudge must differ from the first, or the bound just means the model
+// is asked the same thing twice and then allowed to finish regardless.
+ok(
+  "the message is told which attempt it is",
+  /gateNudgeMessage\(objections, gateResults\.pageFailure, gateNudges \+ 1\)/.test(dispatcher),
 );
 
 // Without the model's own turn replayed, the nudge is a second consecutive

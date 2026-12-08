@@ -27,6 +27,11 @@ export const QUERY_MODE_READONLY_TOOL_NAMES = new Set([
   "ingest_repo",
   "fetch_reference",
   "read_logs",
+  // A query turn loses its context to compaction exactly as a build does, and
+  // a repo review is where that hurts most — six github_query calls whose
+  // conclusions are gone by the time the answer is written (CLAUDE.md bite 24).
+  // It writes nothing of the user's: the note lives in this dispatch only.
+  "note_finding",
   "web_search",
   "look_at_page",
   "integrations_status",

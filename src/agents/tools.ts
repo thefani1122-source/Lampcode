@@ -15,6 +15,7 @@ import type { RenderReport } from "../verify/render.js";
 import type { JourneyReport, JourneyStep } from "../verify/journey.js";
 import type { AgentDispatcher } from "./dispatcher.js";
 import type { ConnectedServiceSummary } from "../server/routes/integrations.js";
+import type { BuildNotes, BuildNote } from "./build-notes.js";
 
 const SANDBOX_REQUIRED = new Set(["delete_file", "write_files", "edit_file", "list_files", "read_file", "fetch_reference", "read_logs", "check_page", "run_tests", "check_types", "look_at_page", "shell", "browser_interact", "ingest_repo", "check_authz", "check_inputs"]);
 
@@ -729,6 +730,41 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
     },
   },
   {
+    name: "note_finding",
+    description:
+      "Write down something you worked out, so you still have it later in this build.\n" +
+      "Older tool output in this conversation gets SHORTENED as the build goes on — a file you " +
+      "read in an early round, a log you tailed, a sweep you ran. Conclusions you record here " +
+      "do not: they are kept word for word until the build ends. So record the things that " +
+      "would otherwise cost you the same work twice.\n" +
+      "Worth a note: a cause you traced and confirmed, a constraint you discovered (a port, a " +
+      "path, a version, a config the template owns), something you already tried that did NOT " +
+      "work and why, a decision and the reason behind it, or a gate failure you have diagnosed " +
+      "but not yet fixed.\n" +
+      "Not worth a note: anything you can read again in one call, a plan for your next step, or " +
+      "a restatement of the user's request. This is not a scratchpad for thinking out loud — " +
+      "each note costs context for the rest of the build.\n" +
+      "Write the conclusion itself, not a pointer to it: \"the dev server listens on 3000 " +
+      "because this is the Next.js template\" is useful later; \"checked the port\" is not.",
+    input_schema: {
+      type: "object",
+      properties: {
+        finding: {
+          type: "string",
+          description:
+            "The conclusion, in one or two sentences. Longer notes are clipped at the end and " +
+            "you are told how much was dropped.",
+        },
+        tag: {
+          type: "string",
+          description:
+            "A short label for your own retrieval, e.g. \"port\", \"auth\", \"tried-and-failed\".",
+        },
+      },
+      required: ["finding"],
+    },
+  },
+  {
     name: "shell",
     description:
       "Run a command in this project's sandbox — the same machine the preview is served from, " +
@@ -1218,6 +1254,26 @@ export interface ToolExecutionContext {
   requireCollectionSurface?: boolean | undefined;
   /** Required by the agentic build tools — identifies the live sandbox. */
   projectId?: string | undefined;
+  /**
+   * The model's own notes for this build, and the round it is in.
+   *
+   * `notes` is the bounded store; `pending` is what the dispatcher drains into
+   * the round's user message as TEXT blocks, which is the only placement the
+   * compactor cannot rewrite (see build-notes.ts for why that property, not a
+   * setting, is what makes a note durable). The handler never formats the
+   * conversation itself — a handler returns a string, and a string becomes a
+   * tool result, which is precisely the thing that gets truncated.
+   *
+   * Absent on any dispatch that is not the agentic build loop, and
+   * note_finding says so rather than claiming to have stored something.
+   */
+  buildNotes?:
+    | {
+        notes: BuildNotes;
+        round: number;
+        pending: Array<{ note: BuildNote; index: number }>;
+      }
+    | undefined;
   /** Project workspace root, used only to read validated project-local SKILL.md files. */
   workspaceDir?: string | undefined;
   /** Existing application source root, scanned separately from the capped context snapshot. */

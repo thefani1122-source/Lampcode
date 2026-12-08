@@ -16,6 +16,114 @@ below was measured on Kimi K3 via Modal, which this account can no longer reach.
 
 Commit this file at the repo root. Claude Code reads it automatically every session.
 
+## The agent could not remember, and the gate would not show its work — 2026-12-08
+
+The owner, after the three fixes above: *"check page ke bharose nahi baith sakte… reasoning
+kiun band hai or yadasht kiun kat rahi hai"*. Four questions. Two were answered with existing
+measurements and two became this work.
+
+**What was ALREADY answered, from the record.** Rounds and cost are not what ends a build:
+across the eight builds 2026-11-29 → 12-06, `rounds` 6–21 against a cap of 40,
+`turnsExhausted` and `budgetExhausted` **false on every row**, real spend $0.32–$0.70 of a
+$3.00 ceiling. Builds end because the model says it is done — and `check_page: "fail"` on
+twelve of fourteen rows when it said so. Raising a limit would change nothing. And reasoning
+is off because `MODAL_REASONING_EFFORT=none` is set in production, because `gpt-6-astra`
+answers HTTP 400 to tools-with-reasoning on `/chat/completions` (bite 16); that one is an env
+change on a different model, or the Responses API, and the owner deferred it.
+
+### Finding 1 — the only writer of memory runs after the build is over
+
+The model is offered `search_engineering_decisions` and `get_symbol_history`. Both are
+**reads**. The single writer is `EngineeringMemoryManager.recordDecision` at
+`dispatcher.ts:1419`, called once when the dispatch ends, and its rationale field is a
+constant:
+
+```ts
+rationale: "Automatically captured from dispatcher execution; no separate design rationale was emitted.",
+```
+
+So nothing the model concluded mid-build was ever written anywhere. Meanwhile
+`ContextCompactor` caps older tool results at 1,800 chars (900 under pressure) to fit Azure's
+250,000-token minute. Round 3's finding could not reach round 20, and re-deriving it costs
+the same rounds twice — which is a large part of why a build "forgets" and starts over.
+
+**`note_finding` + `build-notes.ts`.** The durability comes from WHERE the note is put, not
+from a setting. `compactMessage` rewrites `tool_result` blocks, replaces `image` blocks, and
+touches nothing else — so a **text** block is beyond its reach by construction. The first case
+in `scripts/build-notes.test.ts` is the one that matters: a conversation holding a 40,000-char
+tool result and a note in the same user message, compacted against a 4,000-token budget; the
+result is truncated, the note comes through word for word, and `protocolValid` stays true.
+A second case asserts the compactor still concerns itself with exactly `tool_result`, `image`
+and `tool_use`, so the day a fourth block type appears the argument is re-made rather than
+assumed.
+
+Three decisions that read as cosmetic and are not:
+
+* **Drained after the tool loop, not beside each call.** Anthropic requires every
+  `tool_result` at the START of a user message. A note emitted between two results is invalid
+  there — and perfectly fine on the OpenAI-compatible gateway production runs. The first draft
+  did it inline. That is a bug that ships, passes every test, and breaks the day a paid plan
+  routes to Anthropic under `LLM_PROVIDER_MODE=auto`. A case now asserts every note block is
+  pushed after the last `tool_result`.
+* **Appended once, in place.** A notes block rebuilt at the end of each request would
+  invalidate the cached prompt prefix from its position onward, exactly as a compaction does —
+  and that prefix served 89.2% of input tokens on the one build measured. Appended once, a
+  note costs its tokens a single time and is read from cache after.
+* **The two caps fail in opposite directions.** Over `NOTE_MAX_CHARS` (600) the note is KEPT
+  and clipped, with the dropped count named in the text and reported back. Over
+  `NOTE_MAX_COUNT` (30) it is REFUSED, and the refusal says the earlier notes are intact.
+  Clipping cannot help with the second, and silently dropping the 31st note is the discard
+  disease the module exists to end.
+
+Also offered on **query** turns (`QUERY_MODE_READONLY_TOOL_NAMES`), which is where the loss
+hurt most: a repo review runs six `github_query` calls whose conclusions are gone by the time
+the answer is written (bite 24). And the suite caught something real on the way — every
+registered tool owes a narration phrase, and `note_finding` had none.
+
+### Finding 2 — the page gate reported a verdict and kept the evidence
+
+`runPageSweep` returned a formatted verdict and nothing else. The counter-example is bite 32's
+build: handed one sentence, the model ran a production build, a type check, the suite and a
+direct browser journey, then wrote *"No source change would honestly clear that verdict based
+on the evidence available."* It was right.
+
+"It can call `read_logs`" is not an answer, because the model has to decide what to look at
+**before** it knows what went wrong. A failing sweep now carries `serverAccountOfFailure`:
+the dev server's and backend's own output, labelled as raw output rather than a summary,
+tail-bounded to 3,000 chars each, and **only on failure** so a passing sweep pays nothing.
+Servers that have logged nothing is reported as itself — silence from something that logs
+every request is what a dead port looks like from here, and omitting it was the same discard.
+
+### Finding 3 — one nudge can be answered by repeating the claim
+
+`MAX_GATE_NUDGES` is 2. The first nudge asks for a fix and a fresh verdict. The second does
+not ask again, because asking again is what just failed: it asks which check is failing, what
+was measured, and why it cannot be cleared — and says either a fix or that explanation is
+accepted. A model can always produce the second even when the cause is ours, and a report
+saying "the preview server never answered, so nothing about the page is verified" is
+actionable where "complete" is a lie the user pays for.
+
+Still bounded, for bite 28's reason: *"may not finish while a gate is failing"* is unbounded
+and spends the $3.00 ceiling on a build nobody can fix, ending just as unverified because
+`budgetExhausted` is already one of `buildIncomplete`'s terms.
+
+`scripts/unfinished-gates.test.ts` had three cases naming `nudgedForUnfinishedGates`, the
+boolean the bound used to live in. They went red on a change that kept every property they
+existed to protect — **the fourth instance this month of a case pinning HOW rather than
+WHAT**, after `self-tools`, `interactions` and `mcp-relevance`. Rewritten to the property:
+the bound is a small finite constant read from source (2 ≤ n ≤ 3), the count advances before
+the loop continues, the round cap still applies, and the message is told which attempt it is
+— without that last one the bound would just mean the model is asked the same thing twice.
+
+**Canaries: nine reverts, nine red.** Compactor rewriting text blocks (3 failures), note
+returned as a tool result instead (1), over-limit note silently dropped (2), over-long note
+refused instead of clipped (1), second nudge reverting to the first wording (4), nudges made
+unbounded at 99 (1), logs attached on passing sweeps too (1), empty server output omitted (1),
+and notes drained back inside the tool loop (1). Restored: 0 failures, `npm test` 0, typecheck
+0, build 0.
+
+---
+
 ## The repair loops were talking to the customer — 2026-12-08
 
 Third fault from the same RelayOps "EXTREME BUILD CHALLENGE" build, and the only one visible

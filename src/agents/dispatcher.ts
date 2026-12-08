@@ -35,7 +35,7 @@ import {
   type TestGateOutcome,
 } from "./tools.js";
 import { pageGateApplies } from "./tools/shared.js";
-import { unfinishedGates, gateNudgeMessage } from "./unfinished-gates.js";
+import { unfinishedGates, gateNudgeMessage, MAX_GATE_NUDGES } from "./unfinished-gates.js";
 import {
   classifyMcpServers,
   buildWriteProxyDefinitions,
@@ -50,6 +50,7 @@ import { resolveDispatchModel } from "./model-routing.js";
 import { EngineeringMemoryManager, type ChangeType, type VerificationStatus } from "../context/engineering-memory.js";
 import { getWebSocketServer } from "../websocket/server.js";
 import { logger } from "../server/logger.js";
+import { BuildNotes, renderNoteBlock, type BuildNote } from "./build-notes.js";
 import type { LayoutFinding, PageFailureSummary } from "../verify/page-failure.js";
 import { config } from "../server/config.js";
 import { deductUsage } from "../build/credits.js";
@@ -819,7 +820,17 @@ export class AgentDispatcher {
     // that ignores the first will ignore the second, and the loop must not be
     // able to spend the cost ceiling arguing with itself. See
     // `unfinished-gates.ts` for why bounded beats forbidden here.
-    let nudgedForUnfinishedGates = false;
+    // How many times the model has been handed its own failing gate back.
+    // A COUNT rather than a flag: the first nudge asks it to look again, the
+    // second asks it to write down why it cannot fix it. Still bounded, and
+    // bounded is the point — "may not finish while a gate is failing" is
+    // unbounded and spends the owner's ceiling on a build nobody can fix
+    // (CLAUDE.md bite 28).
+    let gateNudges = 0;
+
+    // What the model works out, kept outside the tool results so compaction
+    // cannot shorten it. See build-notes.ts.
+    const buildNotes = new BuildNotes();
     // Guarded: an event sink must never be able to fail a build.
     const emitEvent = (event: BuildEvent): void => {
       if (!options.onEvent) return;
@@ -1086,7 +1097,7 @@ export class AgentDispatcher {
         // 2026-11-10, none of which hit the turn cap or the cost ceiling. So
         // hand it its own verdict back, ONCE. What is and is not an objection
         // (and why unbounded refusal would be worse) is in unfinished-gates.ts.
-        if (round < maxRounds && !nudgedForUnfinishedGates && enableTools) {
+        if (round < maxRounds && gateNudges < MAX_GATE_NUDGES && enableTools) {
           const objections = unfinishedGates(gateResults, {
             // The same single rule the tools use, not a copy of it.
             pageApplies: pageGateApplies({
@@ -1095,17 +1106,18 @@ export class AgentDispatcher {
             }),
             wrote: Object.keys(generatedFiles).length > 0,
           });
-          const nudge = gateNudgeMessage(objections, gateResults.pageFailure);
+          const nudge = gateNudgeMessage(objections, gateResults.pageFailure, gateNudges + 1);
           if (nudge) {
-            nudgedForUnfinishedGates = true;
+            gateNudges += 1;
             logger.warn(
               {
                 sessionId,
                 agentType,
                 round,
                 gates: objections.map((g) => `${g.gate}:${g.state}`).join(","),
+                nudge: `${gateNudges + 1}/${MAX_GATE_NUDGES}`,
               },
-              "Tool loop: the model finished while a gate it ran disagrees — nudging once",
+              "Tool loop: the model finished while a gate it ran disagrees — nudging",
             );
             messages.push({
               role: "assistant",
@@ -1158,6 +1170,9 @@ export class AgentDispatcher {
       messages.push({ role: "assistant", content: assistantBlocks });
 
       const resultBlocks: MessageContentBlock[] = [];
+      // Notes written during THIS round, waiting to be placed in the message
+      // below. note_finding fills this; nothing else reads it.
+      const notesPending: Array<{ note: BuildNote; index: number }> = [];
       // Reset per-round: the fail-all-on-first-deny rule applies within a single
       // model response's tool list, not across rounds. A new round is a new model
       // turn that can issue fresh write requests if earlier ones were approved.
@@ -1184,6 +1199,7 @@ export class AgentDispatcher {
           ...(agenticBuild || options.queryMode
             ? {
                 projectId,
+                buildNotes: { notes: buildNotes, round, pending: notesPending },
                 requireInitialContent,
                 requireCollectionSurface,
                 taskProducesApp: options.taskProducesApp,
@@ -1337,6 +1353,32 @@ export class AgentDispatcher {
           // WS server unavailable — non-fatal, matches the ws() helper's fallback in build.ts
         }
       }
+      // Notes the model wrote this round go in as TEXT blocks, and that is the
+      // entire mechanism rather than a detail: ContextCompactor rewrites
+      // tool_result blocks and replaces image blocks and touches nothing else,
+      // so text is beyond its reach BY CONSTRUCTION — nobody can lower a knob
+      // and erase a finding. Returning the note as the tool's own result string
+      // would have put the one thing meant to survive inside the one thing that
+      // gets truncated.
+      //
+      // Drained AFTER the tool loop rather than beside each call, which looks
+      // like a cosmetic choice and is not: Anthropic requires every tool_result
+      // block to come at the START of the user message, so a note emitted
+      // between two tool results would make the round's message invalid on that
+      // path. Production runs the OpenAI-compatible gateway, where it would
+      // have worked — which is exactly the kind of difference that ships and
+      // then breaks the day a paid plan routes to Anthropic. The screenshot
+      // drain below already established this position for text blocks.
+      //
+      // Appended once, in place, rather than restated every round: a notes
+      // block rebuilt at the end of each request would break the cached prompt
+      // prefix from its position onward, and that prefix served 89.2% of input
+      // tokens on the one build measured.
+      while (notesPending.length > 0) {
+        const pending = notesPending.shift();
+        if (pending) resultBlocks.push({ type: "text", text: renderNoteBlock(pending.note, pending.index) });
+      }
+
       // Any screenshot a tool took this round rides along with the results, as
       // its own image block. The label is the text beside it: an image with no
       // question attached is not an instruction to look at anything.

@@ -137,9 +137,27 @@ export const NUDGE_FAILURE_CHARS = 700;
  * scold, while the route and the reason are something to act on. `pageFailure`
  * already holds exactly that, bounded, so it is quoted rather than described.
  */
+/**
+ * How many times one build may be handed its own failing gate back.
+ *
+ * Two, and the number is load-bearing in both directions. One was not enough:
+ * a single nudge can be answered by repeating that the work is complete, and
+ * the recorded verdict — which is what the user is shown — stays red. Unbounded
+ * is worse: "the model may not finish while a gate is failing" spins a build
+ * nobody can fix to the $3.00 ceiling and ends just as unverified, because
+ * `budgetExhausted` is already one of `buildIncomplete`'s terms (CLAUDE.md
+ * bite 28). Two rounds is a few cents, and the second asks for something the
+ * model can always supply even when it cannot fix the cause: the reason.
+ */
+export const MAX_GATE_NUDGES = 2;
+
 export function gateNudgeMessage(
   gates: readonly UnfinishedGate[],
   pageFailure?: PageFailureSummary | undefined,
+  /** Which nudge this is, 1-based. The last one asks for a written reason
+   *  instead of another attempt, because by then another attempt is not what
+   *  is missing. */
+  attempt: number = 1,
 ): string | null {
   if (gates.length === 0) return null;
 
@@ -163,6 +181,31 @@ export function gateNudgeMessage(
   const detail = pageFailure ? pageFailureLine(pageFailure) : "";
   if (detail && gates.some((g) => g.gate === "page" && g.state === "failing")) {
     lines.push("", `Page failure detail: ${detail.slice(0, NUDGE_FAILURE_CHARS)}`);
+  }
+
+  if (attempt >= MAX_GATE_NUDGES) {
+    // The final one. It does not ask again, because asking again is what just
+    // failed; it asks for the one thing the model can always produce — what it
+    // measured and why it stopped. That answer is worth paying a round for even
+    // when the cause is ours and not the app's: a build whose report says "the
+    // preview server never answered, so nothing about the page is verified" is
+    // actionable, and one that says "complete" is a lie the user pays for.
+    lines.push(
+      "",
+      "You were already asked about this once and the verdict is still what it was.",
+      "This is the last time you will be asked, so do not simply repeat that the work",
+      "is complete. Do ONE of two things:",
+      "",
+      "1. If you can still fix the cause, fix it and re-run the check that failed.",
+      "2. If you cannot, write it into your report in plain words: which check is",
+      "   failing, what you measured when you investigated it, and why you believe",
+      "   it cannot be cleared from here. If the cause is this platform rather than",
+      "   the app, say that too.",
+      "",
+      "Either is accepted. Claiming it is finished while the check says otherwise is",
+      "not, because the recorded verdict is what the user is shown.",
+    );
+    return lines.join("\n");
   }
 
   lines.push(
