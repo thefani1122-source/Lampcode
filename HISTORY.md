@@ -7115,3 +7115,38 @@ The lesson is about the gate, not the code: **`npm test` being green proves noth
 types.** CI runs typecheck and has been red since 2026-12-05, which means nobody read it. The
 cheap fix is to chain `tsc` into `npm test` so it cannot be skipped locally — not done here,
 because it changes the project's free gate and that is the owner's call.
+
+
+## 2026-12-08 — the hard tier had no fullstack task
+
+Asked for a hard fullstack prompt so the whole product gets exercised end to end. The `hard`
+tier had five tasks and **every one was a rich frontend with persistence** — CRM, project
+tracker, form builder, spreadsheet, editor-undo. The product's headline claim is a working
+full-stack app with auth, and nothing in the set tested it.
+
+`invoicing` ("Multi-tenant invoicing with row-level security") is written so that each
+requirement is checkable by something other than reading the code:
+
+* **The sign-in button's label is specified in the prompt** so the journey can assert it.
+  Without a fixed string the journey would guess between "Sign in", "Log in" and "Login", and
+  a flaky assertion is worse than none.
+* **The journey visits a protected route unauthenticated.** That is tenant isolation checked
+  at the route by a real browser, rather than inferred from a policy in a migration that may
+  never have been applied.
+* **`minTestFiles: 1`**, for the same reason as `spreadsheet`: tax on a discounted subtotal,
+  rounding once at the invoice total rather than per line, and "a draft is never overdue even
+  when its due date has passed" all render perfectly while being wrong, which is exactly what
+  `check_page` and `check_types` cannot see.
+* **The dashboard's Outstanding total must equal the sum of the remaining balances on
+  `/invoices`** — one derived figure that has to agree with itself across two views.
+* Four routes, so the page gate has somewhere to go, on the default Next.js template.
+
+`classify-corpus.test.ts` caught the addition: it pins the corpus at a count so that a task
+added later cannot escape the per-task loop asserting the prompt reaches the classifier
+verbatim. Bumped 21 → 22 with a comment saying to bump rather than delete it. Worth noting
+that this prompt is the first in the corpus carrying embedded double quotes, so it is the
+first that really exercises that JSON encoding.
+
+Not run here. The harness needs `EVAL_EMAIL`, `EVAL_PASSWORD` and `EVAL_SUPABASE_ANON_KEY`
+against `EVAL_BASE_URL`, none of which are in this container, and a real run is real money.
+`--dry-run` confirms the task is wired and spends nothing.

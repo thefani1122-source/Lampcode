@@ -332,6 +332,72 @@ export const EVAL_TASKS: EvalTask[] = [
     minFiles: 5,
     maxLinesPerFile: 500,
   },
+
+  // The only HARD task that is actually FULLSTACK. The other five are rich
+  // frontends with persistence; the product's headline claim is a working
+  // full-stack app with auth, and nothing in this set tested it. Added
+  // 2026-12-08 at the owner's request as an end-to-end exercise of the whole
+  // path: the default Next.js template, Supabase auth, RLS in the SQL, four
+  // routes for the page gate to visit, money arithmetic that renders
+  // perfectly while being wrong, and a cross-view figure that has to agree
+  // with itself.
+  //
+  // Every requirement is phrased to be checkable by something other than
+  // reading the code, because that is the whole point:
+  //
+  //  * The sign-in button's label is SPECIFIED in the prompt so the journey
+  //    can assert it. Without a fixed string the journey would be guessing
+  //    between "Sign in", "Log in" and "Login", and a flaky assertion is
+  //    worse than none.
+  //  * The journey visits a protected route UNAUTHENTICATED. That is tenant
+  //    isolation checked at the route by a real browser, not inferred from a
+  //    policy in a migration that may never have been applied.
+  //  * `minTestFiles` is set for the same reason as `spreadsheet`: tax on a
+  //    discounted subtotal, rounding once at the total, and "a draft is never
+  //    overdue" are all things check_page and check_types cannot see.
+  {
+    id: "invoicing",
+    title: "Multi-tenant invoicing with row-level security",
+    tier: "hard",
+    prompt:
+      "Build a multi-tenant invoicing app on Supabase auth. Signing up creates the user's own " +
+      "organisation, and a user sees only their own organisation's rows — enforce that with " +
+      "row-level security policies in the SQL, not only in the UI. An unauthenticated visit to " +
+      'any route shows a sign-in screen whose button is labelled exactly "Sign in". ' +
+      "Four routes: / is a dashboard showing an Outstanding total and an Overdue count, " +
+      "/clients lists clients, /invoices lists invoices and can be filtered by status, and " +
+      "/invoices/new is the invoice editor. An invoice has line items (description, quantity, " +
+      "unit price), an optional whole-invoice percentage discount taken off the subtotal, and " +
+      "tax applied to the discounted subtotal — round once at the invoice total, never per " +
+      "line. Payments are recorded against an invoice and its remaining balance is shown. " +
+      "Status is derived from the data, never stored by hand: draft, sent, partially paid, " +
+      "paid, overdue. An invoice with payments below its total is partially paid; one past its " +
+      "due date and not fully paid is overdue; a draft is never overdue, even when its due " +
+      "date has passed. The dashboard's Outstanding total must equal the sum of the remaining " +
+      "balances shown on /invoices. Write tests for the money arithmetic and the status " +
+      "rules. The whole thing works down to 390px.",
+    mustContain: [
+      PERSISTS,
+      /supabase/i,
+      // RLS in the SQL, not a comment claiming it. Either spelling of the
+      // statement counts; what must not pass is a build with neither.
+      /create policy|row level security/i,
+      /partially/i,
+      /overdue/i,
+    ],
+    minFiles: 10,
+    maxLinesPerFile: 500,
+    minTestFiles: 1,
+    journey: [
+      // Unauthenticated, straight at a route that holds another tenant's data.
+      { do: "goto", route: "/invoices" },
+      { do: "expect", text: "Sign in" },
+      // And no invoice data leaked onto that screen while signed out.
+      { do: "expect", missing: "Outstanding" },
+      { do: "goto", route: "/clients" },
+      { do: "expect", text: "Sign in" },
+    ],
+  },
 ];
 
 export function tasksFor(tiers: Array<EvalTask["tier"]>, only?: string[]): EvalTask[] {

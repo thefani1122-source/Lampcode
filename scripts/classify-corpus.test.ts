@@ -44,7 +44,13 @@ ok("required tool capabilities are model-selected recommendations, not grants", 
 
 console.log("\n— original prompt delivery —");
 const corpus = EVAL_TASKS as Array<{ id: string; prompt: string }>;
-ok("the historical evaluation corpus still contains 21 tasks", corpus.length === 21);
+// Bump this when a task is added — do not delete it. The number is not here to
+// freeze the corpus; it is here so a task added later cannot escape the
+// per-task loop below, which is the actual check. Replace the loop with a
+// filter or a slice and this is the only thing that notices. 21 → 22 on
+// 2026-12-08 with the `invoicing` task, whose prompt carries embedded double
+// quotes and so is the first one that really exercises the JSON encoding.
+ok("the historical evaluation corpus still contains 22 tasks", corpus.length === 22);
 for (const task of corpus) {
   const modelInput = buildClassificationDescription(task.prompt);
   const encoded = modelInput.split(/\r?\n/).at(-1) ?? "";
