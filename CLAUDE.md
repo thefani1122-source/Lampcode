@@ -761,6 +761,41 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
       only a finite positive number, because a NaN deadline never fires (bite 26) and spins
       for ever. Guarded on both sides, each naming the other.
 
+30. **An empty environment variable used to kill the boot, and the variable did not even
+    have to matter.** 2026-12-08, a real outage. `GITHUB_MCP_CLIENT_SECRET` was created on
+    Railway with no value — GitHub shows an OAuth app's secret once, so the box gets made
+    before the value is in hand. Its schema is `z.string().min(1).optional()`: absent is fine,
+    **empty is a violation**. `parseEnv` threw at module load, the process died before it
+    could listen, five restarts, and the host reported a **HEALTHCHECK failure** — which reads
+    like networking and is not, exactly as in bite #13. An optional variable that only one
+    provider's OAuth needs took the whole product down.
+
+    It also hid itself. Railway kept the previous container serving, so the product stayed up
+    on the OLD environment and the symptom the owner saw was the feature still reporting
+    "MCP OAuth callback is not configured" **after** setting the variables correctly. A
+    crashed deploy looks identical to a deploy that has not happened.
+
+    `definedEnv` in `config.ts` now drops any variable whose value is empty or whitespace
+    before `safeParse`, so empty means ABSENT — the rule every reader of these values already
+    assumed (`ALLOWED_ORIGINS` tests truthiness, `REQUIRED_VARS` counts `""` as missing, and
+    `COMPLETION_AUDIT_ENABLED` had already patched `v === ""` into its own transform, which is
+    the tell that this had been met before and fixed one field at a time). A kept value is
+    passed through byte for byte; only the emptiness decision trims, because trimming a stored
+    value silently edits a secret.
+
+    Two things this is NOT. It does not relax validation: a value that is **present and
+    wrong** still kills the boot, because that is a typo the owner has to see and boot is the
+    only place anything checks it. And it is not only about secrets — **`Number("")` is 0**,
+    so before this an empty `PORT` became 0 and failed `.min(1)`, while a coerced number whose
+    floor is 0 (`LLM_TOKENS_PER_MINUTE`) would have taken 0 **silently** instead of its
+    documented default. That is bite #26's disease in the other direction: there a bad value
+    removed a limit, here an empty one replaced a default.
+
+    `scripts/env-empty.test.ts` proves it BEHAVIOURALLY, in both directions — a child process
+    booted with a doctored environment, because "the server still starts" cannot be shown by
+    reading source. The second direction is the one that matters: the cheap way to pass the
+    first is to stop validating at all.
+
 ## What makes this product different — and why it is currently invisible
 
 The build loop is table stakes; every competitor has one, on better models. Three things here

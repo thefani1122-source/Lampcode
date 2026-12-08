@@ -16,6 +16,68 @@ below was measured on Kimi K3 via Modal, which this account can no longer reach.
 
 Commit this file at the repo root. Claude Code reads it automatically every session.
 
+## An empty box in a dashboard took the product down, and looked like networking
+
+2026-12-08. Four MCP variables plus `FRONTEND_URL` were set on Railway correctly, and the
+`/mcp` page still showed **"MCP OAuth callback is not configured"**. The variables were not the
+problem. The deploy they triggered never started.
+
+Evidence, from the failed deployment's own logs (`0f5acec6`, 04:30 UTC), five times, once per
+restart:
+
+```
+Error: Environment variable error:
+  GITHUB_MCP_CLIENT_SECRET: Too small: expected string to have >=1 characters
+    at parseEnv (file:///app/dist/chunk-RZIZ4L7W.js:279:11)
+```
+
+`GITHUB_MCP_CLIENT_SECRET` existed with an **empty value** — GitHub shows an OAuth app's
+secret exactly once, so the box gets created before the value is in hand. `z.string().min(1)
+.optional()` accepts absent and rejects empty, `parseEnv` runs at module load, so the process
+died before it could listen and Railway reported a **HEALTHCHECK failure**. That is bite #13's
+trap a second time: the stage that fails is the healthcheck, and the cause has nothing to do
+with the network.
+
+`parseEnv` joins **every** zod issue into its message, and only this one variable was named, so
+the other four were provably fine. One empty box, for a feature nothing else depends on, and
+the whole server would not start.
+
+**Why it was invisible.** Two deploys of commit `12e45b6` exist: `419cf99a` at 04:28:36
+(SUCCESS, from the git push) and `0f5acec6` at 04:30:43 (FAILED, from the variable change).
+Railway keeps the last good container serving when a new one fails its healthcheck, so the
+product stayed up — on the **old environment**, which had no MCP variables. The owner saw the
+feature report itself unconfigured after configuring it. **A crashed deploy and a deploy that
+never happened look identical from inside the product.** Check the deployment list, not the
+symptom.
+
+**The fix, and its two edges.** `definedEnv` drops any variable whose value is empty or
+whitespace before `safeParse`, so empty means ABSENT. That rule was already assumed everywhere
+downstream — `ALLOWED_ORIGINS` tests truthiness, `REQUIRED_VARS` counts `""` as missing, and
+`COMPLETION_AUDIT_ENABLED` had `v === ""` patched into its own transform, which is the tell
+that someone met this before and fixed one field instead of the entrance. A kept value is
+passed through byte for byte; only the emptiness decision trims, because trimming a stored
+value silently edits a secret.
+
+It does **not** relax validation — a present-but-wrong value still kills the boot, which is the
+correct behaviour for a typo nothing else will ever check. And it is not only about secrets:
+`Number("")` is 0, so an empty `PORT` used to become 0 and fail `.min(1)`, while an empty
+`LLM_TOKENS_PER_MINUTE` would have taken 0 **silently** in place of its default. Bite #26 in
+the other direction — there a bad value removed a limit, here an empty one replaced a default.
+
+`scripts/env-empty.test.ts`: 20 cases. The boot cases spawn a real child process against
+`scripts/fixtures/config-boot-probe.fixture.ts`, because "the server still starts" is not
+demonstrable from source, and they run in **both directions**. Five canaries, all fired —
+reverting to `safeParse(process.env)` reproduces the outage exactly (exit 1 on an empty
+secret); a filter that keeps empty strings; a filter that trims kept values; a filter that
+swallows everything, which is the cheap way to pass the first half and correctly turns the
+"still kills the boot" cases red; and a probe that stops importing config, whose exit code then
+means nothing.
+
+`TYPECHECK=0 TEST=0 BUILD=0`, zero `✘`.
+
+---
+
+
 ## The product's own domain could not reach its own backend
 
 On 2026-12-08 the frontend moved from `vibe-coder-suite.vercel.app` to `www.lampcode.dev`

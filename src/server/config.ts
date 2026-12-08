@@ -295,8 +295,48 @@ const REQUIRED_VARS = [
   "ENCRYPTION_KEY",
 ] as const;
 
+/**
+ * A variable whose value is empty — or only whitespace — is ABSENT, not the
+ * string `""`. Values that are not empty are passed through byte for byte;
+ * only the decision about emptiness trims.
+ *
+ * This exists because of a real outage on 2026-12-08. `GITHUB_MCP_CLIENT_SECRET`
+ * was created on Railway with no value (GitHub shows an OAuth app's secret
+ * once, so the box gets made before the value is in hand). Its schema is
+ * `z.string().min(1).optional()` — absent is fine, empty is a VIOLATION — so
+ * `parseEnv` threw at module load, the process died before it could listen,
+ * and Railway reported a HEALTHCHECK failure, which reads like networking and
+ * is not (bite #13). A variable the whole product does not need took the whole
+ * product down, and the previous container kept serving, so the product also
+ * looked merely misconfigured rather than crashed.
+ *
+ * Every optional secret here has that shape — one half-finished edit in a
+ * dashboard, on any of them, is the same outage. The coerced numbers are worse
+ * than fatal: `Number("")` is 0, so `PORT=""` becomes 0 and fails `.min(1)`,
+ * while `LLM_TOKENS_PER_MINUTE=""` quietly becomes 0 instead of its default.
+ * An empty box must mean "I have not set this", which is what every reader of
+ * these values already assumes — `ALLOWED_ORIGINS` tests them for truthiness,
+ * `REQUIRED_VARS` counts `""` as missing, and `COMPLETION_AUDIT_ENABLED` had
+ * already patched `v === ""` into its own transform. This moves that one rule
+ * to where the values enter, instead of each field remembering it.
+ *
+ * What it deliberately does NOT do is relax validation. A value that is
+ * present and wrong still throws: that is a typo the owner must see, and the
+ * boot is the only place anything checks.
+ */
+export function definedEnv(
+  raw: Readonly<Record<string, string | undefined>>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of Object.keys(raw)) {
+    const value = raw[key];
+    if (typeof value === "string" && value.trim() !== "") out[key] = value;
+  }
+  return out;
+}
+
 function parseEnv() {
-  const result = envSchema.safeParse(process.env);
+  const result = envSchema.safeParse(definedEnv(process.env));
 
   if (!result.success) {
     const issues = result.error.issues
