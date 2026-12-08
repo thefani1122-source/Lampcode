@@ -34,6 +34,36 @@ const BASE_OPTIONS: RedisOptions = {
 const ERROR_LOG_INTERVAL_MS = 60_000;
 
 /**
+ * Under `npm test`, a Redis client must not keep the process alive.
+ *
+ * `retryStrategy` above never returns null, so a client that cannot reach
+ * Redis reconnects on a 30 s timer FOR EVER — which is correct for a server
+ * and fatal for a test runner. The suites in `npm test` are `&&`-joined, so
+ * one file that never exits hangs the whole run **after printing a clean
+ * pass**: green and never finishing, which is worse than a red.
+ *
+ * Measured 2026-12-08: `prompt-composition.test.ts` printed
+ * "All prompt-composition tests passed" and then sat at 0.1% CPU for five
+ * minutes until it was killed. It imports `prompt-builder` → `server/logger`
+ * → this module, and that is the whole chain. A script whose entire body is
+ * `createRedis()` reproduces it exactly: exit code 124 at a 20 s timeout.
+ *
+ * CLAUDE.md asks every such test to end with an explicit `process.exit`.
+ * Fifty-eight suites import `../src/` and do not, and each new one is another
+ * chance to forget. So the hazard is removed where it is CREATED instead:
+ * under a test, nothing reconnects and nothing is connected eagerly, so no
+ * socket and no timer exist to hold the loop open. An explicit exit stays
+ * correct and stays necessary for anything else that holds the loop (an open
+ * database handle, a server, a watcher) — this only takes Redis off that list.
+ *
+ * Detected from `process.argv[1]`, which under `tsx scripts/x.test.ts` is that
+ * file's path — verified, not assumed. NOT from NODE_ENV, which `npm test`
+ * does not set here (also verified), and not from a flag someone has to
+ * remember to pass.
+ */
+const UNDER_TEST = /\.test\.(?:ts|tsx|js|mjs)$/.test(process.argv[1] ?? "");
+
+/**
  * Create a single ioredis connection.
  *
  * Never throws — if REDIS_URL is absent the client targets localhost so the
@@ -53,7 +83,14 @@ export function createRedis(overrides: Partial<RedisOptions> = {}): Redis {
   }
 
   const effective = url ?? "redis://localhost:6379";
-  const client = new Redis(effective, { ...BASE_OPTIONS, ...overrides });
+  // The test clamp goes LAST, after `overrides`, so a caller cannot reinstate
+  // an endless retry strategy and hang the run by accident. `null` from
+  // retryStrategy is ioredis's "stop reconnecting".
+  const client = new Redis(effective, {
+    ...BASE_OPTIONS,
+    ...overrides,
+    ...(UNDER_TEST ? { retryStrategy: () => null } : {}),
+  });
 
   const masked = effective.replace(/:\/\/[^@]+@/, "://***@");
 
@@ -111,7 +148,10 @@ export function createRedis(overrides: Partial<RedisOptions> = {}): Redis {
   // perfectly healthy. Connecting here gives the socket the whole startup to
   // open; measured, it removes the rejection even with only 50 ms of boot left.
   // Errors are reported by the handler above, so this catch stays empty.
-  if (client.status === "wait") void client.connect().catch(() => {});
+  // Not under a test: connecting eagerly there would open the very socket this
+  // module is trying not to leave behind, and no suite needs a live Redis
+  // (`npm test` costs nothing and needs no credentials).
+  if (!UNDER_TEST && client.status === "wait") void client.connect().catch(() => {});
 
   return client;
 }

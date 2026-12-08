@@ -830,13 +830,24 @@ The eval harness signs itself in from `EVAL_EMAIL` / `EVAL_PASSWORD` /
 `EVAL_SUPABASE_ANON_KEY`; the account must be an admin while `WAITLIST_MODE` is on.
 **Never edit an existing eval task's prompt** — it makes every stored run incomparable.
 
-`scripts/page-gate-applies.test.ts` ends with an explicit `process.exit`, and must. It imports
-`prompt-intent.js` to test the classifier's parse for real rather than by matching source text,
-which pulls in `server/logger` and its Redis client; the client's retries keep the event loop
-alive forever in a test environment. The suites in `npm test` are `&&`-joined, so a file that
-never exits hangs the whole run **after printing a clean pass** — green and never finishing,
-which is worse than a red. Any new test that imports something touching the logger, Redis or
-the database owes the same explicit exit.
+**A suite that never exits hangs the whole run after printing a clean pass** — the suites are
+`&&`-joined, so green and never finishing, which is worse than a red. Explicit `process.exit`
+is still the rule for anything that holds the event loop (an open database handle, a server, a
+watcher), and `scripts/page-gate-applies.test.ts` keeps its one.
+
+**Redis is no longer on that list, as of 2026-12-08, and the fix is in ONE place.**
+`src/lib/redis.ts`'s `retryStrategy` never returns null, so a client that cannot reach Redis
+reconnects on a 30 s timer for ever — correct for a server, fatal for a test runner. Fifty-eight
+suites import `../src/` without an exit, and each new one was another chance to forget, so the
+hazard is removed where it is CREATED: under a test (detected from `process.argv[1]`, which
+`tsx scripts/x.test.ts` sets to that path — NOT from `NODE_ENV`, which `npm test` does not set
+here) nothing reconnects and nothing connects eagerly, so no socket and no timer exist to hold
+the loop open. Measured: a script whose whole body is `createRedis()` went from exit code 124 at
+a 20 s timeout to exit 0 in 0.39 s. The clamp is spread AFTER `overrides` so a caller cannot
+reinstate an endless strategy. `scripts/redis-test-safety.test.ts` proves it BEHAVIOURALLY, in
+both directions — the non-test twin must still refuse to exit, because the cheap way to pass the
+first half is to stop Redis reconnecting in production and take rate limiting, sandbox
+persistence and event replay down with it.
 
 **`npm test | tail` throws away the exit code.** In `npm test 2>&1 | tail -8; echo $?`, `$?` is
 **tail's** status, which is 0 whatever the suite did — so a failing run reads as a pass, and

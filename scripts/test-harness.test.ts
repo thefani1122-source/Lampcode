@@ -30,15 +30,53 @@ function ok(name: string, condition: boolean, detail = ""): void {
 
 const dir = new URL(".", import.meta.url).pathname;
 const files: string[] = [];
+/**
+ * `scripts/fixtures/` holds files that are NOT suites — inputs a suite reads
+ * or runs. One of them has to be NAMED `*.test.ts`: `redis-exit-probe.test.ts`
+ * exists to be spawned as a child by `redis-test-safety.test.ts`, and
+ * `lib/redis.ts` decides whether to leave a reconnect timer behind by looking
+ * at `process.argv[1]`, so a probe under any other name would not exercise the
+ * thing being proved. Its whole point is to exit NATURALLY, so giving it the
+ * failure gate this file demands would destroy what it measures.
+ *
+ * An exemption is a hole, so it is fenced by the two cases below: a fixture
+ * must say in its own text that it is not a suite, and no fixture may be
+ * chained into `npm test`. The danger was never a fixture skipping this rule —
+ * it is a file skipping this rule while being RUN as a suite, which is exactly
+ * the silent pass this whole file exists to stop.
+ */
+const fixtures: string[] = [];
 const walk = (base: string, prefix = ""): void => {
   for (const entry of readdirSync(base, { withFileTypes: true })) {
     if (entry.isDirectory()) walk(join(base, entry.name), `${prefix}${entry.name}/`);
-    else if (entry.name.endsWith(".test.ts")) files.push(`${prefix}${entry.name}`);
+    else if (entry.name.endsWith(".test.ts")) {
+      (prefix.startsWith("fixtures/") ? fixtures : files).push(`${prefix}${entry.name}`);
+    }
   }
 };
 walk(dir);
 
 ok("the test files were found at all", files.length > 40, `found ${files.length}`);
+
+const testScript = String(
+  (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+    scripts?: Record<string, string>;
+  }).scripts?.["test"] ?? "",
+);
+ok("the npm test chain was read", testScript.includes("tsx scripts/"), "cannot check the fixtures");
+
+for (const name of fixtures.sort()) {
+  // Opt-in: the file itself has to claim the exemption, so a real suite
+  // dropped into this directory by mistake is still scanned.
+  const src = readFileSync(join(dir, name), "utf8");
+  ok(`fixtures/${name.slice("fixtures/".length)} declares it is not a suite`,
+     /NOT a suite/.test(src),
+     "a file here is exempt from the failure-gate rule, so it must say why");
+  // The property that matters: exempt AND run would be an unverified suite.
+  ok(`fixtures/${name.slice("fixtures/".length)} is not chained into npm test`,
+     !testScript.includes(`scripts/${name}`),
+     "it is exempt from the failure-gate rule, so running it as a suite hides failures");
+}
 
 const ASSERTION = /^\s*(?:ok|check|assert|expect)\s*\(/m;
 

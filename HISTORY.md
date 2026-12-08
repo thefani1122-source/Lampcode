@@ -15,6 +15,53 @@ below was measured on Kimi K3 via Modal, which this account can no longer reach.
 ---
 
 Commit this file at the repo root. Claude Code reads it automatically every session.
+## The test runner was hung by a Redis timer, and the fix was one place not fifty-eight
+
+`prompt-composition.test.ts` printed "All prompt-composition tests passed" on 2026-12-08 and
+then sat at 0.1% CPU for five minutes until it was killed, with the whole `&&`-joined chain
+stalled behind it. Green and never finishing, which is worse than a red.
+
+Run on its own it exited 0, so it was not reliably broken — which is exactly why it had survived.
+The mechanism is deterministic though: a script whose entire body is `createRedis()` reproduced
+it at **exit code 124 on a 20 s timeout**. `retryStrategy` in `src/lib/redis.ts` never returns
+null, so a client that cannot reach Redis reconnects on a 30 s timer for ever. Right for a
+server; fatal for a test runner.
+
+CLAUDE.md already asked every such suite for an explicit `process.exit`. Counting them showed
+**fifty-eight** suites importing `../src/` without one, and every new suite is another chance to
+forget — so the hazard was removed where it is CREATED. Under a test (`process.argv[1]`, which
+`tsx scripts/x.test.ts` sets to that file's path — verified; NOT `NODE_ENV`, which `npm test`
+does not set here, also verified) nothing reconnects and nothing connects eagerly, so no socket
+and no timer exist to hold the loop open. **20 s hang → 0.39 s exit 0.** The clamp is spread
+AFTER `overrides`, so a caller cannot reinstate an endless strategy by accident.
+
+`scripts/redis-test-safety.test.ts` proves it BEHAVIOURALLY — "does not exit" is only
+demonstrable by a real child process — and in **both directions**. The second half is the one
+that matters: the cheap way to pass the first is to stop Redis reconnecting at all, which would
+take rate limiting, sandbox persistence and event replay down in production, so the non-test
+twin must still REFUSE to exit. 6 canaries, all 6 fired, including the one that leaks the clamp
+into production.
+
+Two mistakes made inside this, both in the test rather than the code:
+
+* **`spawnSync` leaves `signal` null on a timeout.** It sets `error.code = "ETIMEDOUT"` and
+  `status` 143, so the first version's `signal === null` read a kill as a clean exit — and the
+  case that must go red when the clamp leaks into production passed on a child that never
+  exited. The guard was broken in the exact direction that matters.
+* **An exemption needed fencing.** `scripts/test-harness.test.ts` scans every `*.test.ts` and
+  demands each be able to fail the process; the probe fixture is named `*.test.ts` out of
+  necessity (the clamp reads the filename) and must exit NATURALLY, so a failure gate would
+  destroy what it measures. `scripts/fixtures/` is now skipped — but only behind two cases: a
+  fixture must SAY in its own text that it is not a suite, and no fixture may be chained into
+  `npm test`. The risk was never a fixture skipping the rule; it is a file skipping the rule
+  while being RUN as a suite, which is the silent pass that whole file exists to stop.
+
+And one canary of mine was simply invalid: disabling an assertion whose condition is currently
+satisfied can never make it red. The valid version points the check at a genuinely chained
+suite, and that one fired.
+
+---
+
 ## A repair that could not see its files, and a preview budgeted what its last step needs
 
 Two faults found on one real build, 2026-12-08 — session `f0f21940-2ec1-456c-8f00-bf8ccca1363e`,
