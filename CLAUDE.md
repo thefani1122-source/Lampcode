@@ -248,6 +248,12 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
   field — NOT that nothing was cached. A compaction rewrites older tool results in place
   (`context-compactor.ts:156`), which breaks the cached prefix from that point, so compactions
   are counted beside the ratio. Whether compaction is a net saving is still unmeasured.
+
+  **First real reading, 2026-12-08** (the invoicing build, 24 rounds): `hitRatio` **0.892** —
+  921,618 of 1,033,504 prompt tokens served from cache, across 5 compactions. So caching is
+  working, and working well; the earlier worry that it might be broken came from reading
+  `null` on rows that predate the field (bite #28). At Azure's 1/10 cached rate that 89% is
+  most of the reason a 24-round build costs $0.83 rather than several dollars.
 - `MODAL_REASONING_EFFORT=off` means "send no reasoning field". Measured 2026-10-10: `low`
   changed no verdict, cost slightly more, and doubled one task's rounds. Leave it.
 
@@ -268,7 +274,7 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
   six builds from 2026-11-12 to 2026-11-21, five hit `rounds: 40` with `turnsExhausted: true`,
   spending $0.42–$0.98. It stopped holding. Across the eight builds from 2026-11-29 to
   2026-12-06, **not one hit either limit** — `rounds` 6–21, `turnsExhausted: false`,
-  `budgetExhausted: false` — while spending $1.26–$2.81 of the $3.00 ceiling, i.e. 42–94%.
+  `budgetExhausted: false` — while spending **$0.32–$0.70 of the $3.00 ceiling, i.e. 11–23%**.
   So **nothing is stopping a build any more except the model saying it is done**
   (`break; // model is done` in the tool loop). Raising the turn cap would change nothing;
   it is not what ends these builds. `check_page: "fail"` on twelve of those fourteen rows
@@ -283,6 +289,16 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
   breakdown does say is that the audit is not the driver (`audit_usd` $0.00–$0.04) and that
   the cost sits in the loop itself. A real per-round figure needs the dispatcher's own
   per-round numbers, which nothing persists yet.
+
+  **And then the paragraph above made the same mistake again.** It said those builds spent
+  "$1.26–$2.81 … i.e. 42–94%" of the ceiling — those are `usage_usd` figures, the BILLED
+  number at the 4× margin, quoted as if they were spend, in a note whose whole point is that
+  `usage_usd` is not spend. Corrected 2026-12-08 against `build_outcome.costUsd`, which is the
+  real model cost: the ratio is exactly 4.0 on all ten rows checked
+  (3.33/0.83, 1.26/0.32, 1.76/0.44, 1.50/0.37, 2.74/0.69, 2.63/0.66, 2.81/0.70, 1.98/0.49), so
+  **a whole build costs roughly $0.30–$0.85 of Azure credit, and the $3.00 ceiling is nowhere
+  near binding.** The conclusion the note draws is unchanged and in fact stronger. Read
+  `build_outcome.costUsd` for spend; `usage_usd` is what the USER is charged.
 - **`QUERY_MAX_COST_USD=0.50` — raised from 0.10 on 2026-12-08, on the owner's instruction.**
   The query path's ceiling (a question, a repo review, a deployment check). 0.10 was an inline
   literal nobody had measured, and this path never wrote `usage_usd`, so every query row from
