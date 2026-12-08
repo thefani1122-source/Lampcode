@@ -16,6 +16,75 @@ below was measured on Kimi K3 via Modal, which this account can no longer reach.
 
 Commit this file at the repo root. Claude Code reads it automatically every session.
 
+## The repair loops were talking to the customer — 2026-12-08
+
+Third fault from the same RelayOps "EXTREME BUILD CHALLENGE" build, and the only one visible
+without reading a log. The chat transcript the owner sent carried these lines, among the
+builder's real commentary:
+
+> These files require the project's Supabase SSR dependency
+> The three named imports are unused in the file contents you supplied
+> No files need changing, so there are no corrected files to return
+
+None of them is addressed to a user. They are the model answering build.ts's internal repair
+prompts — the syntax-and-orphan pass, the typecheck fix, the missing-files retry. The third is
+the damaging one: it arrives at the end of a build that succeeded and reads as the builder
+announcing it did nothing.
+
+**Where it came from.** `workspace.$projectId.tsx:522` appends every `build:message` to the
+chat transcript ("the agent's own words between tool calls, streamed live the Lovable way").
+The backend emits that event from `narrate()` in `src/agents/stream-handler.ts`, which was
+gated on one thing:
+
+```ts
+const SILENT_AGENT_TYPES = new Set(["acceptance", "audit", "review", "planning"])
+const narrate = (event, data) => { if (SILENT_AGENT_TYPES.has(agentType)) return; emit(event, data) }
+```
+
+Enumerating the dispatches across `src/` shows why that gate was blind:
+
+| usageCategory | dispatch sites | user-facing? |
+|---|---|---|
+| `build` | 11 | yes |
+| `typecheck_fix`, `syntax_fix`, `security_fix`, `missing_files_retry`, `empty_output_fix`, `browser_render_fix`, `backend_crash_fix` | 1 each | no |
+
+**Every repair loop dispatches as `agentType: "frontend"` — the same value the build itself
+uses.** The only field separating them is `usageCategory`, which `handleAgentStream` was never
+given. A gate maintained for two years could not see the seven dispatches it most needed to.
+
+**The fix, and why it is an allow-list.** `NARRATING_USAGE_CATEGORIES` (today `["build"]`)
+ANDed with the existing deny-list, and `usageCategory` threaded into
+`handleAgentStream`'s options as a **required** field so no caller can inherit a default
+nobody chose.
+
+Extending the deny-list would have worked today and failed on the next repair loop. The
+evidence is the deny-list's own comment: `planning` was added only after it put
+`{ "summary": "A minimal B2B SaaS starter..."` into every user's chat, and it stayed hidden
+while planning ran on roughly one build in five — making every build plan put it in front of
+everyone at once. That is a list patched one entry at a time, the same tell as bite 30's
+`COMPLETION_AUDIT_ENABLED` transform. An allow-list inverts the default: the eighth repair
+loop is silent until somebody decides otherwise, and the failure mode becomes "some prose was
+not shown" instead of "internal chatter reached the product".
+
+`UsageCategory` is a closed pg enum (`usage_category`, 8 members), so the set is enumerable —
+`scripts/stream-narration.test.ts` drives all seven repair categories through the real
+`handleAgentStream` with a recording socket, not a sample of them, and asserts the premise
+from source too: build.ts must still distinguish its repair dispatches by `usageCategory`
+alone, so the day one gets its own agentType this goes red rather than quietly doing nothing.
+
+**The second direction is the one that matters.** The cheap way to pass "no repair prose
+reaches the chat" is to stop narrating at all, which would take the live build commentary —
+the most visible thing the product does — down with it. Two cases assert the build still
+speaks and still streams its reasoning.
+
+**Canaries: five reverts, five red.** Deleting the gate line (15 failures), allowing every
+category (15), allowing none (11 — the build-narrates cases plus the source cases), making
+`usageCategory` optional (1), and leaving the gate present **only inside a comment**, which is
+bite 27's disease and fired at 15 because the suite strips comments line by line. Restored:
+0 failures, `npm test` 0, typecheck 0, build 0.
+
+---
+
 ## The browser gate could not say why, so nobody could fix it — 2026-12-08
 
 **Symptom.** An "EXTREME BUILD CHALLENGE" build of RelayOps. `check_page` answered, every

@@ -2,6 +2,7 @@ import { writeFile, mkdir } from "node:fs/promises"
 import { dirname } from "node:path"
 import type { WebSocketServer } from "../websocket/server.js"
 import type { StreamChunk } from "./model-gateway.js"
+import type { UsageCategory } from "../db/schema.js"
 import { parseFilesFromContent } from "./file-parser.js"
 import { narrateTool } from "./tool-narration.js"
 import { PseudoToolFilter } from "./pseudo-tools.js"
@@ -54,9 +55,16 @@ export async function handleAgentStream(
     taskId: string
     outputPath: string
     wsServer: WebSocketServer
+    /** Which dispatch this is, billing's own label for it. Deliberately
+     *  REQUIRED rather than optional: narration is decided from it (see
+     *  NARRATING_USAGE_CATEGORIES below), and an absent value would be a
+     *  third state nobody chose — a new caller would silently inherit
+     *  whatever the default happened to be. Typecheck makes every caller
+     *  say which kind of dispatch it is running. */
+    usageCategory: UsageCategory
   }
 ): Promise<StreamResult> {
-  const { sessionId, agentType, taskId, outputPath, wsServer } = opts
+  const { sessionId, agentType, taskId, outputPath, wsServer, usageCategory } = opts
   let fullContent = ""
   let inputTokens = 0
   let cachedInputTokens = 0
@@ -115,8 +123,48 @@ export async function handleAgentStream(
    * layout…", then the plan's own summary — so nothing is lost by silencing it.
    */
   const SILENT_AGENT_TYPES = new Set(["acceptance", "audit", "review", "planning"])
+
+  /**
+   * And the agentType is not enough on its own, because the REPAIR LOOPS wear
+   * the build agent's own type.
+   *
+   * Every deterministic repair dispatch in build.ts — the missing-files retry,
+   * the syntax-and-orphan pass, the security fix, the backend-crash fix, the
+   * typecheck fix, the browser-render fix, and the dispatcher's own
+   * empty-output retry — runs as `agentType: "frontend"`, identical to the
+   * build itself. The only thing that tells them apart is `usageCategory`.
+   * So the set above could not see them, and their raw prose went into the
+   * user's chat as though the builder were talking to the user:
+   *
+   *     "These files require the project's Supabase SSR dependency"
+   *     "The three named imports are unused in the file contents you supplied"
+   *     "No files need changing, so there are no corrected files to return"
+   *
+   * That is the model answering an internal prompt the user never saw, and the
+   * last line reads to a user as "I did nothing" at the end of a build that
+   * in fact succeeded. Reported from the product on 2026-12-08.
+   *
+   * This is an ALLOW-LIST, not another entry on the deny-list above, and that
+   * direction is the whole point. `SILENT_AGENT_TYPES` has been patched one
+   * entry at a time — read the comment above: `planning` was only added after
+   * it put `{ "summary": ...` in front of every user — because a deny-list
+   * makes "narrate this to the customer" the default for anything new. With an
+   * allow-list a repair loop added next year is silent until someone decides
+   * otherwise, and the failure mode flips from "internal chatter leaked into
+   * the product" to "some prose was not shown", which is the one to prefer.
+   *
+   * `UsageCategory` is a closed pg enum, so the eight members are all there
+   * are: `build` and the seven repair loops. A dispatch that sets nothing
+   * lands on `"build"` in the dispatcher (the query path, the classifier, the
+   * planner, the audit) and keeps narrating — the plumbing among those is
+   * already silenced by agentType above, so the two gates compose rather than
+   * overlap.
+   */
+  const NARRATING_USAGE_CATEGORIES = new Set<UsageCategory>(["build"])
+
   const narrate = (event: string, data: Record<string, unknown>): void => {
     if (SILENT_AGENT_TYPES.has(agentType)) return
+    if (!NARRATING_USAGE_CATEGORIES.has(usageCategory)) return
     emit(event, data)
   }
 

@@ -940,7 +940,12 @@ export class AgentDispatcher {
       try {
         streamResult = await handleAgentStream(
           stream as unknown as AsyncGenerator<HandlerStreamChunk>,
-          { sessionId, agentType, taskId, outputPath, wsServer: getWebSocketServer() },
+          // usageCategory is passed because narration is decided from it:
+          // every repair loop dispatches as agentType "frontend", so only this
+          // field separates the build the user is watching from an internal
+          // fix-up whose prose was never written for them (stream-handler.ts,
+          // NARRATING_USAGE_CATEGORIES).
+          { sessionId, agentType, taskId, outputPath, wsServer: getWebSocketServer(), usageCategory },
         );
       } catch (err) {
         await this.tracker.fail(taskId, String(err)).catch(() => undefined);

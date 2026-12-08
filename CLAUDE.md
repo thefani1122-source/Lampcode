@@ -907,6 +907,40 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     around it, and it says the token is fine, that no tables were created, and to reconnect and
     choose a project.
 
+34. **A deny-list makes "show this to the customer" the default, and the repair loops wear the
+    build agent's own name.** Third of the three faults reported from one build on 2026-12-08,
+    and the only one the user could see directly: the chat carried the model's answers to
+    prompts the user never saw — *"These files require the project's Supabase SSR dependency"*,
+    *"The three named imports are unused in the file contents you supplied"*, and worst,
+    *"No files need changing, so there are no corrected files to return"* at the end of a build
+    that had in fact succeeded, which reads as the builder saying it did nothing.
+
+    Those are replies to build.ts's internal repair dispatches. `narrate()` in
+    `stream-handler.ts` was gated on `agentType` alone — and **every one of the seven repair
+    loops dispatches as `agentType: "frontend"`, identical to the build**. The only field that
+    tells them apart is `usageCategory`, which the gate never saw and which the stream handler
+    was not even given. So a gate that had been carefully maintained for two years could not
+    see the dispatches it most needed to.
+
+    The fix is an ALLOW-LIST (`NARRATING_USAGE_CATEGORIES`, today just `"build"`) ANDed with the
+    existing agentType deny-list, and the direction is the whole point. Read
+    `SILENT_AGENT_TYPES`'s own comment: `planning` was added to it only after it put
+    `{ "summary": ...` in front of every user, which is a list being patched one entry at a
+    time — the same tell as bite 30. With a deny-list, the eighth repair loop narrates to
+    customers until someone notices; with an allow-list it is silent until someone decides
+    otherwise, and the failure mode flips from "internal chatter leaked into the product" to
+    "some prose was not shown". `UsageCategory` is a closed pg enum, so the members are
+    enumerable and `stream-narration.test.ts` drives **all seven**, not a sample.
+
+    Two details worth keeping. `usageCategory` is a **required** field on
+    `handleAgentStream`'s options, not optional — an absent value would be a third state
+    nobody chose, and typecheck now makes every caller say which kind of dispatch it is
+    running. And the suite's second direction matters more than the first: the cheap way to
+    pass "no repair prose reaches the chat" is to stop narrating at all, which would take the
+    live build commentary — the product's most visible feature — down with it, so a case
+    asserts the build still speaks. Canary check: five reverts, all five red, including one
+    that left the gate present **only inside a comment** (bite 27).
+
 ## What makes this product different — and why it is currently invisible
 
 The build loop is table stakes; every competitor has one, on better models. Three things here
