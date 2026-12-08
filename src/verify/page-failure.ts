@@ -131,23 +131,59 @@ export function summarisePageFailure(report: RenderReport): PageFailureSummary |
     for (const k of kinds) count(k);
     entries.push({ route: r.route, kinds, reasons });
   }
+  // The preflight is a plain HTTP GET of the base URL made before Chromium
+  // launched, so it says whether ANYTHING was serving on that port. When it
+  // failed, every unreachable route has one cause and it is not the app's
+  // code — saying so once, on each route, stops a model rewriting working
+  // files to chase a dead port.
+  const preflight = report.preflight;
+  const serverDown = preflight && preflight.ok === false ? preflight.error : null;
+
   for (const route of unreachable) {
     count("unreachable");
-    entries.push({
-      route,
-      kinds: ["unreachable"],
-      reasons: ["the route was declared but the browser could not be driven to it"],
-    });
+    const detail = report.unreachableReasons?.[route];
+    const reasons: string[] = [];
+    if (detail?.navigated) {
+      // It opened. Calling this "unreachable" was the old lie.
+      reasons.push(
+        `the page opened but inspecting it failed, so nothing about it was verified: ${detail.message}`,
+      );
+    } else if (detail) {
+      reasons.push(`the browser could not open the route: ${detail.message}`);
+    } else {
+      reasons.push("the route was declared but the browser could not be driven to it");
+    }
+    if (serverDown) {
+      reasons.push(
+        `nothing answered a plain HTTP request on the preview server before the browser even started (${serverDown}) — ` +
+          `this is the preview environment, not your code, so do not rewrite working files to chase it`,
+      );
+    } else if (preflight && preflight.ok === true) {
+      reasons.push(
+        `the preview server itself answered HTTP ${preflight.status} in ${preflight.ms}ms, so the server is up and the failure is in the page or the browser`,
+      );
+    }
+    entries.push({ route, kinds: ["unreachable"], reasons });
   }
 
   // A sweep that saw no routes at all has proven nothing. Say so instead of
   // returning an empty summary that reads like a clean result.
+  //
+  // `fatal` is the script's own top-level throw — Chromium failing to launch,
+  // the input file being unreadable. It was written by the script and parsed
+  // by nobody, so this exact case produced the sentence below with no cause
+  // attached. If one was recorded, it IS the answer.
   if (entries.length === 0) {
     count("no-reason-recorded");
+    const why = report.fatal
+      ? `the page sweep itself failed before it could look at any route: ${report.fatal}`
+      : report.preflight && report.preflight.ok === false
+        ? `the sweep observed no route, and nothing answered a plain HTTP request on the preview server (${report.preflight.error})`
+        : "the sweep returned no routes, so no page was observed";
     entries.push({
       route: "(none)",
       kinds: ["no-reason-recorded"],
-      reasons: ["the sweep returned no routes, so no page was observed"],
+      reasons: [why],
     });
   }
 

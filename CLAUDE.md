@@ -844,6 +844,69 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     the overflow was measured on a *degraded* connection, and reconnecting it would have made
     the number worse, not better. A limit discovered while a dependency is down is a floor.
 
+32. **A check that cannot say WHY is a check that cannot be acted on — and the browser gate
+    could not say why.** 2026-12-08, from a real build. `check_page` kept answering "the route
+    was declared but the browser could not be driven to it" and nothing else. The model ran a
+    fresh production build, a type check, the suite and a direct browser journey chasing it,
+    then wrote: *"No source change would honestly clear that verdict based on the evidence
+    available."* It was right. We had thrown the evidence away.
+
+    Three discard sites, all the same disease as bite 25:
+
+    * `render.ts`'s route loop ended `catch (err) { out.unreachable.push(route) }` — the
+      exception went nowhere. Worse, that catch wrapped `goto` AND three `evaluate` calls AND
+      two layout passes, so a page that opened perfectly and then failed during inspection was
+      reported as **unreachable**, which is a specific claim and was simply untrue.
+    * `out.fatal` was written by the script and **parsed by nobody**, so a sweep that died
+      before it opened anything reported exactly as much as one that worked.
+    * `capturePreviewScreenshot` did `try { await p.goto(...) } catch {}` and screenshotted
+      anyway — handing the user a picture of a blank tab captioned *"what the app looked like
+      when I finished"*.
+
+    The fix that matters most is the cheapest: **a plain HTTP GET of the base URL before
+    Chromium launches.** It is the only measurement that separates "nothing is listening on
+    this port" from "the browser could not drive the page", and the two have opposite
+    remedies — the first is ours, the second may be the app's. Without it every failure
+    arrived as one unusable sentence and the model had to guess, expensively. The failure
+    summary now says which, and on a dead port tells the model in words not to rewrite working
+    files to chase it.
+
+    **And the strongest candidate for the dead port was in the code all along.**
+    `sandboxFrameworks` is an in-memory Map, so it is EMPTY after every restart of this
+    process while the sandbox keeps running in E2B and is later resumed. Sixteen sites read it
+    as `?? "react"`, and `devPort("react")` is **5173** — while `nextjs`, which is
+    `DEFAULT_BUILD_FRAMEWORK`, listens on **3000**. So after a redeploy the checker knocked on
+    a port with nothing behind it while the dev server logged `GET / 200` the whole time,
+    because the server was fine. Redis already held the answer and exactly ONE path
+    (resume-on-open) read it back, with a comment naming this very hazard; every other caller
+    kept the raw fallback. `resolveFramework` is that one read, made available to all of them.
+
+    **This is NOT confirmed as the cause of that particular build** — and it cannot be, because
+    the reason was discarded. That is the point. Both were fixed: the cause becomes visible on
+    the next build, and the likeliest cause is gone meanwhile.
+
+    One hypothesis was **measured and rejected** before any of this: that `waitUntil:
+    "networkidle"` never settles against a Next.js dev server's HMR connection. Next 16.4.6,
+    the pinned version, settles in 1142 ms warm and 672 ms on a cold `.next`, inside the
+    12 s budget. It would have been a confident, plausible, wrong fix.
+
+33. **`apply_migration` takes its project from the session SCOPE, and the guard was on the
+    wrong door.** Same build, same day: the receipt told the user *"Tables: I could NOT create
+    them in your Supabase. The reason it gave:
+    `{"error":{"name":"ZodError", … "path":["project_id"] …}}`"*. That is not a reason anyone
+    can act on, and nothing in it says the remedy is to pick a project.
+
+    `buildSupabaseMcpUrl` sets `project_ref` only when a `projectRef` is held. Without one the
+    remote server is unscoped, asks for `project_id` in the arguments instead, and answers with
+    a raw ZodError. `connectSupabaseMcp` already refuses a connection with no project, and its
+    own comment records why, dated 2026-10-18 — **but `user_mcp_connections` has six insert
+    sites and the other five take a generic provider slug**, so a Supabase connection made
+    through the OAuth door carries no projectRef and sails straight past that guard. Bite 23,
+    word for word: *guard every caller, not the obvious one.* The guard now sits in
+    `applySupabaseSchema`, at the single point of USE, where no new connect door can route
+    around it, and it says the token is fine, that no tables were created, and to reconnect and
+    choose a project.
+
 ## What makes this product different — and why it is currently invisible
 
 The build loop is table stakes; every competitor has one, on better models. Three things here

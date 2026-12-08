@@ -84,9 +84,21 @@ ok(
   "runtime supplies browser environment",
   service.includes('${TOOLS_ENV} node ${scriptPath} ${inputPath}'),
 );
+// Asserts the PROPERTY, not the spelling. This used to pin the literal
+// `sandboxFrameworks.get(projectId) ?? "react"`, so it went red on
+// 2026-12-08 for a fix that was strictly correct: that fallback resolves to
+// port 5173, and a Next.js app — the default framework — listens on 3000, so
+// after a server restart emptied the in-memory map every browser check was
+// knocking on a dead port. A test that describes where code sits fails when
+// correct code moves; describe what it does.
 ok(
   "runtime passes routes as JSON file data",
-  service.includes('{ base: `http://localhost:${devPort(sandboxFrameworks.get(projectId) ?? "react")}`, routes }') && service.includes("sandbox.files.write(inputPath, JSON.stringify(input))"),
+  /\{ base: `http:\/\/localhost:\$\{devPort\(.{1,60}?\)\}`, routes \}/.test(service) &&
+    service.includes("sandbox.files.write(inputPath, JSON.stringify(input))"),
+);
+ok(
+  "and the port comes from a resolved framework, never a bare react default",
+  !/devPort\(sandboxFrameworks\.get\(projectId\) \?\? "react"\)\}`, routes/.test(service),
 );
 
 // The probe used to open "/" and nothing else, so a multi-page app's own

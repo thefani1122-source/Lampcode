@@ -327,6 +327,35 @@ export async function applySupabaseSchema(
   sql: string,
 ): Promise<{ ok: boolean; error: string | null }> {
   if (!sql.trim()) return { ok: true, error: null };
+
+  // Refuse before the call, and say which thing is missing.
+  //
+  // `apply_migration` takes `project_id` from the MCP session's SCOPE, which
+  // `buildSupabaseMcpUrl` sets as `project_ref` and only when we hold one.
+  // Without it the remote server is unscoped, asks for `project_id` in the
+  // arguments, and answers with a raw ZodError — which reached the user as
+  // `{"error":{"name":"ZodError", … "path":["project_id"] …}}` on their build
+  // receipt, under the heading "the reason it gave". That is not a reason
+  // anyone can act on, and nothing about it says the remedy is to pick a
+  // project.
+  //
+  // `connectSupabaseMcp` already refuses a connection with no project, for
+  // this reason, recorded there since 2026-10-18. But `user_mcp_connections`
+  // has SIX insert sites and the other five take a generic provider slug, so
+  // a Supabase connection made through the OAuth door carries no projectRef
+  // and sails past that guard. Bite 23: guard every caller, not the obvious
+  // one. The guard belongs here, at the single point of use, where no new
+  // door can route around it.
+  if (!auth.projectRef) {
+    return {
+      ok: false,
+      error:
+        "No Supabase project is selected for this connection, so the migration was not run and no tables were created. " +
+        "The access token is fine — what is missing is the project it should apply to. " +
+        "Reconnect Supabase from Integrations and choose the project your apps should use.",
+    };
+  }
+
   try {
     return await withSupabaseMcp(auth, false, async (client) => {
       const r = await client.callTool({

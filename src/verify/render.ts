@@ -90,6 +90,38 @@ export type RenderReport = {
   /** A route was declared but the browser could not be driven to it at all. */
   unreachable: string[];
   /**
+   * WHY each unreachable route failed, keyed by route.
+   *
+   * This used to be thrown away in the script's own catch, so a browser
+   * failure reached the model as "the browser could not be driven to it" and
+   * nothing else. A real build then spent rounds running fresh production
+   * builds and type checks against a cause that was never ours to see, and
+   * ended by saying so: "No source change would honestly clear that verdict
+   * based on the evidence available." It was right — we had discarded the
+   * evidence. Same disease as bite 25: an absence must say why it is there.
+   *
+   * `navigated` separates the two states the old catch merged. False means
+   * the navigation itself failed (nothing listening, wrong port, timeout);
+   * true means the page opened and a later inspection step threw, in which
+   * case calling the route "unreachable" was never accurate.
+   *
+   * Optional, because a report from an older script carries no reasons.
+   */
+  unreachableReasons?: Record<string, { navigated: boolean; message: string }>;
+  /**
+   * A plain HTTP GET of the base URL, made BEFORE Chromium launches.
+   *
+   * It answers the one question a browser failure cannot: is anything serving
+   * on this port at all? `ok: false` means the port is wrong or the dev server
+   * is down — ours to fix, and no amount of rewriting the app will help.
+   * `ok: true` with a browser failure means the server is fine and the problem
+   * is the page or the driver. Costs nothing and runs even when the browser
+   * is broken.
+   */
+  preflight?: { ok: true; status: number; ms: number } | { ok: false; error: string };
+  /** The script threw before or around the route loop; it inspected nothing. */
+  fatal?: string;
+  /**
    * Every xhr/fetch the app made while this ran, as request/response pairs.
    *
    * This is the only evidence in the harness about whether the two halves of a
@@ -273,7 +305,7 @@ let routes = ["/"]
 let REQUIRE_INITIAL_CONTENT = true
 let REQUIRE_COLLECTION_SURFACE = false
 
-const out = { routes: [], unreachable: [] }
+const out = { routes: [], unreachable: [], unreachableReasons: {}, preflight: null }
 let browser
 // Declared out here so the finally block can drain them even if launch throws.
 ${TRAFFIC_DECLARE_JS}
@@ -284,6 +316,21 @@ try {
   if (Array.isArray(input.routes)) routes = input.routes
   REQUIRE_INITIAL_CONTENT = input.requireInitialContent !== false
   REQUIRE_COLLECTION_SURFACE = input.requireCollectionSurface === true
+
+  // Ask the dev server over plain HTTP BEFORE launching Chromium. This is the
+  // one measurement that tells "nothing is listening on this port" apart from
+  // "the browser could not drive the page", and the two have completely
+  // different fixes: the first is ours (wrong port, dead dev server), the
+  // second is the app's. Without it every failure arrived as the same
+  // unusable sentence and a model burned rounds guessing between them.
+  // Free, no browser, and it runs even when Chromium is broken.
+  try {
+    const t0 = Date.now()
+    const res = await fetch(base + "/", { method: "GET", redirect: "manual" })
+    out.preflight = { ok: true, status: res.status, ms: Date.now() - t0 }
+  } catch (err) {
+    out.preflight = { ok: false, error: String(err && err.message ? err.message : err).slice(0, 300) }
+  }
 
   browser = await chromium.launch()
   const page = await browser.newPage()
@@ -331,12 +378,15 @@ try {
 
 ${TRAFFIC_RECORDER_JS}
 
+  let navigated = false
   for (const route of routes) {
     errors = []
     failedRequests = []
     try {
+      navigated = false
       await page.setViewportSize({ width: 1440, height: 900 })
       await page.goto(base + route, { waitUntil: "networkidle", timeout: 12000 })
+      navigated = true
       await page.waitForTimeout(400) // let async errors surface after load
 
       const blank = await page.evaluate(() => {
@@ -428,11 +478,23 @@ ${TRAFFIC_RECORDER_JS}
         layout: { desktop: desktopLayout, mobile: mobileLayout },
       })
     } catch (err) {
+      // The reason used to be discarded here, which is why every browser
+      // failure reached the model, the owner and the record as the same
+      // four words with no cause attached. The navigated flag separates the
+      // two cases this catch used to merge: a route that never opened, and a
+      // route that opened fine and then failed during inspection. Calling
+      // the second one "unreachable" was simply untrue.
+      // (No backticks in this comment: the whole script is a String.raw
+      // template literal, so one would end it mid-file.)
       out.unreachable.push(route)
+      out.unreachableReasons[route] = {
+        navigated,
+        message: String(err && err.message ? err.message : err).slice(0, 300),
+      }
     }
   }
 } catch (err) {
-  out.fatal = String(err)
+  out.fatal = String(err && err.stack ? err.stack : err).slice(0, 600)
 } finally {
   // Drained BEFORE the browser closes: res.text() on a closed page fails, and
   // a contract half-read is worse than one honestly short.
@@ -577,11 +639,49 @@ export function parseRenderReport(stdout: string): RenderReport | null {
   const unreachable = (Array.isArray(o["unreachable"]) ? o["unreachable"] : [])
     .filter((x): x is string => typeof x === "string");
 
+  // Kept even when empty is impossible to distinguish from absent here, so
+  // the field is omitted rather than defaulted: a reader must be able to tell
+  // "this report predates reason capture" from "this run recorded no reason".
+  const rawReasons = o["unreachableReasons"];
+  const unreachableReasons: Record<string, { navigated: boolean; message: string }> = {};
+  if (rawReasons && typeof rawReasons === "object") {
+    for (const [route, value] of Object.entries(rawReasons as Record<string, unknown>)) {
+      if (!value || typeof value !== "object") continue;
+      const v = value as Record<string, unknown>;
+      const message = typeof v["message"] === "string" ? v["message"] : "";
+      if (!message) continue;
+      unreachableReasons[route] = { navigated: v["navigated"] === true, message };
+    }
+  }
+
+  const rawPreflight = o["preflight"];
+  let preflight: RenderReport["preflight"];
+  if (rawPreflight && typeof rawPreflight === "object") {
+    const p = rawPreflight as Record<string, unknown>;
+    if (p["ok"] === true && typeof p["status"] === "number") {
+      preflight = { ok: true, status: p["status"], ms: typeof p["ms"] === "number" ? p["ms"] : 0 };
+    } else if (p["ok"] === false && typeof p["error"] === "string") {
+      preflight = { ok: false, error: p["error"] };
+    }
+  }
+
+  // `fatal` was written by the script and read by nobody, so a run that threw
+  // before it ever opened a page reported exactly as much as a run that
+  // worked. Carry it.
+  const fatal = typeof o["fatal"] === "string" && o["fatal"] ? o["fatal"] : undefined;
+
   // Omitted entirely when the script recorded none, so a reader can tell "this
   // report predates traffic recording" from "this run made no requests".
   const exchanges = parseExchangeList(o["exchanges"]);
 
-  return { routes, unreachable, ...(exchanges.length > 0 ? { exchanges } : {}) };
+  return {
+    routes,
+    unreachable,
+    ...(Object.keys(unreachableReasons).length > 0 ? { unreachableReasons } : {}),
+    ...(preflight ? { preflight } : {}),
+    ...(fatal ? { fatal } : {}),
+    ...(exchanges.length > 0 ? { exchanges } : {}),
+  };
 }
 
 /** Everything rendered and nothing errored. */

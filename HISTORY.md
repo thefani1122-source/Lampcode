@@ -16,6 +16,101 @@ below was measured on Kimi K3 via Modal, which this account can no longer reach.
 
 Commit this file at the repo root. Claude Code reads it automatically every session.
 
+## The browser gate could not say why, so nobody could fix it — 2026-12-08
+
+**Symptom.** An "EXTREME BUILD CHALLENGE" build of RelayOps. `check_page` answered, every
+time: *"the route was declared but the browser could not be driven to it."* The model
+responded rationally and expensively — fresh production build, type check, test suite, a
+second `check_page`, then `browser_interact` — and closed with:
+
+> I rechecked the failure, but I could not get a passing browser verdict. … The evidence does
+> not point to a current compile error: a fresh production build and type check passed, all 5
+> unit tests passed, and recent server logs show `GET / 200`. … **No source change would
+> honestly clear that verdict based on the evidence available.**
+
+That last sentence is correct and is the whole finding. The evidence existed; we discarded it.
+
+**A hypothesis measured and rejected first.** The obvious suspect was
+`render.ts:339`'s `waitUntil: "networkidle"` never settling against a Next.js dev server's
+long-lived HMR connection. Measured here against Next **16.4.6**, the version
+`template-nextjs-ubuntu.ts` pins:
+
+| navigation | result |
+|---|---|
+| `networkidle`, warm | OK in **1142 ms** |
+| `domcontentloaded`, warm | OK in 451 ms |
+| `networkidle`, cold `.next` | OK in **672 ms** |
+
+Well inside the 12 s budget. A confident, plausible, wrong fix avoided by spending ten
+minutes on a probe. `devPort("nextjs")` was also checked and is correctly 3000.
+
+A second suspect — that the Next.js Ubuntu template never bakes Playwright — was also
+checked and rejected: `template-nextjs-ubuntu.ts` contains no Playwright lines, but it calls
+`createUbuntuBaseTemplate()`, which runs `COMMON_QA_COMMANDS`, which installs it.
+
+**Root cause: three places that throw away the reason.**
+
+1. `render.ts`'s per-route catch was `catch (err) { out.unreachable.push(route) }`. The
+   exception went nowhere. And that catch wrapped `goto`, three `page.evaluate` calls and two
+   layout passes, so a route that **opened fine** and then failed during inspection was
+   recorded as "unreachable" — a specific claim, and false.
+2. `out.fatal = String(err)` was written by the script and **never parsed**. A sweep that died
+   at `chromium.launch()` reported exactly as much as one that succeeded.
+3. `capturePreviewScreenshot` ran `try { await p.goto(...) } catch {}` and screenshotted
+   regardless — producing a blank tab shown to the user as *"what the app looked like when I
+   finished"*.
+
+**The likeliest concrete cause, found by reading rather than measuring.** `sandboxFrameworks`
+is an in-memory `Map`. It is empty after every restart of the backend process, while the
+sandbox keeps running in E2B and is later resumed. **Sixteen** call sites read it as
+`sandboxFrameworks.get(projectId) ?? "react"`, and `devPort("react")` is **5173** — but
+`nextjs` is `DEFAULT_BUILD_FRAMEWORK` and listens on **3000**. After a redeploy the checker
+therefore knocks on a port with nothing behind it, while the dev server logs `GET / 200`
+throughout, because the server is fine. The backend was redeployed twice that morning
+(08:12 and 08:36).
+
+Redis already holds the framework (`saveSandboxId` writes it) and exactly ONE path —
+resume-on-open, line 3106 — read it back, with a comment saying *"so the correct port
+(3000 vs 5173) is used after a server restart when the in-memory sandboxFrameworks map is
+empty."* Every other caller kept the raw fallback. `resolveFramework()` is that read, made
+available to all of them.
+
+**This is explicitly NOT confirmed as the cause of that build**, and it cannot be, because the
+reason was discarded. Both were fixed: the cause becomes visible next time, and the likeliest
+candidate is gone meanwhile.
+
+**The cheapest fix is the most valuable one.** A plain HTTP `fetch(base + "/")` before
+Chromium launches. It is the only measurement separating "nothing is listening on this port"
+from "the browser could not drive the page", the two have opposite remedies, and it costs
+nothing and works even when the browser is broken. The failure summary now says which, and on
+a dead port tells the model in words not to rewrite working files chasing infrastructure.
+
+**Second bug, same build: the Supabase migration.** The receipt read *"Tables: I could NOT
+create them in your Supabase. The reason it gave:
+`{"error":{"name":"ZodError", … "path":["project_id"] …}}`"*. `apply_migration` takes
+`project_id` from the MCP session's SCOPE, set by `buildSupabaseMcpUrl` only when a
+`projectRef` is held; unscoped, the server demands it in the arguments and answers with a raw
+ZodError. `connectSupabaseMcp` already refuses a connection with no project — its comment
+records the 2026-10-18 incident — but `user_mcp_connections` has **six** insert sites and the
+other five take a generic provider slug. The user connected Supabase through the `/mcp` OAuth
+door at 08:05 that morning, so no projectRef, so straight past the guard. Bite 23 verbatim:
+guard every caller, not the obvious one. The guard moved to `applySupabaseSchema`, the single
+point of use.
+
+**Verification.** `scripts/browser-failure-reason.test.ts`, 35 cases across the whole path:
+the script records, the parser keeps, the sentence the model reads names it. Seven canaries,
+all seven fired — reverting the catch, dropping the preflight, dropping the parser's reasons,
+restoring the `?? "react"` fallback, restoring the screenshot's silent catch, removing the
+Supabase guard, and blanding its wording.
+
+**One existing test went red on a correct change, for the third time this way.**
+`interactions.test.ts`'s "runtime passes routes as JSON file data" pinned the literal string
+`sandboxFrameworks.get(projectId) ?? "react"`, so removing that very bug failed the case. Its
+intent was "routes travel as JSON file input", which the change did not touch. Rewritten to
+assert the property, plus a new case that the port must NOT come from a bare react default —
+which canaries correctly. That is the same lesson as this morning's `self-tools.test.ts`
+landmark slice: **a test that describes where code sits goes red when correct code moves.**
+
 ## Two caps that both passed, and a request the provider rejected — 2026-12-08
 
 **Symptom.** Three identical failures in one workspace session:

@@ -273,6 +273,37 @@ function devPort(framework: FullstackFramework): number {
   return framework === "nextjs" || framework === "tanstack" ? 3000 : 5173;
 }
 
+/**
+ * The framework this project's sandbox is actually running, for choosing the
+ * port to drive a browser at.
+ *
+ * `sandboxFrameworks` is an in-memory Map, so it is EMPTY after every restart
+ * of this process while the sandbox itself keeps running in E2B and is later
+ * resumed. The old inline fallback was `?? "react"`, and `devPort("react")`
+ * is 5173 — so after a redeploy every browser check on a Next.js project,
+ * which is `DEFAULT_BUILD_FRAMEWORK` and listens on 3000, knocked on a port
+ * with nothing behind it. The dev server logs `GET / 200` the whole time,
+ * because it is fine; it is the checker that is looking in the wrong place.
+ *
+ * Redis already holds the answer — `saveSandboxId` writes it — and ONE path
+ * (resume-on-open) already read it back, with a comment saying exactly why.
+ * Every other caller kept the raw fallback. This is that one read, made
+ * available to all of them, so the next caller cannot reintroduce it.
+ *
+ * "react" remains the last resort, for a project Redis has never heard of.
+ */
+async function resolveFramework(projectId: string): Promise<FullstackFramework> {
+  const inMemory = sandboxFrameworks.get(projectId);
+  if (inMemory) return inMemory;
+  const persisted = await loadFramework(projectId);
+  if (persisted) {
+    // Repopulate, so the rest of this process's lifetime costs no Redis read.
+    sandboxFrameworks.set(projectId, persisted);
+    return persisted;
+  }
+  return "react";
+}
+
 /** Shell command that starts the dev server. */
 function devStartCommand(framework: FullstackFramework): string {
   switch (framework) {
@@ -1164,7 +1195,7 @@ export async function checkRender(
   try {
     const r = await runSandboxScriptWithJsonInput(
       sandbox, "lampcode-render.mjs", RENDER_SCRIPT,
-      { base: `http://localhost:${devPort(sandboxFrameworks.get(projectId) ?? "react")}`, routes, requireInitialContent, requireCollectionSurface }, 90_000,
+      { base: `http://localhost:${devPort(await resolveFramework(projectId))}`, routes, requireInitialContent, requireCollectionSurface }, 90_000,
     );
     const report = parseRenderReport(r.stdout);
     // Unparseable output means the pages were never actually looked at. Saying
@@ -1217,7 +1248,7 @@ export async function checkInteractions(
   try {
     const r = await runSandboxScriptWithJsonInput(
       sandbox, "lampcode-interact.mjs", INTERACTION_SCRIPT,
-      { base: `http://localhost:${devPort(sandboxFrameworks.get(projectId) ?? "react")}`, routes }, 90_000,
+      { base: `http://localhost:${devPort(await resolveFramework(projectId))}`, routes }, 90_000,
     );
     // The probe prints its findings, then — on a second line behind a marker —
     // what the app had persisted at the moment it finished clicking. Split
@@ -1281,7 +1312,7 @@ export async function captureStorage(projectId: string, route = "/"): Promise<St
   const sandbox = sandboxes.get(projectId);
   if (!sandbox) return EMPTY_STORAGE;
   try {
-    const framework = sandboxFrameworks.get(projectId) ?? "react";
+    const framework = await resolveFramework(projectId);
     const r = await runSandboxScriptWithJsonInput(
       sandbox, "lampcode-storage.mjs", STORAGE_SCRIPT,
       { base: `http://localhost:${devPort(framework)}`, route }, 60_000,
@@ -1317,7 +1348,7 @@ export async function runJourney(
     };
   }
   try {
-    const framework = sandboxFrameworks.get(projectId) ?? "react";
+    const framework = await resolveFramework(projectId);
     const r = await runSandboxScriptWithJsonInput(
       sandbox, "lampcode-journey.mjs", JOURNEY_SCRIPT,
       { base: `http://localhost:${devPort(framework)}`, steps }, 90_000,
@@ -1581,7 +1612,7 @@ export async function probeAuthorization(
   if (candidates.length === 0) return { findings: [], enforced: [], probed: 0 };
 
   try {
-    const framework = sandboxFrameworks.get(projectId) ?? "react";
+    const framework = await resolveFramework(projectId);
     const r = await runSandboxScriptWithJsonInput(
       sandbox,
       "lampcode-authz.mjs",
@@ -1622,7 +1653,7 @@ export async function fuzzInputs(
   if (targets.length === 0) return { findings: [], validated: [], probed: 0 };
 
   try {
-    const framework = sandboxFrameworks.get(projectId) ?? "react";
+    const framework = await resolveFramework(projectId);
     const r = await runSandboxScriptWithJsonInput(
       sandbox,
       "lampcode-fuzz.mjs",
@@ -2495,7 +2526,7 @@ export async function verifyBrowserRender(projectId: string): Promise<GateResult
   let stdout = "";
   try {
     const r = await sandbox.commands.run(
-      `${TOOLS_ENV} node ${TOOLS_DIR}/check-render.mjs http://localhost:${devPort(sandboxFrameworks.get(projectId) ?? "react")}`,
+      `${TOOLS_ENV} node ${TOOLS_DIR}/check-render.mjs http://localhost:${devPort(await resolveFramework(projectId))}`,
       { timeoutMs: 30_000 },
     );
     stdout = r.stdout;
@@ -3322,7 +3353,7 @@ export async function capturePreviewScreenshot(
   const sandbox = sandboxes.get(projectId);
   if (!sandbox) return null;
 
-  const framework = sandboxFrameworks.get(projectId) ?? "react";
+  const framework = await resolveFramework(projectId);
   const port = devPort(framework);
   const dimensions = viewport === "mobile"
     ? { width: 390, height: 844 }
@@ -3331,13 +3362,17 @@ export async function capturePreviewScreenshot(
 import { chromium } from "playwright";
 const b = await chromium.launch();
 const p = await b.newPage({ viewport: { width: ${dimensions.width}, height: ${dimensions.height} } });
+let navError = null;
 try {
   await p.goto("http://localhost:${port}", { waitUntil: "networkidle", timeout: 20000 });
-} catch {}
+} catch (err) {
+  navError = String(err && err.message ? err.message : err).slice(0, 300);
+}
 await p.waitForTimeout(1200);
 const buf = await p.screenshot({ type: "png" });
 await b.close();
-process.stdout.write("B64:" + buf.toString("base64"));
+if (navError) { process.stdout.write("NAVFAIL:" + navError); }
+else { process.stdout.write("B64:" + buf.toString("base64")); }
 `;
 
   try {
@@ -3346,6 +3381,19 @@ process.stdout.write("B64:" + buf.toString("base64"));
       `${TOOLS_ENV} node ${TOOLS_DIR}/lampcode-shot.mjs`,
       { timeoutMs: 45_000 },
     );
+    // A screenshot taken after a failed navigation is a picture of a blank
+    // tab, and it was being handed to the user captioned "what the app looked
+    // like when I finished". The script now refuses to encode one and says
+    // why instead; without this line the reason would be dropped here exactly
+    // as it was dropped in the render sweep.
+    const navFail = r.stdout.indexOf("NAVFAIL:");
+    if (navFail !== -1) {
+      logger.warn(
+        { projectId, framework, port, reason: r.stdout.slice(navFail + 8, navFail + 308).trim() },
+        "[e2b] preview screenshot: the browser could not open the dev server — no screenshot taken",
+      );
+      return null;
+    }
     const marker = r.stdout.indexOf("B64:");
     if (marker === -1) return null;
     const b64 = r.stdout.slice(marker + 4).trim();
