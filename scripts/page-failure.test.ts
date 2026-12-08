@@ -75,8 +75,12 @@ ok(
 )
 ok(
   'a layout issue is NOT named as a reason the page gate failed',
-  !routeFailureReasons(route({ ok: false, layoutIssues: ['horizontal overflow at 375px'] }))
-    .kinds.includes('layout'),
+  // Widened to `readonly string[]` on purpose: 'layout' is not a
+  // `PageFailureKind`, so the typed `.includes` is a compile error rather than
+  // a check. The assertion has to survive someone ADDING the kind, which is
+  // the exact regression it guards, so it compares strings.
+  !(routeFailureReasons(route({ ok: false, layoutIssues: ['horizontal overflow at 375px'] }))
+    .kinds as readonly string[]).includes('layout'),
 )
 // Advisory since 2026-12-07, so naming one here would be a false explanation:
 // layout no longer decides `ok`, and a row reading "the app does not open —
@@ -141,7 +145,9 @@ const summary: PageFailureSummary = summarisePageFailure(report({
 const card = buildChecksCard({
   checkPage: 'fail', checkTypes: 'pass', checkTests: 'none',
   turnsExhausted: false, budgetExhausted: false,
-  wiring: { deadHandlers: 0, bareButtons: 0, formsNoSubmit: 0, deadLinks: 0, missingEndpoints: 0, orphanEndpoints: 0, placeholders: 0, hardcodedDevHosts: 0, total: 0 },
+  // Only the five ENFORCED kinds belong here; `orphanEndpoints` and
+  // `placeholders` are advisory (bite 22) and are not part of ChecksInput.
+  wiring: { deadHandlers: 0, bareButtons: 0, formsNoSubmit: 0, deadLinks: 0, missingEndpoints: 0 },
   pageFailure: summary,
 })
 const opensRow = card.rows.find((r) => r.id === 'opens')
@@ -152,7 +158,9 @@ ok('and says what went wrong there', (opensRow?.detail ?? '').includes('rendered
 const genericCard = buildChecksCard({
   checkPage: 'fail', checkTypes: 'pass', checkTests: 'none',
   turnsExhausted: false, budgetExhausted: false,
-  wiring: { deadHandlers: 0, bareButtons: 0, formsNoSubmit: 0, deadLinks: 0, missingEndpoints: 0, orphanEndpoints: 0, placeholders: 0, hardcodedDevHosts: 0, total: 0 },
+  // Only the five ENFORCED kinds belong here; `orphanEndpoints` and
+  // `placeholders` are advisory (bite 22) and are not part of ChecksInput.
+  wiring: { deadHandlers: 0, bareButtons: 0, formsNoSubmit: 0, deadLinks: 0, missingEndpoints: 0 },
 })
 ok(
   'with no reason recorded the row keeps the generic wording rather than inventing one',
@@ -254,7 +262,7 @@ const layoutRow = layoutCard.rows.find((r) => r.id === 'layout')
 ok('a layout row appears on the card', layoutRow !== undefined)
 ok('it is a warn, not a fail', layoutRow?.status === 'warn')
 ok('the page gate is untouched by it', layoutCard.rows.find((r) => r.id === 'opens')?.status === 'pass')
-ok('the row names the route', layoutRow?.detail.includes('/users') === true)
+ok('the row names the route', layoutRow?.detail?.includes('/users') === true)
 ok(
   'no findings means no row — not a clean bill of health for a sweep that may not have run',
   buildChecksCard({
@@ -270,7 +278,7 @@ const twoFindings = buildChecksCard({
     { route: '/login', issues: ['the form fills the viewport width'] },
   ],
 }).rows.find((r) => r.id === 'layout')
-ok('a second route is counted rather than dropped', twoFindings?.detail.includes('1 more') === true)
+ok('a second route is counted rather than dropped', twoFindings?.detail?.includes('1 more') === true)
 
 // ── findings must survive a PASSING build's persistence ─────────────────────
 // `pageFailure` is deleted when the verdict is not "fail". Layout findings must

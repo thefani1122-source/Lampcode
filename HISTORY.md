@@ -7094,4 +7094,24 @@ the doctrine the whole codebase is built on, applied to the code and missed on i
 `npm run typecheck` is **red on committed main — 14 errors**, all in `scripts/*.test.ts`
 (`audit-repair`, `deploy-run`, `page-failure`, `page-gate-applies`). CI runs typecheck
 (`ci.yml:43`), so CI is red. Verified pre-existing by stashing: the error list is byte-identical
-before and after this change. Fixed in its own commit.
+before and after this change.
+
+Fixed in its own commit. None of the four causes was a real defect in `src/`, and that is the
+point — `npm test` runs through `tsx`, which transpiles without typechecking, so a suite can
+be green on code tsc rejects:
+
+* `audit-repair.test.ts` — its local `ok()` took two parameters while seven calls passed a
+  third. The arity was wrong, not the calls, so `detail` was added AND printed on failure; a
+  detail the runner swallows is bite 25 one level down.
+* `deploy-run.test.ts` — a fake finding used `name`, but `SecurityCheck` has `id`.
+* `page-failure.test.ts` — `'layout'` is not a `PageFailureKind`, which is exactly what the
+  case asserts, so the typed `.includes` could never compile; it now compares as
+  `readonly string[]`, which also keeps the assertion alive if someone adds the kind. And two
+  `wiring` literals carried the advisory counters `ChecksInput` does not take (bite 22).
+* `page-failure.test.ts` / `page-gate-applies.test.ts` — `row.detail` is optional, read with
+  `?.detail.includes` instead of `?.detail?.includes`.
+
+The lesson is about the gate, not the code: **`npm test` being green proves nothing about
+types.** CI runs typecheck and has been red since 2026-12-05, which means nobody read it. The
+cheap fix is to chain `tsc` into `npm test` so it cannot be skipped locally — not done here,
+because it changes the project's free gate and that is the owner's call.

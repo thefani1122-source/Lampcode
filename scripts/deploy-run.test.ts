@@ -58,7 +58,7 @@ function scanWithFinding(finding: Partial<SecurityCheck>) {
     ok: true as const,
     report: {
       checks: [
-        { name: "x", status: "fail", severity: "critical", message: "secret in source", ...finding },
+        { id: "x", status: "fail", severity: "critical", message: "secret in source", ...finding },
       ] as SecurityCheck[],
     } as never,
   });

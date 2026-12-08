@@ -31,10 +31,14 @@ import type { AcceptanceCriterion, CompletionAudit, CriterionVerdict } from "../
 
 let checks = 0;
 let failures = 0;
-function ok(name: string, condition: boolean): void {
+function ok(name: string, condition: boolean, detail?: string): void {
   checks++;
   if (condition) console.log(`✔ ${name}`);
-  else { failures++; console.error(`✘ ${name}`); }
+  // `detail` is PRINTED, not just accepted. Seven calls in this file already
+  // passed one and tsc rejected every one of them, so the arity was wrong, not
+  // the calls — and a detail the runner swallows is the "reason only a log can
+  // see" mistake from bite 25, one level down.
+  else { failures++; console.error(`✘ ${name}${detail ? `\n    ${detail}` : ""}`); }
 }
 
 const criterion = (id: string, text = `requirement ${id}`): AcceptanceCriterion =>

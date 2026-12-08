@@ -145,7 +145,7 @@ const naRow = buildChecksCard({
 }).rows.find((r) => r.id === 'opens')
 ok('a not-applicable page gate is not shown as a pass', naRow?.status !== 'pass')
 ok('nor as a failure', naRow?.status !== 'fail')
-ok('it says it does not apply', naRow?.detail.includes('does not apply') === true)
+ok('it says it does not apply', naRow?.detail?.includes('does not apply') === true)
 // "not checked" is a gap in the evidence and must keep reading like one.
 const neverRow = buildChecksCard({
   checkPage: 'never', checkTypes: 'pass', checkTests: 'none',
