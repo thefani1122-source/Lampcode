@@ -690,6 +690,15 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     comment match, an `aria-label` standing in for visible text, a colour checked where the
     product uses words, a `usageUsd:` that matched the log line instead of the database write,
     and an occurrence count that a doubled multiplier did not change.
+
+    **And the stripper itself can be the hole.** The usual one,
+    `src.replace(/\/\*[\s\S]*?\*\//g, "")`, **destroys `build.ts`**: the file carries prompt
+    text with glob patterns like `app/**/route.ts` in string literals, so a `/*` inside one
+    string pairs with a `*/` thousands of lines later and everything between is eaten.
+    Measured 2026-12-08: 361,155 chars became 118,054 and six source assertions went green
+    on code that had simply vanished. Strip comments LINE BY LINE — drop a line whose
+    trimmed form starts `//`, `/*` or `*` — and assert the stripped source is still roughly
+    the size of the original, not merely that stripping happened.
 28. **A nudge is only as safe as the applicability check behind it — and a missing column may
     mean the feature shipped after the row.** Two halves of the same 2026-12-08 work.
 
@@ -723,6 +732,34 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     missed on its own data. **Before reading a column as a finding, check the commit that
     added it against the row's date.** A `promptCache` key that is ABSENT means the row is
     older than the feature; `hitRatio: null` inside a present key is the real "not reported".
+
+29. **A repair that must return COMPLETE files has to be shown them, an absent file must
+    never be faked as empty, and a budget must cover the whole operation rather than its last
+    step.** Three findings from one build on 2026-12-08 (HISTORY has the logs).
+
+    * **Shown them.** The orphan/wiring branch of the syntax-and-orphan loop asked for "the
+      COMPLETE corrected file for whichever file(s) you change" while sending nothing but a
+      list of export names — and it dispatches with **no tools**, so the model could not go
+      and read them. It asked the USER to paste the file, into a dispatch no user can answer.
+      Its sibling syntax branch had always sent `f.code`. When two branches of one loop build
+      one prompt, diff them.
+    * **Never faked.** Four sites wrote `allFiles[p] ?? ""`, which fences an EMPTY block for a
+      path the record does not hold. A model shown an empty file does not conclude it was
+      withheld — it returns a complete replacement written from memory, and the real file is
+      gone. `repairFilesBlock` omits such a path and returns `null` when nothing is showable,
+      so the caller can skip the dispatch rather than pay for a prompt with no files in it.
+      Any arbitrary cap in a repair prompt (`.slice(0, 3)` against 32 broken imports) belongs
+      to the CONTEXT BUDGET, which then names what it could not fit.
+    * **The whole operation.** `E2B_PREVIEW_TIMEOUT_MS` was a flat 90 s covering boot, writes,
+      install and readiness, while `readyPollTimeoutMs` gives `next dev` 90 s for its cold
+      compile ALONE. `nextjs` is `DEFAULT_BUILD_FRAMEWORK`, so the default build's preview
+      could never come up — and since all three gates need a live sandbox, every gate on that
+      build read "not checked". `previewTimeoutMs(framework)` is 180 s / 90 s now, inside
+      `POST_BUILD_WAIT_MS`. **And a deadline the other side keeps must be told the budget:**
+      the client had two hard-coded `120_000` comparisons and the server sent nothing, so the
+      shorter one always won. `emitPreviewLoading` carries `timeoutMs`; the client honours
+      only a finite positive number, because a NaN deadline never fires (bite 26) and spins
+      for ever. Guarded on both sides, each naming the other.
 
 ## What makes this product different — and why it is currently invisible
 

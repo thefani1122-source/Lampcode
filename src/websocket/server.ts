@@ -222,7 +222,14 @@ export class WebSocketServer {
 
   // ── E2B preview events (fullstack builds) ───────────────────────────────────
 
-  emitPreviewLoading(sessionId: string, data: { sessionId: string }): void {
+  /**
+   * `timeoutMs` is the server's own budget for getting the preview up, so the
+   * client can show a deadline that matches reality instead of guessing. The
+   * client falls back to 120 s when it is absent, which was every emit until
+   * 2026-12-08 — so on Next.js the client gave up before the server had.
+   * Optional because the field is advisory: a client that ignores it still works.
+   */
+  emitPreviewLoading(sessionId: string, data: { sessionId: string; timeoutMs?: number }): void {
     this.emitToRoom(sessionId, "build:preview_loading", data);
   }
 

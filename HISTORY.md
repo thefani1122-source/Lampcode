@@ -15,6 +15,96 @@ below was measured on Kimi K3 via Modal, which this account can no longer reach.
 ---
 
 Commit this file at the repo root. Claude Code reads it automatically every session.
+## A repair that could not see its files, and a preview budgeted what its last step needs
+
+Two faults found on one real build, 2026-12-08 — session `f0f21940-2ec1-456c-8f00-bf8ccca1363e`,
+the first run of the `invoicing` eval task through the product UI. The same build also produced
+the first evidence that the gate nudge works, which is in its own entry.
+
+### (a) The wiring repair asked for files it had not sent
+
+The syntax-and-orphan loop has two branches. The syntax branch has always included `f.code` for
+every broken file. The orphan branch sent **only export names**:
+
+```
+These components are exported but never imported or rendered anywhere in the project …
+- AppShell (exported from components/AppShell.tsx)
+… Return the COMPLETE corrected file for whichever file(s) you change.
+```
+
+It dispatches with no tools, so the model could not go and read them. It did the only honest
+thing available and asked the **user** to paste `components/AppShell.tsx` — into a repair
+dispatch no user can answer. That is what the owner saw in the transcript as "hr tool pe keh rha
+hai verify nhai hoa, tool nhai mila".
+
+Three more holes in the same shape, found while fixing it:
+
+* **`allFiles[p] ?? ""` at four sites.** An absent path became an EMPTY fenced block. A model
+  shown ```` ```filename:src/App.tsx ```` with nothing in it does not conclude the file was
+  withheld — it concludes the file is empty and returns a complete replacement written from
+  memory, deleting the real one. The paths come from scans over a different record, so the miss
+  is not hypothetical.
+* **`.slice(0, 3)` on the broken-import repair.** All broken imports were named; three files
+  were shown. On the measured build there were 32.
+* **The orphan check built its whole-project record inline**, so the repair could not be handed
+  the snapshot the check had judged.
+
+The fix: `repairFilesBlock(all, paths)` in `src/verify/audit-repair.ts`, beside
+`formatFilesForRepair` so cases reach it without the server graph. It drops a path it has no
+content for rather than faking it, returns `null` when nothing is showable (so a caller can skip
+the dispatch instead of paying for a prompt with no files in it), and otherwise delegates to
+`formatFilesForRepair`, which keeps whole files only and NAMES what it omitted — the one property
+that stops a partial file coming back as a complete one. The orphan branch gets the hoisted
+`projectNow`, which stays `{}` when the check throws, exactly when `orphans` stays empty and the
+branch is skipped, so the two cannot disagree about what the model was shown.
+
+### (b) The preview was budgeted exactly what its last step needs
+
+`E2B_PREVIEW_TIMEOUT_MS` was a flat `90_000` covering sandbox boot + file writes + dependency
+install + readiness. `readyPollTimeoutMs` in `e2b-service.ts` gives `next dev` **90_000 for the
+cold compile alone** — its own comment says 45–90 s — and that poll only starts once everything
+before it is done. `DEFAULT_BUILD_FRAMEWORK` is `nextjs`, so **the default build's preview could
+not come up**:
+
+```
+E2B sandbox file write failed — falling back to createPreviewSandbox
+Fallback sandbox FAILED … createPreviewSandbox (fallback) exceeded 90000ms
+```
+
+After which `check_page`, `check_types` and the tests all read "not checked" — because all three
+need a live sandbox. The build did not fail; it simply had nothing left to measure, which is the
+expensive way to learn nothing.
+
+`previewTimeoutMs(framework)` now gives Next.js/TanStack 180 s and React/Vite 90 s, inside the
+`POST_BUILD_WAIT_MS` ceiling of 240 s. **The trade-off, stated plainly to the owner before
+building it:** a preview that is genuinely broken now takes longer to fail. That is worth it only
+because the alternative was a preview that could never succeed on the default framework.
+
+**Both halves had to ship together.** The client keeps its own deadline — two hard-coded
+`120_000` comparisons in the poll fallback — and the server had never sent one, so a backend
+budget the client does not hear about is the shorter of the two and raising it alone would have
+changed nothing the user can see. `emitPreviewLoading` now carries `timeoutMs`, every call site
+sends it, and `workspace.$projectId.tsx` reads it into `previewBudgetMsRef` with 120 s kept as
+the fallback for an older backend. The client accepts only a finite positive number: a garbled
+value becoming NaN would make `Date.now() - startedAt > NaN` always false and spin the spinner for
+ever on a preview that is never coming — the same shape as the `parseFloat` ceiling bug (bite 26).
+
+Guarded on both sides, each naming the other, because neither repository can read the other's
+source: `scripts/repair-context.test.ts` here, `scripts/preview-budget.test.tsx` there. 14
+canaries, all 14 fired.
+
+### The test that was wrong before the code was
+
+Writing the source assertions reproduced bite 27 exactly. The usual comment stripper —
+`src.replace(/\/\*[\s\S]*?\*\//g, "")` — **destroys `build.ts`**: it carries prompt text with
+glob patterns like `app/**/route.ts` in string literals, so a `/*` inside one string pairs with
+a `*/` thousands of lines later and everything between is eaten. Measured: 361,155 chars became
+118,054, and six assertions went green on code that had simply vanished. The stripper is
+line-based now, with a case asserting it does not eat code between two glob strings. Suspect the
+assertion before the code.
+
+---
+
 ## The turn cap stopped being the limit, and nobody had noticed
 
 Raising `QUERY_MAX_COST_USD` was the task. Checking the turn cap at the same

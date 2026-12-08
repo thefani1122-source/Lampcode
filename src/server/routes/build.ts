@@ -85,7 +85,7 @@ import { findArchitectureGaps, formatArchitectureGaps, type ArchitectureKind } f
 import { findFrameworkGaps, formatFrameworkGaps, tallyFrameworkGaps } from "../../verify/framework-rules.js";
 import { findPaymentGaps, formatPaymentGaps, tallyPaymentGaps } from "../../verify/payment-rules.js";
 import { pickRenderFixFiles } from "../../verify/render-fix-targets.js";
-import { auditRepairInstruction, describeRepair, formatFilesForRepair, judgeRepair, planAuditRepair, repairStatusLine, shouldCorrectTypes, typesDecideOutcome, whyNoRepair, MAX_REPAIR_BATCHES, type RepairOutcome, type RepairTypeCheck } from "../../verify/audit-repair.js";
+import { auditRepairInstruction, describeRepair, formatFilesForRepair, judgeRepair, repairFilesBlock, planAuditRepair, repairStatusLine, shouldCorrectTypes, typesDecideOutcome, whyNoRepair, MAX_REPAIR_BATCHES, type RepairOutcome, type RepairTypeCheck } from "../../verify/audit-repair.js";
 import { BuildEventRecorder } from "../build-events.js";
 import { projectOutcome } from "../../verify/outcome-projection.js";
 import {
@@ -266,7 +266,29 @@ function ws() {
 // indefinitely with no error, log, or preview URL, while the frontend just
 // gives up after its own 120s poll with a generic message. This race gives it
 // a deadline so a stall surfaces as a real, logged error instead.
-const E2B_PREVIEW_TIMEOUT_MS = 90_000;
+/**
+ * How long `createPreviewSandbox` may take, by framework.
+ *
+ * This was a flat 90_000, and on the DEFAULT framework that number could not
+ * be met. `readyPollTimeoutMs` in e2b-service.ts gives `next dev` NINETY
+ * SECONDS for its cold compile alone — its own comment says 45–90 s — and
+ * that poll only begins once the sandbox has booted, taken the project's
+ * files and installed its dependencies. The whole operation was therefore
+ * budgeted exactly what its LAST STEP needs, so a Next.js preview behaving
+ * entirely normally still timed out.
+ *
+ * Measured on a real build, 2026-12-08: `createPreviewSandbox (fallback)
+ * exceeded 90000ms`, after which check_page, check_types and the tests all
+ * read "not checked". The build did not fail — it simply had nothing left to
+ * measure, which is the expensive way to learn nothing.
+ *
+ * React/Vite keeps 90 s: its ready poll is 30 s and the number was always
+ * comfortable there. The ceiling above this is POST_BUILD_WAIT_MS (240 s), so
+ * the Next.js budget stays inside it with room for the rest of the phase.
+ */
+function previewTimeoutMs(framework: FullstackFramework): number {
+  return framework === "nextjs" || framework === "tanstack" ? 180_000 : 90_000;
+}
 
 /**
  * How long the database question waits before building without one.
@@ -1767,7 +1789,7 @@ export async function runFastBuild(
     }
     // All builds use E2B — emit loading immediately so the frontend switches to
     // E2BPreview and shows a spinner during code generation instead of blank screen.
-    server?.emitPreviewLoading(sessionId, { sessionId });
+    server?.emitPreviewLoading(sessionId, { sessionId, timeoutMs: previewTimeoutMs(fullstackFramework) });
 
     // ── Build task description ────────────────────────────────────────────
     // Priority: token-only > feature-addition > edit-existing > new build.
@@ -2790,6 +2812,11 @@ export async function runFastBuild(
       for (let attempt = 0; attempt <= MAX_FIX_ATTEMPTS; attempt++) {
         const errors = await validateSyntax(filesToWrite).catch(() => []);
         let orphans: OrphanExport[] = [];
+        // Hoisted out of the try below because the REPAIR needs the same
+        // snapshot the CHECK judged. It stays empty when the check throws,
+        // which is also when `orphans` stays empty and the branch is skipped,
+        // so the two can never disagree about what the model was shown.
+        let projectNow: Record<string, string> = {};
         try {
           // The orphan check needs the WHOLE project, not just this turn's
           // writes. On an edit filesToWrite holds only what changed, so a
@@ -2805,10 +2832,11 @@ export async function runFastBuild(
           //
           // validateSyntax stays on filesToWrite alone — only new code needs
           // checking, and re-parsing untouched files would be wasted work.
-          orphans = findOrphanExports({
+          projectNow = {
             ...currentProjectFiles(existingFiles, result.generatedFiles, new Set(result.deletedFiles)),
             ...Object.fromEntries(filesToWrite.map((f) => [f.path, f.code])),
-          });
+          };
+          orphans = findOrphanExports(projectNow);
         } catch {
           orphans = [];
         }
@@ -2863,10 +2891,24 @@ export async function runFastBuild(
           );
         }
         if (orphans.length > 0) {
+          // THE FILES, not just their names. This branch asked for "the
+          // COMPLETE corrected file for whichever file(s) you change" while
+          // sending nothing but a list of export names — and it dispatches
+          // with no tools, so the model cannot go and read them. Measured on a
+          // real build, 2026-12-08: it did the only honest thing left and asked
+          // the USER to paste the files, which the user cannot do into a repair
+          // dispatch. Its sibling branch above has always sent `f.code`.
+          //
+          // Which files it needs cannot be known in advance: wiring an orphan
+          // in means editing whatever parent renders it (App.tsx, a layout, a
+          // page), so it gets the project, budget-bounded by the same
+          // `formatFilesForRepair` the audit repair uses — whole files only,
+          // and the ones left out are NAMED so nothing is rewritten blind.
           descriptionParts.push(
             `These components are exported but never imported or rendered anywhere in the project — they exist but are not wired into the app:\n\n` +
               orphans.map((o) => `- ${o.name} (exported from ${o.path})`).join("\n") +
-              `\n\nWire each one in: edit the appropriate existing file (commonly App.tsx or a parent page/layout) to import and render it. Return the COMPLETE corrected file for whichever file(s) you change.`,
+              `\n\nWire each one in: edit the appropriate existing file (commonly App.tsx or a parent page/layout) to import and render it. Return the COMPLETE corrected file for whichever file(s) you change.` +
+              `\n\nThe project's current files:\n\n${formatFilesForRepair(projectNow)}`,
           );
         }
 const fixDescription = descriptionParts.join("\n\n---\n\n");
@@ -3653,7 +3695,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
             `${formatDataLayerGaps(before)}\n\n` +
             `Return the COMPLETE corrected file for EACH file you change (no diffs, no ` +
             `truncation):\n\n` +
-            included.map((p) => `\`\`\`filename:${p}\n${allFiles[p] ?? ""}\n\`\`\``).join("\n\n");
+            (repairFilesBlock(allFiles, included) ?? "");
 
           try {
             const fixResult = await dispatcher.dispatch({
@@ -3827,7 +3869,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
           `${formatWiringGaps(gaps)}\n\n` +
           `Return the COMPLETE corrected file for EACH file you change (no diffs, no ` +
           `truncation):\n\n` +
-          included.map((p) => `\`\`\`filename:${p}\n${allFiles[p] ?? ""}\n\`\`\``).join("\n\n");
+          (repairFilesBlock(allFiles, included) ?? "");
 
         try {
           const fixResult = await dispatcher.dispatch({
@@ -3937,10 +3979,12 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
                 description:
                   `${formatBrokenImports(broken)}\n\n` +
                   `Here is the file that imports them:\n\n` +
-                  [...new Set(broken.map((b) => b.path))]
-                    .slice(0, 3)
-                    .map((p) => `\`\`\`filename:${p}\n${allFiles[p] ?? ""}\n\`\`\``)
-                    .join("\n\n"),
+                  // Was `.slice(0, 3)`: an arbitrary three of however many
+                  // files carry broken imports, so on a build with 32 of them
+                  // the model was asked to fix all 32 while shown 3. The cap
+                  // belongs to the CONTEXT BUDGET, which repairFilesBlock
+                  // applies and then names what it could not fit.
+                  (repairFilesBlock(allFiles, [...new Set(broken.map((b) => b.path))]) ?? ""),
                 requirements: [
                   "WRITE the missing files. Each must export exactly the name it is imported by.",
                   "Build them from what the importing file expects of them — the props it passes " +
@@ -4075,7 +4119,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
                   `${formatDeadCode(dead)}\n\n` +
                   `Return the COMPLETE corrected file for EACH file you change (no diffs, no ` +
                   `truncation):\n\n` +
-                  paths.map((p) => `\`\`\`filename:${p}\n${allFiles[p] ?? ""}\n\`\`\``).join("\n\n"),
+                  (repairFilesBlock(allFiles, paths) ?? ""),
                 requirements: [
                   "Delete ONLY the symbols and imports named in the findings.",
                   "Do NOT delete anything else, do not rename, do not reformat, and do not " +
@@ -4924,6 +4968,13 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     };
 
     if (wantsE2BPreview) {
+      // Computed once and SENT to the client, because the client has its own
+      // deadline: it reads `timeoutMs` off build:preview_loading and only
+      // falls back to 120 s when the server says nothing — which, until now,
+      // it always did. A server budget the client does not know about is the
+      // shorter of the two, so raising it here alone would have changed
+      // nothing the user can see.
+      const previewBudgetMs = previewTimeoutMs(fullstackFramework);
       const sandboxAlreadyRunning = hasSandbox(projectId);
       if (sandboxAlreadyRunning) {
         // Live in this process — push files straight in (Vite HMR refreshes).
@@ -4942,13 +4993,13 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
             // Fall back to a full cold-start rather than surfacing an error to the user.
             console.warn(`[E2B] Sandbox file write FAILED for project=${projectId} — falling back to full sandbox creation:`, err instanceof Error ? err.message : err);
             logger.warn({ sessionId, projectId, err }, "E2B sandbox file write failed — falling back to createPreviewSandbox");
-            server?.emitPreviewLoading(sessionId, { sessionId });
+            server?.emitPreviewLoading(sessionId, { sessionId, timeoutMs: previewBudgetMs });
             return withTimeout(
               createPreviewSandbox(sessionId, projectId, fullstackFramework, allFiles, (line) => {
                 server?.emitToRoom(sessionId, "build:preview_log", { sessionId, line });
               }),
-              E2B_PREVIEW_TIMEOUT_MS,
-              `createPreviewSandbox (fallback) exceeded ${E2B_PREVIEW_TIMEOUT_MS}ms`,
+              previewBudgetMs,
+              `createPreviewSandbox (fallback) exceeded ${previewBudgetMs}ms`,
             )
               .then((url) => {
                 noteSuccessfulSandboxRefresh();
@@ -4966,7 +5017,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
         // Not live in-process — createPreviewSandbox resumes the paused
         // snapshot (or creates fresh for a brand-new fullstack build).
         console.log(`[E2B] Preview needed — queueing createPreviewSandbox for session=${sessionId} files=${Object.keys(allFiles).length} e2bKeyConfigured=${Boolean(config.E2B_API_KEY)}`);
-        server?.emitPreviewLoading(sessionId, { sessionId });
+        server?.emitPreviewLoading(sessionId, { sessionId, timeoutMs: previewBudgetMs });
         // Was setImmediate + void: the point was to let the main body run on
         // without waiting. The main body now waits on purpose, so the chain is
         // simply started and kept.
@@ -4976,8 +5027,8 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
             createPreviewSandbox(sessionId, projectId, fullstackFramework, allFiles, (line) => {
               server?.emitToRoom(sessionId, "build:preview_log", { sessionId, line });
             }),
-            E2B_PREVIEW_TIMEOUT_MS,
-            `createPreviewSandbox exceeded ${E2B_PREVIEW_TIMEOUT_MS}ms`,
+            previewBudgetMs,
+            `createPreviewSandbox exceeded ${previewBudgetMs}ms`,
           )
             .then((url) => {
               noteSuccessfulSandboxRefresh();

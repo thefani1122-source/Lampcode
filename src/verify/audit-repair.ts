@@ -145,6 +145,36 @@ export function formatFilesForRepair(files: Record<string, string>): string {
   return shown.join("\n\n") + tail;
 }
 
+/**
+ * The named files, for a repair that must return them COMPLETE.
+ *
+ * Exists because four call sites wrote `allFiles[p] ?? ""`, which hands the
+ * model an EMPTY fenced block for a path the record does not hold. A model
+ * shown `\`\`\`filename:src/App.tsx` with nothing in it does not conclude the
+ * file was withheld — it concludes the file is empty, and returns a complete
+ * replacement written from memory. That deletes the real file. The paths came
+ * from scans over a DIFFERENT record (a scan's own snapshot, or a path the scan
+ * reported from a file since deleted), so the miss is not hypothetical.
+ *
+ * A path with no content is therefore left out rather than faked, and the
+ * remainder goes through `formatFilesForRepair`, which keeps whole files only
+ * and NAMES what it had to omit. Returns `null` when nothing could be shown, so
+ * a caller can skip the dispatch instead of paying for a prompt with no files
+ * in it.
+ */
+export function repairFilesBlock(
+  all: Record<string, string>,
+  paths: readonly string[],
+): string | null {
+  const picked: Record<string, string> = {};
+  for (const p of paths) {
+    const content = all[p];
+    if (typeof content === "string" && content.length > 0) picked[p] = content;
+  }
+  if (Object.keys(picked).length === 0) return null;
+  return formatFilesForRepair(picked);
+}
+
 export type RepairOutcome = "kept" | "reverted-types" | "reverted-worse" | "no-files" | "not-attempted";
 
 /**
