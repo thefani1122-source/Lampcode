@@ -84,13 +84,24 @@ const RENDERABLE_SURFACE_RE =
  * a task may declare it produces no app and then write `src/App.tsx` anyway,
  * at which point the gate comes back on by itself. There is no moment after
  * which the gate is switched off for the rest of the build.
+ *
+ * Narrowed to the two fields the rule actually reads, so the tool loop can ask
+ * the SAME function at the point the model claims to be finished — without a
+ * cast and, more importantly, without a second copy of the rule. A duplicated
+ * gate is the kind where one copy gets the fix; `ToolExecutionContext` still
+ * satisfies this shape, so every existing caller is unchanged.
  */
-export function pageGateApplies(ctx: ToolExecutionContext): boolean {
+export interface PageGateInputs {
+  taskProducesApp?: boolean | undefined;
+  generatedFiles?: Record<string, string> | undefined;
+}
+
+export function pageGateApplies(ctx: PageGateInputs): boolean {
   if (ctx.taskProducesApp !== false) return true;
   return wroteRenderableSurface(ctx);
 }
 
-export function wroteRenderableSurface(ctx: ToolExecutionContext): boolean {
+export function wroteRenderableSurface(ctx: PageGateInputs): boolean {
   const written = ctx.generatedFiles;
   if (!written) return false;
   for (const path of Object.keys(written)) {

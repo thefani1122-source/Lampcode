@@ -271,9 +271,18 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
   `budgetExhausted: false` — while spending $1.26–$2.81 of the $3.00 ceiling, i.e. 42–94%.
   So **nothing is stopping a build any more except the model saying it is done**
   (`break; // model is done` in the tool loop). Raising the turn cap would change nothing;
-  it is not what ends these builds. Cost per round rose about 6× over the same period, which
-  is the thing actually worth watching, and `check_page: "fail"` on nearly all of those rows
-  means the model is declaring itself finished while the evidence says it is not.
+  it is not what ends these builds. `check_page: "fail"` on twelve of those fourteen rows
+  means the model is declaring itself finished while the evidence says it is not — which
+  2026-12-08's nudge (bite #28) is the bounded answer to.
+
+  **An earlier version of this note claimed "cost per round rose about 6×". Delete that
+  figure from your head: it was computed from the wrong column.** `usage_usd` is
+  `cumulativeCostUsd * USAGE_MARGIN_MULTIPLIER` for the WHOLE build — the plan, criteria
+  extraction, the completion audit, review and every repair dispatch, not just the loop's
+  rounds — so `usage_usd ÷ rounds` is not a per-round cost and no row holds one. What the
+  breakdown does say is that the audit is not the driver (`audit_usd` $0.00–$0.04) and that
+  the cost sits in the loop itself. A real per-round figure needs the dispatcher's own
+  per-round numbers, which nothing persists yet.
 - **`QUERY_MAX_COST_USD=0.50` — raised from 0.10 on 2026-12-08, on the owner's instruction.**
   The query path's ceiling (a question, a repo review, a deployment check). 0.10 was an inline
   literal nobody had measured, and this path never wrote `usage_usd`, so every query row from
@@ -681,6 +690,39 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     comment match, an `aria-label` standing in for visible text, a colour checked where the
     product uses words, a `usageUsd:` that matched the log line instead of the database write,
     and an occurrence count that a doubled multiplier did not change.
+28. **A nudge is only as safe as the applicability check behind it — and a missing column may
+    mean the feature shipped after the row.** Two halves of the same 2026-12-08 work.
+
+    The model runs `check_page` ITSELF, reads `"fail"`, and ends the turn anyway — on twelve
+    of the fourteen rows since 2026-11-10, none of which ran out of turns or money. So the
+    tool loop now hands the model its own verdict back, **once**, bounded by
+    `nudgedForUnfinishedGates`, exactly like the empty-answer nudge already at that `break`.
+    The tempting version — "the model may not finish while a gate is failing" — is unbounded,
+    and on a build the model cannot fix it spins to the $3.00 ceiling instead of stopping at
+    $1.26 while ending just as unverified, because `budgetExhausted` is already one of
+    `buildIncomplete`'s terms. Bounded beats forbidden when the downside is the owner's money.
+
+    What took the thought was the exemptions, in `unfinished-gates.ts`: a `"not-applicable"`
+    page (bite 23), any `"unavailable"` gate (it could not run, which the model cannot fix),
+    a `"none"` test verdict, and a stale **PASS** — `revalidateStaleGates` re-runs that one
+    server-side for free, so paying a round for it is paying for a free measurement. A stale
+    **FAIL** stays an objection, because revalidation only measures and nobody but the model
+    can fix. `check_types` and `run_tests` get **no never-run case at all**: there is no
+    applicability check for either and the Python path is real (bite 5), so "you never ran
+    check_types" would be a wrong instruction bought with real money. The page's never-run
+    case exists only because `pageGateApplies` guards it — and the dispatcher calls that one
+    function rather than copying it, which is why `PageGateInputs` was narrowed. **The mirror
+    of bite 25: a relaxation is only as trustworthy as the non-model check behind it, and a
+    nudge is only as safe as the applicability check behind it.**
+
+    The second half is a mistake made *while* measuring this. `build_outcome.promptCache` read
+    null on every row, which was read as "prompt caching is broken" — the lead the whole
+    headroom question was about to rest on. It shipped in `af1a81f` on 2026-12-06, so thirteen
+    of those fourteen rows **predate the field**. Null meant the measurement did not exist
+    yet. That is unknown-vs-none, the doctrine this file is built on, applied to the code and
+    missed on its own data. **Before reading a column as a finding, check the commit that
+    added it against the row's date.** A `promptCache` key that is ABSENT means the row is
+    older than the feature; `hitRatio: null` inside a present key is the real "not reported".
 
 ## What makes this product different — and why it is currently invisible
 

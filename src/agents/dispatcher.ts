@@ -34,6 +34,8 @@ import {
   type PageGateOutcome,
   type TestGateOutcome,
 } from "./tools.js";
+import { pageGateApplies } from "./tools/shared.js";
+import { unfinishedGates, gateNudgeMessage } from "./unfinished-gates.js";
 import {
   classifyMcpServers,
   buildWriteProxyDefinitions,
@@ -813,6 +815,11 @@ export class AgentDispatcher {
     // bare "Done." instead of the repos list the model had just gathered
     // (production, 2026-11-04). Nudge once, never loop on it.
     let nudgedForEmptyAnswer = false;
+    // One nudge per dispatch, for the same reason as the one above: a model
+    // that ignores the first will ignore the second, and the loop must not be
+    // able to spend the cost ceiling arguing with itself. See
+    // `unfinished-gates.ts` for why bounded beats forbidden here.
+    let nudgedForUnfinishedGates = false;
     // Guarded: an event sink must never be able to fail a build.
     const emitEvent = (event: BuildEvent): void => {
       if (!options.onEvent) return;
@@ -1030,6 +1037,45 @@ export class AgentDispatcher {
               "Your last turn ended without any written output. Write your answer to the user now: report what you found or did, in plain markdown. Do not call more tools unless something is genuinely still missing.",
           });
           continue;
+        }
+
+        // The model ran a gate itself, read the failure, and ended the turn
+        // anyway — `checkPage: "fail"` on twelve of the fourteen builds since
+        // 2026-11-10, none of which hit the turn cap or the cost ceiling. So
+        // hand it its own verdict back, ONCE. What is and is not an objection
+        // (and why unbounded refusal would be worse) is in unfinished-gates.ts.
+        if (round < maxRounds && !nudgedForUnfinishedGates && enableTools) {
+          const objections = unfinishedGates(gateResults, {
+            // The same single rule the tools use, not a copy of it.
+            pageApplies: pageGateApplies({
+              taskProducesApp: options.taskProducesApp,
+              generatedFiles,
+            }),
+            wrote: Object.keys(generatedFiles).length > 0,
+          });
+          const nudge = gateNudgeMessage(objections, gateResults.pageFailure);
+          if (nudge) {
+            nudgedForUnfinishedGates = true;
+            logger.warn(
+              {
+                sessionId,
+                agentType,
+                round,
+                gates: objections.map((g) => `${g.gate}:${g.state}`).join(","),
+              },
+              "Tool loop: the model finished while a gate it ran disagrees — nudging once",
+            );
+            messages.push({
+              role: "assistant",
+              // Same reason as the pseudo-tool correction above: the model's
+              // own turn goes back with its thinking tags intact, and without
+              // it the nudge would be a second consecutive user message
+              // arguing with a claim that is no longer in the conversation.
+              content: streamResult.historyText || streamResult.content || "(no output)",
+            });
+            messages.push({ role: "user", content: nudge });
+            continue;
+          }
         }
         break; // model is done — this round's content is final
       }

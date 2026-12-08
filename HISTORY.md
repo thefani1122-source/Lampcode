@@ -7018,3 +7018,80 @@ from silently promoting an older one's. A row carrying only a tool NAME is still
 `github_query` in a prompt is not evidence, it is noise shaped like evidence.
 
 47 cases in `scripts/query-history.test.ts`, six canaries.
+
+
+## 2026-12-08 — the model finishes while its own gate says no, and two of my own numbers were wrong
+
+### What was asked, and the honest answer
+
+The owner asked for the gate verdict to be fed back into the agentic loop *if it was better
+for them*. It is, but **not in the shape first proposed.** "The model may not say it is done
+while a gate is failing" is unbounded, and the arithmetic kills it: the eight builds from
+2026-11-29 to 2026-12-06 already spend 42-94% of the $3.00 ceiling and stop voluntarily, so
+forcing rounds on the expensive ones moves the stop reason from `break; // model is done` to
+`budgetExhausted` — more money, the same unverified result, and no better verdict either,
+because `budgetExhausted` is already one of `buildIncomplete`'s terms.
+
+What is worth doing is **one** nudge, bounded by a flag, which is the pattern already sitting
+at that exact `break` for an empty answer (`nudgedForEmptyAnswer`).
+
+### The finding that made it worth doing at all
+
+`gateResults.checkPage` is written by the model's OWN `check_page` tool call
+(`dispatcher.ts:1146`), not by a later server-side sweep. `checkRender` is called in
+`build.ts` only inside `revalidateStaleGates`. So on the twelve of fourteen rows reading
+`checkPage: "fail"`, the model ran the gate, read the failure, and ended the turn. This was
+never a model that lacked the information.
+
+Also checked and deliberately NOT changed: `buildIncomplete` already contains
+`pageUnverified` and `gatesFailed`, so those builds already record `completed`, not
+`success`. The product was not lying about them. This change buys a better APP, not a more
+honest verdict — worth stating, because "make it honest" would have been the wrong
+justification and would have invited a much bigger change.
+
+### The exemptions are the hard part
+
+Each is one line and each costs a paid round of the owner's money if it goes missing, so each
+has a case written to go red when the exemption is removed:
+
+* A `"not-applicable"` page gate (bite 23's third state).
+* Any gate reading `"unavailable"` — it could not run, which the model cannot fix.
+* `"none"` tests: no suite is a verdict, not a failure.
+* A stale **PASS**. `revalidateStaleGates` re-runs exactly those server-side at no model
+  cost, so nudging is paying for a free measurement. A stale **FAIL** stays an objection,
+  because revalidation only measures.
+* `check_types` and `run_tests` get **no never-run case**. There is no applicability check
+  for either and the Python path is real, so "you never ran check_types" would be a wrong
+  instruction on exactly the builds that are fine. The page's never-run case exists only
+  because `pageGateApplies` guards it — and that is the one hole nothing else fills, since
+  `revalidateStaleGates` only re-runs a gate whose staleness counter is above zero and
+  staleness requires a prior verdict.
+
+`pageGateApplies` is **called**, not copied: `PageGateInputs` narrows its parameter to the
+two fields the rule reads so the tool loop can ask the same function. A duplicated gate is the
+kind where one copy gets the fix.
+
+34 cases in `scripts/unfinished-gates.test.ts`, **11 canaries, all 11 fired first time** —
+against five of twenty-five silent on 2026-12-07.
+
+### Two corrections to my own earlier claims
+
+**"Cost per round rose about 6x" was computed from the wrong column** and had already been
+written into CLAUDE.md, HISTORY.md and commit `1f72264`. `usage_usd` is
+`cumulativeCostUsd * USAGE_MARGIN_MULTIPLIER` for the whole build — plan, criteria
+extraction, audit, review and every repair dispatch — so `usage_usd / rounds` is not a
+per-round cost and no row holds one. What the breakdown does support: `audit_usd` is
+$0.00-$0.04, so the audit is not the driver, and the cost sits in the loop.
+
+**"promptCache is null everywhere, so caching is broken" was unknown-vs-none, on my own
+data.** `prompt-cache.ts` shipped in `af1a81f` on 2026-12-06; thirteen of the fourteen rows
+predate the field. An ABSENT `promptCache` key means the row is older than the feature, and
+only `hitRatio: null` inside a present key means "the provider did not report it". This is
+the doctrine the whole codebase is built on, applied to the code and missed on its own rows.
+
+### Found in passing, not fixed here
+
+`npm run typecheck` is **red on committed main — 14 errors**, all in `scripts/*.test.ts`
+(`audit-repair`, `deploy-run`, `page-failure`, `page-gate-applies`). CI runs typecheck
+(`ci.yml:43`), so CI is red. Verified pre-existing by stashing: the error list is byte-identical
+before and after this change. Fixed in its own commit.
