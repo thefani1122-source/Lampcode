@@ -348,9 +348,36 @@ export const config = _env as Omit<typeof _env, (typeof REQUIRED_VARS)[number]> 
 
 export type Config = typeof config;
 
-// Origins allowed to make credentialed requests.
+/**
+ * Origins allowed to make credentialed requests. Matched EXACTLY — by
+ * `index.ts`'s `ALLOWED_ORIGINS.includes(origin)` and by Socket.IO
+ * (`websocket/server.ts`), so `https://lampcode.dev` and
+ * `https://www.lampcode.dev` are two different entries and a trailing slash is
+ * a third thing again.
+ *
+ * The product's own domains are listed here rather than left to the two
+ * environment variables below, because the failure is silent and total: an
+ * origin that is not on this list has EVERY api call rejected by the browser,
+ * with nothing in the product's UI to say why — only a CORS line in DevTools.
+ * On 2026-12-08 the frontend moved to www.lampcode.dev while Railway still had
+ * neither variable set, and the site could not reach its backend at all. One
+ * typo in one variable reproduces that exactly, so the domains do not depend
+ * on a variable being right.
+ *
+ * `www.lampcode.dev` is the PRODUCTION domain and the apex 308-redirects to
+ * it; the apex is here anyway, so removing that redirect later cannot break
+ * anything. The vercel.app domain stays until it is retired — Vercel keeps
+ * serving it whatever custom domains exist.
+ *
+ * FRONTEND_ORIGIN and FRONTEND_URL remain, and still matter: they are how a
+ * preview deployment, a staging host or a future domain gets in without a code
+ * change, and FRONTEND_URL additionally decides where the MCP OAuth flow
+ * returns the user (`routes/integrations.ts`).
+ */
 const isDev = NODE_ENV !== "production";
 export const ALLOWED_ORIGINS = [
+  "https://www.lampcode.dev",
+  "https://lampcode.dev",
   "https://lampcode-production.up.railway.app",
   "https://vibe-coder-suite.vercel.app",
   ...(isDev ? ["http://localhost:3000", "http://localhost:5173"] : []),

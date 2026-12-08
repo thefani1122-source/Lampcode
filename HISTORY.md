@@ -15,6 +15,43 @@ below was measured on Kimi K3 via Modal, which this account can no longer reach.
 ---
 
 Commit this file at the repo root. Claude Code reads it automatically every session.
+
+## The product's own domain could not reach its own backend
+
+On 2026-12-08 the frontend moved from `vibe-coder-suite.vercel.app` to `www.lampcode.dev`
+(Vercel's Production domain; the apex `lampcode.dev` 308-redirects to it). `ALLOWED_ORIGINS` in
+`src/server/config.ts` listed neither, and Railway had **neither** `FRONTEND_ORIGIN` nor
+`FRONTEND_URL` set, so every API call from the new domain was rejected by the browser's CORS
+check and every Socket.IO connection with it (`websocket/server.ts` reads the same array).
+
+The shape of that failure is why the domains are now hardcoded rather than left to a variable.
+It is **silent and total**: the page loads, nothing works, and the product has nothing in its UI
+to say why — the only evidence is a CORS line in DevTools. One typo in one environment variable
+on one host reproduces it exactly. Matching is `ALLOWED_ORIGINS.includes(origin)`, i.e. exact
+string equality, so `https://lampcode.dev` and `https://www.lampcode.dev` are two entries and a
+trailing slash is a third thing again. Both are listed, so retiring the apex redirect later
+cannot break anything, and the vercel.app domain stays because Vercel keeps serving it whatever
+custom domains exist.
+
+`FRONTEND_ORIGIN` / `FRONTEND_URL` are kept, and still matter: they are how a preview
+deployment, a staging host or a future domain gets in without a code change, and
+`FRONTEND_URL` is also read where the MCP OAuth flow decides where to send the user back.
+
+`scripts/allowed-origins.test.ts` imports the real array and matches origins the way the
+middleware does, rather than reading source text. It asserts both lampcode.dev origins are
+allowed **with both variables unset** — the condition that failed in production — and, in the
+other direction, that a lookalike (`lampcode.dev.evil.com`), a prefix (`notlampcode.dev`), a
+sibling subdomain, plain `http://`, a trailing slash and an empty origin are all rejected; that
+no entry is duplicated and no wildcard ever reaches the list (`credentials: true` plus a
+wildcard is every origin with the user's session); and that both consumers read this one array
+instead of building a list of their own. Seven canaries, all fired: dropping either domain,
+pointing the HTTP matcher at `endsWith("lampcode.dev")`, giving Socket.IO its own list, a
+wildcard entry, a trailing-slash entry and a duplicate.
+
+`TYPECHECK=0 TEST=0 BUILD=0`, zero `✘`, the chain reached `brain-snapshot.test.ts`.
+
+---
+
 ## The test runner was hung by a Redis timer, and the fix was one place not fifty-eight
 
 `prompt-composition.test.ts` printed "All prompt-composition tests passed" on 2026-12-08 and
