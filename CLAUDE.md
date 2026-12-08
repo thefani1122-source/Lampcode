@@ -812,6 +812,38 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     reading source. The second direction is the one that matters: the cheap way to pass the
     first is to stop validating at all.
 
+31. **Two correct per-category limits still overflow the ONE limit the provider enforces.**
+    2026-12-08, reported from the product: three identical `HTTP 400: Invalid 'tools': array too
+    long. Expected an array with maximum length 128, but got an array with length 159`. Nothing
+    was broken in the sense of a wrong value — `MAX_MCP_TOOLS = 80` was being honoured, twice.
+
+    That is the bug. `capMcpTools` is called **once per category** in `dispatcher.ts` — once for
+    the write proxies, once for the reads — so MCP alone could send 160 while both caps passed.
+    Then `REST_WRITE_DEFS`, `GITHUB_WRITE_DEFS` and `VERCEL_WRITE_DEFS` are appended **after**
+    that cap, outside it. And nothing ever counted the NATIVE tools at all: `TOOL_DEFINITIONS`
+    (12) + `AGENTIC_BUILD_TOOLS` (39) = 51, plus `SELF_AUTHORED_TOOLS` (3) = **54** with
+    `SELF_TOOLS_ENABLED`, which production sets. 54 native + 105 MCP = the 159 the provider saw.
+    **A per-category cap cannot bound a total**, and the provider counts the array it is handed.
+
+    `fitToolBudget` (`mcp-relevance.ts`) now decides the whole array once, against
+    `LLM_MAX_TOOLS` (default **128**, the measured Azure number). The order is not arbitrary:
+
+    * **Natives are never traded away.** They are what the harness IS — drop `write_files` to
+      make room for a connected server's 40th tool and the build cannot build. MCP gets
+      `max - natives` and the existing relevance ranking spends it.
+    * **Natives over the ceiling are returned WHOLE, with `nativeOverflow` set and logged at
+      error.** Truncating them would turn a configuration problem into an invented failure
+      somewhere else; the provider's own 400 naming the real number is the better outcome.
+      Same doctrine as bite 29's "an absent file must never be faked as empty".
+    * **Duplicate names are dropped native-first**, because a provider rejects a duplicated
+      tool name too, and the native copy is the one with a working implementation behind it.
+
+    Two things worth keeping in view. The limit is **per provider**, not universal — Anthropic
+    allows more, so the env var exists to be RAISED there rather than lowered here. And Vercel's
+    MCP contributed **zero** of those 159 tools because it was failing with `transport_error`:
+    the overflow was measured on a *degraded* connection, and reconnecting it would have made
+    the number worse, not better. A limit discovered while a dependency is down is a floor.
+
 ## What makes this product different — and why it is currently invisible
 
 The build loop is table stakes; every competitor has one, on better models. Three things here

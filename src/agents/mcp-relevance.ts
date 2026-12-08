@@ -153,3 +153,79 @@ export function capMcpTools(
 
   return { kept: scored.slice(0, max).map((s) => s.d), omitted: defs.length - max };
 }
+
+/**
+ * The provider's hard ceiling on how many tool definitions one request may
+ * carry.
+ *
+ * MEASURED 2026-12-08, from the product, three rounds in a row:
+ *
+ *     HTTP 400: Invalid 'tools': array too long. Expected an array with
+ *     maximum length 128, but got an array with length 159 instead.
+ *     code: "array_above_max_length"
+ *
+ * `MAX_MCP_TOOLS` above is a ceiling PER CATEGORY and `capMcpTools` is called
+ * twice — once for write proxies, once for reads — so MCP alone could send
+ * 160, and more write definitions are appended AFTER that cap (`REST_WRITE_DEFS`,
+ * `GITHUB_WRITE_DEFS`, `VERCEL_WRITE_DEFS`). Nothing anywhere added the native
+ * tools to the total. The native floor is 51 (12 + 39) and 54 with
+ * `SELF_TOOLS_ENABLED`, which is what production runs, so the budget left for
+ * MCP is 74 — not the 160 the per-category caps allow.
+ *
+ * This is the same disease as bite #29: a budget that covers one step instead
+ * of the whole operation. Two correct per-part limits still overflow the one
+ * limit that is actually enforced, and the provider enforces it on the TOTAL.
+ */
+export const PROVIDER_MAX_TOOLS = 128;
+
+/**
+ * Fit the round's tool definitions into the provider's ceiling.
+ *
+ * NATIVE TOOLS ARE NEVER DROPPED. They are what the build is made of —
+ * `write_files`, `check_page`, `edit_file` — and a build missing one of them
+ * does not degrade, it fails while looking like a model problem. So the budget
+ * is spent on natives first and MCP gets what is left, ranked by the same
+ * relevance scoring `capMcpTools` already uses.
+ *
+ * If the natives ALONE exceed the ceiling, they are still returned whole and
+ * `nativeOverflow` says by how much. Truncating them would turn a loud,
+ * explainable 400 into a build that fails later for an invented reason; the
+ * caller logs the overflow so the cause is named either way.
+ *
+ * Duplicate names are dropped, native first, because a repeated tool name is
+ * itself invalid to the provider and would spend budget twice on one tool.
+ */
+export function fitToolBudget(
+  prompt: string,
+  native: readonly ToolDefinition[],
+  mcp: readonly ToolDefinition[],
+  max: number = PROVIDER_MAX_TOOLS,
+): { tools: ToolDefinition[]; omitted: number; duplicates: number; nativeOverflow: number } {
+  const seen = new Set<string>();
+  const keptNative: ToolDefinition[] = [];
+  for (const d of native) {
+    if (seen.has(d.name)) continue;
+    seen.add(d.name);
+    keptNative.push(d);
+  }
+  const uniqueMcp: ToolDefinition[] = [];
+  for (const d of mcp) {
+    if (seen.has(d.name)) continue;
+    seen.add(d.name);
+    uniqueMcp.push(d);
+  }
+  const duplicates = native.length + mcp.length - keptNative.length - uniqueMcp.length;
+
+  const budget = max - keptNative.length;
+  if (budget <= 0) {
+    return {
+      tools: keptNative,
+      omitted: uniqueMcp.length,
+      duplicates,
+      nativeOverflow: Math.max(0, keptNative.length - max),
+    };
+  }
+
+  const { kept, omitted } = capMcpTools(prompt, uniqueMcp, budget);
+  return { tools: [...keptNative, ...kept], omitted, duplicates, nativeOverflow: 0 };
+}

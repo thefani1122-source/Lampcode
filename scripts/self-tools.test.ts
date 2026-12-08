@@ -504,10 +504,16 @@ const parsed = (over: Record<string, unknown> = {}): ToolManifest => {
      /agenticBuild && config\.SELF_TOOLS_ENABLED \? SELF_AUTHORED_TOOLS/.test(disp));
   // Proximity is not nesting: the two branches sit a few hundred characters
   // apart, so a distance-based regex matched the ELSE branch and read as a
-  // failure. Cut the queryMode branch out and look inside it instead.
-  const queryBranch = disp.slice(disp.indexOf("options.queryMode"), disp.indexOf('"code_review_query"'));
+  // failure. The next version sliced between two landmarks — the first
+  // `options.queryMode` and `"code_review_query"` — which was no better: it
+  // described where the code SAT rather than what it DID, and on 2026-12-08 it
+  // went red when the tool assembly was hoisted above the budget check without
+  // any change in behaviour. Assert the property instead: every use of these
+  // tools anywhere in the dispatcher is guarded by the flag AND the agentic
+  // path, so no branch — queryMode or a new one — can reach them unguarded.
+  const dispUses = disp.split("\n").filter((l) => l.includes("SELF_AUTHORED_TOOLS") && !/^\s*SELF_AUTHORED_TOOLS,$/.test(l));
   ok("a code review is never offered a tool-authoring tool",
-     queryBranch.length > 0 && !queryBranch.includes("SELF_AUTHORED_TOOLS"),
+     dispUses.length > 0 && dispUses.every((l) => l.includes("agenticBuild && config.SELF_TOOLS_ENABLED ? SELF_AUTHORED_TOOLS")),
      "a review that can write and run its own tools is not a review");
 
   const h = readFileSync("src/agents/tools/self-tools.ts", "utf-8");

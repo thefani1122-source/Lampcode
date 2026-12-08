@@ -194,6 +194,12 @@ const envSchema = z.object({
   // rejected outright or silently clamped — neither of which announces itself.
   // Default stays 16000 so nothing changes for the models already in use.
   LLM_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(16_000),
+  // How many tool definitions one request may carry. Azure/OpenAI rejects more
+  // than 128 outright — measured 2026-12-08, HTTP 400 `array_above_max_length`
+  // on a 159-tool request — and the limit is on the TOTAL, not per category.
+  // The default is the measured Azure number because that is the route in use;
+  // Anthropic allows more, so raise it there rather than lowering it here.
+  LLM_MAX_TOOLS: z.coerce.number().int().min(1).default(128),
   // Multiplier applied to real per-dispatch costUsd to produce the billed
   // usage_usd amount. Covers real profit margin AND infra cost costUsd
   // doesn't capture (E2B sandbox compute, Railway hosting, Redis, bandwidth —

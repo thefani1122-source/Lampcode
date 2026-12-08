@@ -42,7 +42,7 @@ import {
   buildReadToolDefinitions,
   type WriteProxyRegistry,
 } from "./mcp-tool-classifier.js";
-import { capMcpTools } from "./mcp-relevance.js";
+import { capMcpTools, fitToolBudget } from "./mcp-relevance.js";
 import { ToolDisclosure } from "./tool-disclosure.js";
 import { ContextCompactor } from "./context-compactor.js";
 import { summarisePromptCache, type PromptCacheSummary } from "./prompt-cache.js";
@@ -850,34 +850,71 @@ export class AgentDispatcher {
       }
       roundsUsed = round;
       emitEvent({ type: "turn/start", round });
+
+      // Every round's tool list goes through ONE budget, because the provider
+      // enforces one: Azure/OpenAI rejects a `tools` array longer than 128
+      // (measured 2026-12-08, HTTP 400 array_above_max_length at 159). The
+      // per-category MCP caps above cannot see each other or the native tools,
+      // so they were two correct limits adding up to an impossible total — and
+      // more write definitions are appended after them. Native tools are never
+      // the thing to drop; MCP spends what is left, ranked by relevance.
+      const nativeDefs = options.queryMode
+        ? [...TOOL_DEFINITIONS, ...AGENTIC_BUILD_TOOLS]
+        // Self-authored tools ride with the agentic path and only with the
+        // flag on: they are useless without a sandbox to test in, and they
+        // cost model turns, so a build that is not driving its own tools
+        // should not be offered them. Never in queryMode — a code review
+        // has no business writing a tool.
+        : [
+            ...TOOL_DEFINITIONS,
+            ...(agenticBuild ? AGENTIC_BUILD_TOOLS : []),
+            ...(agenticBuild && config.SELF_TOOLS_ENABLED ? SELF_AUTHORED_TOOLS : []),
+          ];
+      const mcpDefs = options.queryMode ? readToolDefs : [...writeProxyDefs, ...readToolDefs];
+
+      let roundTools: typeof TOOL_DEFINITIONS | undefined;
+      let toolBudget: ReturnType<typeof fitToolBudget> | undefined;
+      if (enableTools) {
+        // queryMode's task filter runs FIRST — it decides what a code review is
+        // allowed to see at all, which is a narrower question than what fits —
+        // and the budget then applies to whatever survived it.
+        const mcpNames = new Set(mcpDefs.map((t) => t.name));
+        const offered = options.queryMode
+          ? ToolDisclosure.filterForTask(
+              [...nativeDefs, ...mcpDefs],
+              "code_review_query",
+              mcpDefs.map((tool) => tool.name),
+            )
+          : [...nativeDefs, ...mcpDefs];
+        toolBudget = fitToolBudget(
+          options.userPrompt ?? "",
+          offered.filter((t) => !mcpNames.has(t.name)),
+          offered.filter((t) => mcpNames.has(t.name)),
+          config.LLM_MAX_TOOLS,
+        );
+        roundTools = toolBudget.tools;
+        if (toolBudget.nativeOverflow > 0) {
+          // Not recoverable here, and truncating the build's own tools would
+          // hide the cause behind an invented failure. Name it instead.
+          logger.error(
+            { sessionId, agentType, max: config.LLM_MAX_TOOLS, nativeTools: nativeDefs.length, overflow: toolBudget.nativeOverflow },
+            "[tools] native tool definitions alone exceed LLM_MAX_TOOLS — the provider will reject this request",
+          );
+        }
+        if (toolBudget.omitted > 0 || toolBudget.duplicates > 0) {
+          mcpToolsOmitted += toolBudget.omitted;
+          logger.info(
+            { sessionId, agentType, round, sent: roundTools.length, max: config.LLM_MAX_TOOLS, omitted: toolBudget.omitted, duplicates: toolBudget.duplicates },
+            "[tools] trimmed to the provider's tool ceiling",
+          );
+        }
+      }
+
       const gatewayRequest = {
         model,
         ...(routed.usedSmall ? { modelOverride: routed.model } : {}),
         messages, maxTokens, thinkingBudget,
-        tools: enableTools
-          ? options.queryMode
-            ? ToolDisclosure.filterForTask(
-                [
-                  ...TOOL_DEFINITIONS,
-                  ...AGENTIC_BUILD_TOOLS,
-                  ...readToolDefs,
-                ],
-                "code_review_query",
-                readToolDefs.map((tool) => tool.name),
-              )
-            // Self-authored tools ride with the agentic path and only with the
-            // flag on: they are useless without a sandbox to test in, and they
-            // cost model turns, so a build that is not driving its own tools
-            // should not be offered them. Never in queryMode — a code review
-            // has no business writing a tool.
-            : [
-                ...TOOL_DEFINITIONS,
-                ...writeProxyDefs,
-                ...readToolDefs,
-                ...(agenticBuild ? AGENTIC_BUILD_TOOLS : []),
-                ...(agenticBuild && config.SELF_TOOLS_ENABLED ? SELF_AUTHORED_TOOLS : []),
-              ]
-          : undefined,
+        tools: roundTools,
       };
       // What the model was ACTUALLY offered this round. Three different models
       // have now returned zero tool calls with tools supposedly in the request,

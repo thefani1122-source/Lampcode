@@ -16,6 +16,93 @@ below was measured on Kimi K3 via Modal, which this account can no longer reach.
 
 Commit this file at the repo root. Claude Code reads it automatically every session.
 
+## Two caps that both passed, and a request the provider rejected — 2026-12-08
+
+**Symptom.** Three identical failures in one workspace session:
+`HTTP 400: Invalid 'tools': array too long. Expected an array with maximum length 128, but got
+an array with length 159 instead.` Alongside it, a toast: *"Your connected vercel integration
+could not be reached … (transport_error). Reconnect it and try again."*
+
+**The numbers, counted from source text** (not by importing `src/agents/tools.js`, which hangs
+outside the server process — bite #9; a regex on `^    name: "` inside each array is what gave
+these):
+
+| array | count |
+|---|---|
+| `TOOL_DEFINITIONS` | 12 |
+| `AGENTIC_BUILD_TOOLS` | 39 |
+| `SELF_AUTHORED_TOOLS` | 3 |
+| **native total with `SELF_TOOLS_ENABLED`** | **54** |
+| MCP tools that round | 105 |
+| **sent** | **159** |
+| provider ceiling | 128 |
+
+A first attempt to count by brace-depth returned 0 for every array: the tool descriptions
+contain braces inside string literals, so depth tracking never came back to zero. The indented
+`name:` count is what worked.
+
+**Root cause — three layers, none of them a wrong value.**
+
+1. `MAX_MCP_TOOLS = 80` is enforced by `capMcpTools`, which `dispatcher.ts` calls **twice** —
+   once for write proxies (line 540), once for reads (line 548). Both calls honoured 80, so MCP
+   alone could legitimately contribute 160.
+2. `REST_WRITE_DEFS`, `GITHUB_WRITE_DEFS` and `VERCEL_WRITE_DEFS` are appended at lines 594, 605
+   and 613 — **after** the cap, so outside it entirely.
+3. Nothing had ever counted the native tools into any total. The cap was conceived as "how much
+   MCP may we add", and the provider's limit is on the array it receives.
+
+**Fix.** `fitToolBudget(prompt, native, mcp, max)` in `src/agents/mcp-relevance.ts` decides the
+whole array once; `LLM_MAX_TOOLS` (default 128) in `config.ts`; `dispatcher.ts`'s two assembly
+branches hoisted into one `nativeDefs`/`mcpDefs` pair that both run through the budget, with
+`tools: roundTools` on the request. Natives are never dropped; MCP receives `max - natives` and
+the existing prompt-relevance ranking spends it. Natives exceeding the ceiling are returned
+whole with `nativeOverflow` set and logged at `error` — the provider's own 400 naming the real
+number beats an invented failure elsewhere. Duplicate names are dropped native-first.
+
+**Verification.** ~25 cases appended to `scripts/mcp-relevance.test.ts`, including the exact
+159-tool production shape coming back at 128 with every native present, 120 natives + 400 MCP
+leaving all 120 natives intact, and 127 natives + a mixed MCP set spending the single free slot
+on the relevant tool. `npm test` 0 failures, `npm run typecheck` and `npm run build` green.
+
+**Seven canaries, five green-first-time, two holes found in the tests:**
+
+| canary | result |
+|---|---|
+| C1 budget drops natives (`max / 2`) | 8 cases red |
+| C2 revert to the raw `[...nativeDefs, ...mcpDefs]` spread | source case red |
+| C3 ceiling raised to 512 | 8 cases red |
+| C4 `config.LLM_MAX_TOOLS` argument deleted | **GREEN — hole** |
+| C5 duplicate de-duplication removed | 2 cases red |
+| C6 queryMode arm given `SELF_AUTHORED_TOOLS` | red (after the fix below) |
+| C7 the `SELF_TOOLS_ENABLED` guard dropped | 2 cases red |
+
+**C4 was bite 27 again.** The assertion read
+`/fitToolBudget\([\s\S]{0,400}?config\.LLM_MAX_TOOLS/` — and the two `logger` lines just below
+the call also name `config.LLM_MAX_TOOLS`, within 400 characters. Deleting the argument left the
+case green. Tightened to require the ceiling as the call's **last argument**
+(`config\.LLM_MAX_TOOLS,\s*\);`), which fires.
+
+**The second hole was in a test I did not write and did not change.**
+`scripts/self-tools.test.ts`'s "a code review is never offered a tool-authoring tool" sliced the
+dispatcher between two landmarks — the first `options.queryMode` and `"code_review_query"` — and
+hoisting the assembly above the budget check moved a `SELF_AUTHORED_TOOLS` into that span with
+**no behavioural change at all**. Its own comment records that an earlier distance-based regex
+had already failed the same way. A third landmark would have been the third version of the same
+mistake, so it now asserts the property: every line in `dispatcher.ts` that uses
+`SELF_AUTHORED_TOOLS` must carry the `agenticBuild && config.SELF_TOOLS_ENABLED ?` guard, with
+at least one such use (so deleting the feature cannot pass vacuously). C6 and C7 confirm it in
+both directions. **A test that describes where code sits will go red when correct code moves;
+assert what it does.**
+
+**`.env.example` caught the omission.** `env-example.test.ts` failed with *"every config schema
+key is mentioned in .env.example"* the first time the suite ran after `LLM_MAX_TOOLS` was added
+— a free reminder that a new knob nobody can discover is half a knob.
+
+**Vercel was down while this was measured, and that matters.** Its MCP contributed **zero** of
+the 159 tools, failing with `transport_error`. So 159 is the number on a *degraded* connection:
+reconnecting Vercel would have pushed it higher, not lower. A limit discovered while a
+dependency is down is a floor, not the worst case. The `transport_error` itself is still open.
+
 ## An empty box in a dashboard took the product down, and looked like networking
 
 2026-12-08. Four MCP variables plus `FRONTEND_URL` were set on Railway correctly, and the
