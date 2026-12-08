@@ -165,20 +165,39 @@ allowMultiple: true only for user-type questions.`;
  * What one query turn — a question, a repo review, a deployment check — may
  * spend before its pending tool calls are cancelled.
  *
- * Still 0.10, deliberately unchanged. It was an inline literal until
- * 2026-12-07, and the honest reason it is not being raised here is that the
- * data to choose a number did not exist: the query path never wrote
- * `usage_usd`, so every one of its rows reads 0.00 and nobody knows what a
- * repo review costs. Raising it would be spending the owner's money on a
- * guess. The turn's cost and whether it hit this ceiling are now recorded and
- * logged (`[query] turn cost`), so the next change to this number can come
- * from a spread of real turns.
+ * 0.50 since 2026-12-08, raised from 0.10 on the owner's instruction.
+ *
+ * 0.10 was never measured — it was an inline literal, and this path did not
+ * record its cost, so nobody knew what a repo review spent. What WAS observed:
+ * a review of the casualloom repository ran six `github_query` calls and an
+ * `ingest_repo`, then died on the seventh and delivered nothing. So 0.10 buys
+ * about seven tool calls on a repository read.
+ *
+ * Why 0.50. Cost per round grows as the history grows, so spend over N rounds
+ * goes roughly as N², not N: seven rounds for 0.10 puts 0.50 at about 16
+ * rounds and 1.00 at about 22. Compaction in the tool loop flattens that, so
+ * those are floors rather than estimates. The build rows are the nearest
+ * measured comparison — 6-21 rounds for $1.26-$2.81 — and a review is cheaper
+ * per round than a build because it reads without writing files or running
+ * gates.
+ *
+ * Why not 1.00, which the arithmetic would also support: MAX_BUILD_COST_USD
+ * DEFAULTS to 1.0 (production sets 3.0). At 1.00 a single question would be
+ * allowed to cost as much as an entire build on any deployment that has not
+ * overridden it, and that is a pricing mistake rather than a generous limit.
+ * 0.50 is half the build default and a sixth of production's.
+ *
+ * It is recorded now, which 0.10 never was: `usage_usd` on the row, plus a
+ * `[query] turn cost` line carrying the cost, this ceiling and
+ * `budgetExhausted`. If reviews stop dying, this was enough. If that log shows
+ * `budgetExhausted: true` at 0.50, raise it from those rows — or set
+ * QUERY_MAX_COST_USD in the environment, which needs no deploy of this file.
  *
  * What a turn that reaches it does: the pending calls are not run and are
  * emitted `result: "cancelled"` with the reason, and the reply says the budget
  * stopped it — it does not silently return nothing.
  */
-const QUERY_MAX_COST_USD = costCeiling("QUERY_MAX_COST_USD", 0.10);
+const QUERY_MAX_COST_USD = costCeiling("QUERY_MAX_COST_USD", 0.50);
 
 const MAX_BUILD_COST_USD = costCeiling("MAX_BUILD_COST_USD", 1.0);
 

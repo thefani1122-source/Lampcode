@@ -43,7 +43,7 @@ const helper = stripComments(helperRaw);
 
 ok(
   "both ceilings go through one helper rather than a bare parseFloat",
-  /const QUERY_MAX_COST_USD = costCeiling\("QUERY_MAX_COST_USD", 0\.10\);/.test(build) &&
+  /const QUERY_MAX_COST_USD = costCeiling\("QUERY_MAX_COST_USD", 0\.50\);/.test(build) &&
     /const MAX_BUILD_COST_USD = costCeiling\("MAX_BUILD_COST_USD", 1\.0\);/.test(build),
 );
 
@@ -79,14 +79,35 @@ ok(
 
 ok(
   "the query ceiling is a named constant, not an inline literal",
-  /maxUsd: QUERY_MAX_COST_USD/.test(build) && !/maxUsd: 0\.10/.test(build),
+  /maxUsd: QUERY_MAX_COST_USD/.test(build) && !/maxUsd: [0-9]/.test(build),
 );
 
-// Pinned at its measured value. This is the owner's money: the number moves
-// when there is data to move it with, and this case is what makes that a
-// deliberate act rather than a drive-by edit.
-ok("the query ceiling is unchanged at 0.10", /"QUERY_MAX_COST_USD", 0\.10\)/.test(build));
+// Both ceilings are pinned to their current numbers. This is the owner's money:
+// these two cases are what make a change to either one a deliberate act with a
+// reason attached, rather than a drive-by edit nobody reviews.
+ok(
+  "the query ceiling is 0.50, raised from 0.10 on 2026-12-08",
+  /"QUERY_MAX_COST_USD", 0\.50\)/.test(build),
+);
 ok("the build ceiling default is unchanged at 1.0", /"MAX_BUILD_COST_USD", 1\.0\)/.test(build));
+
+// The query ceiling must stay well under the build ceiling: one question
+// costing what a whole build costs is a pricing mistake, not a generous limit.
+// Read from the source so the relationship cannot drift silently.
+{
+  const q = build.match(/"QUERY_MAX_COST_USD", ([0-9.]+)\)/)?.[1];
+  const b = build.match(/"MAX_BUILD_COST_USD", ([0-9.]+)\)/)?.[1];
+  ok("both defaults are readable", q !== undefined && b !== undefined);
+  // Against the build DEFAULT, not production's 3.0 override: the default is
+  // what a deployment that tunes nothing gets, and a question that may cost as
+  // much as a whole build there is a pricing mistake, not a generous limit.
+  // This is the case that stopped 1.00 going in.
+  ok(
+    "a query turn may cost at most half of what a build may",
+    Number(q) <= Number(b) / 2 + 1e-9,
+    `query ${q} vs build default ${b}`,
+  );
+}
 
 // ── the query turn's cost is recorded ────────────────────────────────────────
 //

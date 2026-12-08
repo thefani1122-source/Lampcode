@@ -262,17 +262,32 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
   superseded — that was true only while Redis was dead.
 - **Redis is alive** and lives in the **`honest-endurance`** Railway project, not next to
   Lampcode. Cross-project traffic goes over the public TCP proxy.
-- **`AGENTIC_MAX_TURNS=40`, `MAX_BUILD_COST_USD=3.0` — measured, leave them.** A real build hit
-  40/40 rounds while using 4% of the cost ceiling. The turn cap is binding; lowering it ships
-  unfinished apps. The risk to watch is the opposite one.
-- **`QUERY_MAX_COST_USD=0.10` — NOT measured, and now measurable.** The query path's ceiling
-  (a question, a repo review, a deployment check). It was an inline `0.10` until 2026-12-07 and
-  is deliberately unchanged, because the data to choose a number did not exist: the query branch
-  never wrote `usage_usd`, so every query row from 2026-11-04 to 2026-12-06 reads 0.00. The money
-  was always deducted — `deductUsage` runs per-dispatch in `dispatcher.ts` — so this was a
-  recording gap, not a billing hole, but it is the only place a query turn's cost could be read
-  back. It is written now, with a `[query] turn cost` line carrying the cost, the ceiling and
-  `budgetExhausted`. Raise it from a spread of real turns, not from one screenshot.
+- **`AGENTIC_MAX_TURNS=40`, `MAX_BUILD_COST_USD=3.0` — leave them, but the reason changed.
+  Re-measured 2026-12-08 and the old note is now WRONG.** It said the turn cap was binding, on
+  one build that hit 40/40 rounds using 4% of the cost ceiling. That held in November: of the
+  six builds from 2026-11-12 to 2026-11-21, five hit `rounds: 40` with `turnsExhausted: true`,
+  spending $0.42–$0.98. It stopped holding. Across the eight builds from 2026-11-29 to
+  2026-12-06, **not one hit either limit** — `rounds` 6–21, `turnsExhausted: false`,
+  `budgetExhausted: false` — while spending $1.26–$2.81 of the $3.00 ceiling, i.e. 42–94%.
+  So **nothing is stopping a build any more except the model saying it is done**
+  (`break; // model is done` in the tool loop). Raising the turn cap would change nothing;
+  it is not what ends these builds. Cost per round rose about 6× over the same period, which
+  is the thing actually worth watching, and `check_page: "fail"` on nearly all of those rows
+  means the model is declaring itself finished while the evidence says it is not.
+- **`QUERY_MAX_COST_USD=0.50` — raised from 0.10 on 2026-12-08, on the owner's instruction.**
+  The query path's ceiling (a question, a repo review, a deployment check). 0.10 was an inline
+  literal nobody had measured, and this path never wrote `usage_usd`, so every query row from
+  2026-11-04 to 2026-12-06 reads 0.00. The money was always deducted — `deductUsage` runs
+  per-dispatch in `dispatcher.ts` — so that was a recording gap, not a billing hole, but it was
+  the only place a query turn's cost could be read back. The one observation available: the
+  casualloom review died on its seventh tool call, so 0.10 buys about seven. Spend goes roughly
+  as N² in rounds, so 0.50 is about 16 rounds and 1.00 about 22. **1.00 was rejected because
+  `MAX_BUILD_COST_USD` DEFAULTS to 1.0** (production sets 3.0) — a single question allowed to
+  cost as much as a whole build on an un-tuned deployment is a pricing mistake, and
+  `cost-ceiling.test.ts` now pins the query ceiling at or under half the build default. It is
+  recorded now: `usage_usd` on the row plus a `[query] turn cost` line with the cost, the
+  ceiling and `budgetExhausted`. Next move comes from those rows, or from the env var, which
+  needs no deploy.
 - **The preview Supabase is ACTIVE again** (checked 2026-10-14: both projects report
   `ACTIVE_HEALTHY`). The older note that it was PAUSED — and that a generated app's server-side
   persistence therefore could not work — is superseded. Free Supabase projects pause themselves

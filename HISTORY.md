@@ -15,6 +15,42 @@ below was measured on Kimi K3 via Modal, which this account can no longer reach.
 ---
 
 Commit this file at the repo root. Claude Code reads it automatically every session.
+## The turn cap stopped being the limit, and nobody had noticed
+
+Raising `QUERY_MAX_COST_USD` was the task. Checking the turn cap at the same
+time overturned a note this file has carried since November.
+
+The note said: a real build hit 40/40 rounds using 4% of the cost ceiling, so
+the turn cap is binding and lowering it ships unfinished apps. That was true
+when it was written. Of the six builds between 2026-11-12 and 2026-11-21, five
+hit `rounds: 40` with `turnsExhausted: true`, spending $0.42 to $0.98.
+
+It is no longer true. Across the eight builds from 2026-11-29 to 2026-12-06,
+**not one hit either limit**: `rounds` 6 to 21, `turnsExhausted: false`,
+`budgetExhausted: false` — while spending $1.26 to $2.81 of the $3.00 ceiling.
+Cost per round rose about sixfold over the same weeks, and the thing that now
+ends a build is `break; // model is done` in the tool loop.
+
+Which means the answer to "what should we do about turns" is: nothing. Raising
+the cap cannot help, because the cap is not what stops these builds. And the
+uncomfortable half of it: nearly every one of those rows also carries
+`checkPage: "fail"`. The model declares itself finished, the gates disagree,
+and the harness records the disagreement rather than resolving it — the gates
+run after the loop and feed bounded repair dispatches, so a failing gate never
+reaches the model as "keep working". Nothing challenges "done".
+
+Builds also take 5.9 to 20.5 minutes, not the one or two it feels like.
+
+`QUERY_MAX_COST_USD` goes 0.10 → 0.50. 0.10 bought about seven tool calls —
+the casualloom review died on the seventh. Spend grows roughly as N² in rounds,
+so 0.50 is about 16 rounds and 1.00 about 22, both floors given the loop's
+compaction. 1.00 was rejected by one of this change's own cases:
+`MAX_BUILD_COST_USD` DEFAULTS to 1.0 and only production sets 3.0, so at 1.00 a
+single question could cost as much as an entire build on any deployment that
+tunes nothing. The case now pins the query ceiling at or under half the build
+default, and it is the reason the number is 0.50 rather than the 1.00 the
+arithmetic alone would have allowed.
+
 ## The query path's ceiling could not be chosen, because its cost was never recorded
 
 The item was "measure what a repo review actually costs, then pick a number".
