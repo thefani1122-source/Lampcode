@@ -110,9 +110,15 @@ ok(
   const agentic = prompt.slice(prompt.indexOf("HOW TO BUILD — THIS SECTION WINS"));
   ok("the agentic block forbids faking a feature", /NEVER fake a feature/i.test(agentic));
   ok("it names demo mode and localStorage specifically", /demo mode.*localStorage|localStorage stand-in/is.test(agentic));
+  // The property, not the tool names. This matched `check_page` until it was
+  // deleted on 2026-12-09 (the note in `tools.ts`). What has to be in the block
+  // is a way to look at BOTH sides — the server's own output and whether
+  // anything is listening on its port — because "the backend isn't available"
+  // is the excuse this rule exists to stop, and the two measurements have
+  // opposite remedies (bite 32).
   ok(
     "it tells the model to CHECK the backend claim, not assume it",
-    /read_logs/.test(agentic) && /check_page/.test(agentic),
+    /read_logs/.test(agentic) && /curl/.test(agentic) && /3001/.test(agentic),
   );
   ok("it warns against hardcoded localhost browser calls", /Never hardcode localhost in browser code/i.test(agentic));
   ok("and says an honest failure is a result", /is a result/i.test(agentic));

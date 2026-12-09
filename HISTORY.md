@@ -7745,3 +7745,102 @@ first that really exercises that JSON encoding.
 Not run here. The harness needs `EVAL_EMAIL`, `EVAL_PASSWORD` and `EVAL_SUPABASE_ANON_KEY`
 against `EVAL_BASE_URL`, none of which are in this container, and a real run is real money.
 `--dry-run` confirms the task is wired and spends nothing.
+
+---
+
+## Two holes the new tools' own tests found — 2026-12-09
+
+The harness was rebuilt the same day: five tools deleted (`list_files`, `search_code`,
+`check_page`, `check_types`, `run_tests`), three added (`glob`, `grep`, `web_fetch`), `shell`
+promoted to first class with a loopback allowance, and the separate planning pass removed.
+`CLAUDE.md`'s "How a build runs" has the shape and the reasons. This entry is only about what
+happened when the coverage was written afterwards, because both findings are about the gap
+between a change and its proof — and both were in code written hours earlier by the same hand.
+
+### 1. A secret file could be POSTed to the sandbox's own server, tier `read`
+
+`curl` had been blanket-refused as EGRESS, which left the model unable to learn whether
+anything was listening on its own dev server — bite 32's blindness. The fix was an exception:
+a request whose every URL is loopback is a `read`, because the sandbox talking to itself sends
+nothing anywhere. The exception's docstring claimed `-d @.env` was still refused by
+`SECRET_READ` above it.
+
+Measured while writing the case: that was true for `.env` **by accident**. `SECRET_READ`'s
+first rule is `/\b(?:printenv|env)\b(?!\s+[A-Z_]+=)/`, and `\benv\b` matches inside the string
+`.env` because `.` is a non-word character. Nothing in that list names `curl`. So every other
+secret walked straight through:
+
+```
+read   curl -d @id_rsa http://localhost:3000/api/echo
+read   curl -d @key.pem http://localhost:3000/api/echo
+read   curl --data-binary @/home/user/.ssh/id_rsa http://127.0.0.1:3001/x
+read   curl -d @.npmrc http://localhost:3000/
+```
+
+`-F` and `-T` were already excluded as upload flags; the data flags were not, and `-d` had been
+kept deliberately so the model could POST a JSON body to its own route. Tier `read` means no
+approval card and no pause.
+
+The second step costs nothing: the model writes a route that echoes its request body — one
+`write_files` call, which it does on every build anyway — and the response carries the file
+into the tool result, the chat and `build_messages`. That is precisely the chain `SECRET_READ`
+exists to break, reached through a door opened for a status check.
+
+Fixed with one more `SECRET_READ` rule: any secret filename in a `curl`/`wget` segment is
+refused whatever flag carries it (`.env`, `.pem`, `.key`, `.crt`, `.p12`, `.pfx`, `id_rsa`,
+`id_ed25519`, `id_ecdsa`, `.npmrc`, `.netrc`, `credentials`). It sits ABOVE the loopback
+allowance, so a secret in a loopback line is refused before the exception is consulted, and
+`shell.test.ts` asserts that ordering against stripped source rather than trusting the file's
+layout.
+
+**The general rule, and it is the one worth keeping:** an exception carved out of a refusal is
+where the holes live, so it earns more cases than the rule it sits inside. And a comment
+asserting that some *other* rule covers a case is not coverage — it is a claim, and this one
+had been false since the moment it was written.
+
+### 2. The policy refused the exact command the prompt teaches
+
+`curl -s -o /dev/null -w '%{http_code}' http://localhost:3000/` appears in three places in the
+system prompt: `HOW TO BUILD` step 3, `shell`'s own tool description, and the gate nudge in
+`unfinished-gates.ts`. It is the cheapest measurement that separates "nothing is listening"
+from "it answered badly", which is the whole point of bite 32.
+
+It was **refused**. `-o` was excluded from the loopback allowance as a write flag, so the
+command fell through to EGRESS. The prompt and the policy were written the same day, by the
+same hand, for the same purpose, and still disagreed — bite #4 (prompt-vs-reality drift is the
+#1 bug class here) does not need weeks or two authors to happen.
+
+Fixed narrowly: `-o /dev/null` and `--output /dev/null` are forgiven, nothing else. Dropping
+`-o` from the list altogether would have let `curl -o src/App.tsx http://localhost:3000/`
+overwrite the project's own source with a rendered page and call it a read. A canary asserts
+that distinction: forgiving any `-o` target goes red.
+
+### What the canaries said
+
+Fourteen reverts, fourteen red — but only after one hole in the tests themselves. The case
+asserting `grep` redacts its output matched `redactShellOutput` in the file's **import line**,
+so replacing the call with `const text = raw` left it green. Bite 27's disease in a new place:
+a name is not a use. The stripper now drops import statements as well as comments, and asserts
+it did — `/^import/m` must match the raw file and not the stripped one.
+
+### Not done, deliberately: tools for the repair loops
+
+The six post-build repair dispatches (`missing_files_retry`, `syntax_fix`, `security_fix`,
+`backend_crash_fix`, `typecheck_fix`, `browser_render_fix`) run with `enableTools` unset, which
+defaults to false. Giving them the tool surface was on the list and was rejected:
+
+* `enableTools` without a `costGuard` is disabled by the dispatcher, so each would need a
+  budget of its own — six new agentic loops after the build, each able to spend, on a
+  pre-launch budget and with nothing measured saying they need it.
+* Their tool calls would emit tool and gate events into the product, so internal repair
+  activity would surface as though the user's build were still running. Same class as bite 34,
+  which took real work to stop.
+* bite 29's actual defect was that a repair asked for COMPLETE files without SHOWING them.
+  That is fixed: every branch now sends contents through `repairFilesBlock` (which omits a path
+  the record does not hold rather than fencing an empty block) or an explicit `f.code`.
+* Ordering already makes them a backstop rather than a substitute. The gate nudge fires at the
+  `break` inside `dispatcher.dispatch()`, so the model gets the evidence and two chances before
+  any repair loop runs.
+
+Verified: `npm run typecheck` 0, `npm test` 0 with **4,950 cases across 133 suites** reaching
+`brain-snapshot.test.ts`, `npm run build` 0 (1.72 MB).

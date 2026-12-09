@@ -8,10 +8,27 @@
  * `break; // model is done` in the tool loop. On twelve of fourteen rows
  * `checkPage` reads `"fail"`.
  *
- * And that verdict is the model's OWN: `gateResults.checkPage` is written by
- * the `check_page` tool call, not by a later server-side sweep. So this is not
- * a model that lacked the information. It ran the gate, read the failure, and
- * ended the turn.
+ * WHERE THAT VERDICT COMES FROM — and this paragraph said the opposite until
+ * 2026-12-09. It read: "that verdict is the model's OWN: `gateResults.checkPage`
+ * is written by the `check_page` tool call, not by a later server-side sweep."
+ * That was already only half true when it was written — `write-files.ts` has
+ * called `runPageSweep` on every write since well before it, whenever
+ * `autoCheckReason` says the verdict is missing or stale, and its own comment
+ * records a build where "the model never asked for it". It is now simply false:
+ * `check_page` is DELETED (see the note in `tools.ts`) and the automatic sweep
+ * is the only writer.
+ *
+ * That does not weaken the case for this nudge; it sharpens it. The model is
+ * SHOWN the sweep's findings in the result of its own write call — the page it
+ * just changed, what rendered, the console errors, and since bite 35 the dev
+ * server's own output beside them. So it is still not a model that lacked the
+ * information. It read the failure in a tool result and ended the turn.
+ *
+ * What DID change is what a nudge can ask for. "Re-run the check" was an
+ * instruction to call a tool that no longer exists. The gates now re-measure
+ * themselves: fixing a file triggers a fresh sweep in the same call, and the
+ * type and test verdicts come from `build.ts` after the loop. So the nudge asks
+ * for the FIX, and names the commands that produce the evidence.
  *
  * WHY THE OBVIOUS FIX IS THE WRONG ONE. "The model may not finish while a gate
  * is failing" is unbounded. On a build the model cannot fix it spins to the
@@ -45,16 +62,22 @@
  * never ran is not covered there at all. It is the one hole nothing else fills.
  *
  * It is nudged only while the page gate APPLIES, read from `pageGateApplies`,
- * never from a label alone. **`check_types` and `run_tests` get no `never`
+ * never from a label alone. **The types and tests gates get no `never`
  * case at all**, deliberately: there is no equivalent applicability check for
  * either. A Python/FastAPI build has no TypeScript to check and a build nobody
- * asked for tests on has no suite, so "you never ran check_types" would be a
+ * asked for tests on has no suite, so "you never checked the types" would be a
  * wrong instruction bought with real money on exactly the builds that are
  * already fine. A nudge is only as safe as the applicability check behind it —
  * the mirror of bite 25's rule that a relaxation is only as trustworthy as the
  * non-model check behind it. Both of those gates are nudged on an actual
  * `"fail"`, which needs no applicability check: a gate that ran and said no has
  * answered the question itself.
+ *
+ * One consequence of the deletion worth stating, because it looks like a loss
+ * and is not: the page gate's `never` case is now almost unreachable, since any
+ * write triggers the sweep. A build that reaches the end with `never` is one
+ * that wrote no file at all — which is worth a nudge for a different reason,
+ * and the message says so.
  */
 
 import type { GateOutcome, PageGateOutcome, TestGateOutcome } from "./tools.js";
@@ -162,19 +185,31 @@ export function gateNudgeMessage(
   if (gates.length === 0) return null;
 
   const lines: string[] = [
-    "You ended your turn, but the checks you ran do not agree that this is finished:",
+    "You ended your turn, but what this build has measured does not agree that it is finished:",
     "",
   ];
 
+  // Gate names as the USER sees them on the receipt, not as tool names. The
+  // tools that used to carry these names are gone, and telling the model to
+  // call one would be an instruction it cannot follow — which is worse than no
+  // nudge, because it spends a round and teaches nothing.
+  const GATE_LABEL: Record<UnfinishedGate["gate"], string> = {
+    page: "The page check",
+    types: "The type check",
+    tests: "The test run",
+  };
+
   for (const g of gates) {
+    const label = GATE_LABEL[g.gate];
     if (g.state === "never") {
       lines.push(
         g.gate === "page"
-          ? "- check_page: never run. Nothing has confirmed the app renders."
-          : `- check_${g.gate}: never run. Nothing has confirmed this.`,
+          ? `- ${label}: never ran, which means this build has written no file. ` +
+            "Nothing has confirmed the app renders, and nothing has changed."
+          : `- ${label}: never ran. Nothing has confirmed this.`,
       );
     } else {
-      lines.push(`- check_${g.gate}: FAILED.`);
+      lines.push(`- ${label}: FAILED.`);
     }
   }
 
@@ -196,9 +231,11 @@ export function gateNudgeMessage(
       "This is the last time you will be asked, so do not simply repeat that the work",
       "is complete. Do ONE of two things:",
       "",
-      "1. If you can still fix the cause, fix it and re-run the check that failed.",
+      "1. If you can still fix the cause, fix it. The check re-measures itself when",
+      "   you write the fix.",
       "2. If you cannot, write it into your report in plain words: which check is",
-      "   failing, what you measured when you investigated it, and why you believe",
+      "   failing, what you measured when you investigated it (the HTTP status of the",
+      "   dev server, what the logs said, what the compiler said), and why you believe",
       "   it cannot be cleared from here. If the cause is this platform rather than",
       "   the app, say that too.",
       "",
@@ -210,7 +247,16 @@ export function gateNudgeMessage(
 
   lines.push(
     "",
-    "Fix the cause, then re-run the check that failed so there is a fresh verdict.",
+    "Fix the cause. The checks re-measure themselves once you do: writing a file",
+    "re-opens the page and reports what it rendered, so a real fix produces a fresh",
+    "verdict in the same call. To see more than that result gives you:",
+    "",
+    "  curl -s -o /dev/null -w '%{http_code}' http://localhost:<dev port>/   is anything listening",
+    "  curl -s http://localhost:<dev port>/ | head -50                       what it actually sends",
+    "  read_logs()                                                           the server's own reason",
+    "  npx tsc --noEmit                                                      every type error, with lines",
+    "  npx vitest run                                                        the suite",
+    "",
     "If you believe a check is wrong, say so plainly and say why — do not simply",
     "repeat that the work is complete, because the recorded verdict is what the",
     "user is shown.",

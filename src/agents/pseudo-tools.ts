@@ -237,4 +237,4 @@ export const PSEUDO_TOOL_CORRECTION =
   "it is shown to the user as if it were your reasoning, and no tool runs.\n" +
   "Call tools through the API's own tool-call mechanism, and only the tools you were given in this request. " +
   "There is no filesystem server and no filesystem_* tool: read files with read_file, " +
-  "list them with list_files, search with search_code, and write with write_files or edit_file.";
+  "find them with glob, search their contents with grep, and write with write_files or edit_file.";

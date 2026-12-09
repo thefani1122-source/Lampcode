@@ -768,8 +768,8 @@ export class AgentDispatcher {
     } = {};
     // Shared across every tool call in this dispatch, so the counters above
     // count the whole build rather than one round.
-    // Carries the previous render sweep so a repeat check_page reports only
-    // what moved. One object for the whole loop, same reasoning as gateResults.
+    // Carries the previous render sweep so a repeat sweep reports only what
+    // moved. One object for the whole loop, same reasoning as gateResults.
     const lastRender: { report: RenderReport | null } = { report: null };
     // Once per build — see ToolContext.interactionsProbed.
     const interactionsProbed = { value: false };
@@ -1186,6 +1186,13 @@ export class AgentDispatcher {
         // identity is enough and nothing large is duplicated per tool call.
         const filesBefore = new Map(Object.entries(generatedFiles));
         const deletedBefore = new Set(deletedFiles);
+        // The gate verdicts as they stood BEFORE this tool ran, so the emit
+        // below can report the ones that changed. See the note at that emit.
+        const gatesBefore = {
+          page: gateResults.checkPage,
+          types: gateResults.checkTypes,
+          tests: gateResults.checkTests,
+        };
         const result = await executeTool(tc.name, tc.arguments, {
           contextFiles,
           sessionId,
@@ -1244,14 +1251,33 @@ export class AgentDispatcher {
         );
         emitEvent({ type: "tool/result", name: tc.name, ok: !result.startsWith("Error:"), round });
 
-        // A gate's verdict, at the moment it was given.
-        // GateOutcome already excludes "never" — the absence of a value IS
-        // "the model never called it", which is why these are optional.
-        if (tc.name === "check_page" && gateResults.checkPage) {
+        // A gate's verdict, at the moment it was given — emitted because the
+        // verdict CHANGED, not because a particular tool was called.
+        //
+        // This used to read `if (tc.name === "check_page" && ...)`, one branch
+        // per gate tool, and it had a hole that outlived the tools themselves.
+        // The page sweep rides along with every write (`write-files.ts` calls
+        // `runPageSweep` whenever `autoCheckReason` says the verdict is missing
+        // or stale) and that path sets `gateResults.checkPage` without being
+        // `check_page` — so on the common build, the one where the model never
+        // asked for the gate, the sweep ran, recorded a verdict, and the
+        // product's checks card was told NOTHING. The verdict reached
+        // `build_outcome` and never reached the user.
+        //
+        // Now the three gate tools are deleted (see tools.ts) and the automatic
+        // sweep is the only writer, so name-matching would emit nothing at all.
+        // Comparing before and after is both the fix for the old hole and the
+        // only thing that still works: whatever sets a verdict, the event
+        // follows. GateOutcome excludes "never" — an absent value IS "this gate
+        // has not run", which is why a change FROM undefined is worth emitting
+        // and a change back to it cannot happen.
+        if (gateResults.checkPage && gateResults.checkPage !== gatesBefore.page) {
           emitEvent({ type: "verification/result", gate: "page", status: gateResults.checkPage });
-        } else if (tc.name === "check_types" && gateResults.checkTypes) {
+        }
+        if (gateResults.checkTypes && gateResults.checkTypes !== gatesBefore.types) {
           emitEvent({ type: "verification/result", gate: "types", status: gateResults.checkTypes });
-        } else if (tc.name === "run_tests" && gateResults.checkTests) {
+        }
+        if (gateResults.checkTests && gateResults.checkTests !== gatesBefore.tests) {
           emitEvent({ type: "verification/result", gate: "tests", status: gateResults.checkTests });
         }
 

@@ -238,7 +238,17 @@ function ok(name: string, got: unknown, want: unknown): void {
   const gates = [{ gate: "page" as const, state: "failing" as const }];
 
   const first = gateNudgeMessage(gates, undefined, 1) ?? "";
-  ok("the first nudge asks for a fix and a fresh verdict", first.includes("re-run the check that failed"), true);
+  // The property, not the sentence. It used to match "re-run the check that
+  // failed", which was an instruction to call `check_page` — a tool deleted on
+  // 2026-12-09 (the note in `tools.ts`). The checks now re-measure themselves
+  // when a file is written, so the first nudge asks for the FIX and names the
+  // commands that produce the evidence.
+  ok("the first nudge asks for a fix", /Fix the cause/.test(first), true);
+  ok(
+    "and tells the model how to get fresh evidence",
+    /tsc --noEmit/.test(first) && /read_logs/.test(first) && /curl/.test(first),
+    true,
+  );
   ok("and does not yet call itself the last", first.includes("last time"), false);
 
   const last = gateNudgeMessage(gates, undefined, MAX_GATE_NUDGES) ?? "";

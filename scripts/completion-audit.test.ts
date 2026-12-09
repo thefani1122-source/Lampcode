@@ -535,9 +535,23 @@ ok("broken integrations cannot be hidden behind mock persistence",
     build.includes("formatAcceptanceCriteriaForBuild(extractedCriteria.criteria)"));
   ok("final audit reuses the same extraction result",
     build.includes("const extracted = extractedCriteria;"));
-  ok("acceptance extraction cost is included in both completion and failure evidence",
-    build.includes("costUsd: result.costUsd + planCostUsd + result.review.costUsd + extractedCriteria.costUsd") &&
-    build.includes("cumulativeCostUsd = result.costUsd + planCostUsd + result.review.costUsd + extractedCriteria.costUsd"));
+  // Asserted as a PROPERTY, not as an expression. It used to match the exact
+  // string `result.costUsd + planCostUsd + result.review.costUsd +
+  // extractedCriteria.costUsd` in both places, and went red on 2026-12-09 when
+  // `planCostUsd` was deleted with the planning pass — a change that kept every
+  // property this case exists to protect. CLAUDE.md records this as the fifth
+  // time a case here pinned HOW instead of WHAT.
+  //
+  // What matters: the extraction is a real dispatch that spends real money, so
+  // its cost must reach BOTH the recorded outcome and the running total the cost
+  // guard reads. A build whose audit cost is missing from one of them is
+  // underreported on the row or unbudgeted in the loop.
+  const outcomeCost = build.match(/costUsd: result\.costUsd[^,\n]*/)?.[0] ?? "";
+  const runningCost = build.match(/cumulativeCostUsd = result\.costUsd[^;\n]*/)?.[0] ?? "";
+  ok("the recorded outcome cost includes the acceptance extraction",
+    outcomeCost.includes("extractedCriteria.costUsd") && outcomeCost.includes("result.review.costUsd"));
+  ok("the running total the cost guard reads includes it too",
+    runningCost.includes("extractedCriteria.costUsd") && runningCost.includes("result.review.costUsd"));
 }
 
 const understood = (texts: string[], dropped = 0) => formatCriteriaForUser({

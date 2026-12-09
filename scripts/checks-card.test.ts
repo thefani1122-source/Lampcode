@@ -184,10 +184,26 @@ eq("products that do not require a journey get no journey row",
   ok("only none-stated is exempted from the audit-gap rule",
     /auditNoneStated\s*=\s*\n?\s*completionAudit === null && auditUnavailableRecord\?\.reason === "none-stated"/.test(build));
 
+  // The third clause used to be `/planningUnverified \|\| auditIncomplete/`, which
+  // pinned `auditIncomplete`'s NEIGHBOUR in the expression rather than the
+  // property. It went red on 2026-12-09 when the planning pass was deleted — a
+  // change that left this rule exactly as it was. What has to hold is that
+  // `auditIncomplete` is a term of `buildIncomplete`, wherever it sits in it,
+  // and that both sites which decide the user-visible status read it.
+  const incompleteExprs = [...build.matchAll(/buildIncomplete\s*=\s*([\s\S]*?);/g)]
+    .map((m) => m[1] ?? "");
   ok("the audit gap still forces a non-success status for every other reason",
     /const auditUnavailable = shouldAudit\(\) && completionAudit === null && !auditNoneStated;/.test(build) &&
     /auditIncomplete = auditUnavailable \|\| auditUnresolvedCount > 0/.test(build) &&
-    /planningUnverified \|\| auditIncomplete/.test(build));
+    incompleteExprs.length > 0 &&
+    incompleteExprs.every((e) => e.includes("auditIncomplete")));
+
+  // And the SECOND site — the "this build is NOT finished" preamble the user
+  // reads — carries the same term. Two sites decided this independently once
+  // before (bite 24's cancelled-tool emits) and stayed wrong together.
+  const notFinished = build.indexOf('closingLines.push("Before anything else — this build is NOT finished:")');
+  ok("the user-facing not-finished preamble is gated on the same audit term",
+    notFinished > 0 && build.slice(Math.max(0, notFinished - 600), notFinished).includes("auditIncomplete"));
 
   // The reason has to be WRITTEN, not just computed — the whole finding behind
   // this change was three rows that had no audit and no account of why.

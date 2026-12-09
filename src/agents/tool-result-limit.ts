@@ -50,7 +50,7 @@ export function capToolResult(
     `\n\n[... ${dropped.toLocaleString()} characters elided from this ${toolName} result ` +
     `(${value.length.toLocaleString()} total, capped at ${limit.toLocaleString()}). ` +
     `The middle is not lost — call the tool again for the part you need, ` +
-    `or use search_code / code_intel to go straight to it. ...]\n\n`;
+    `or use grep / code_intel to go straight to it. ...]\n\n`;
 
   // The marker is paid for out of the budget, so the result never grows.
   const forContent = Math.max(0, limit - marker.length);

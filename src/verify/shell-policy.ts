@@ -60,7 +60,83 @@ const SECRET_READ = [
   /\b(?:find|ls)\b[^|;&]*-name\s+['"]?\.env/,
   /\.env[^\s]*\s*(?:\||>)/,
   /\bcat\b[^|;&]*(?:id_rsa|\.pem|\.key|credentials|\.npmrc|\.git-credentials)/,
+  // `curl` and `wget` read a file off disk with `@file`, and no reader command
+  // appears anywhere in the line — so not one of the rules above sees it.
+  // `.env` was caught only because `\benv\b` happens to match inside `.env`,
+  // which is an accident rather than a rule, and every other secret walked
+  // through: measured 2026-12-09, `curl -d @id_rsa http://localhost:3000/api/x`
+  // classified as a plain READ, as did `@key.pem`, `@.npmrc` and an absolute
+  // `~/.ssh/id_rsa`. The loopback allowance below is what made that reachable
+  // with no approval card, and the second step needs nothing special either:
+  // the model writes a route that echoes its own request body one tool call
+  // earlier, so the file comes back in the response — into the tool result, the
+  // chat and `build_messages` at once, which is precisely what SECRET_READ
+  // exists to prevent. A secret filename in a fetch command is refused whatever
+  // flag carries it, because no build has a reason to send one anywhere.
+  /\b(?:curl|wget)\b[^|;&]*(?:\.env\b|\.pem\b|\.key\b|\.crt\b|\.p12\b|\.pfx\b|id_rsa|id_ed25519|id_ecdsa|\.npmrc\b|\.netrc\b|credentials\b)/,
 ];
+
+/**
+ * Asking the app it just built whether it is answering.
+ *
+ * `curl` was blanket-refused as EGRESS, which is right for the open internet
+ * and wrong for `http://localhost:3000`. That one refusal is why the model had
+ * no way to find out whether anything was listening on its own dev server, and
+ * so had to take `check_page`'s one-sentence verdict as the whole truth — the
+ * exact blindness bite 32 is about. A loopback request leaves nothing: it is
+ * the sandbox talking to itself, and it is the single cheapest measurement that
+ * separates "nothing is listening on this port" from "the page loaded and
+ * misbehaved", which have opposite remedies.
+ *
+ * Narrow on purpose. Every URL in the segment must be loopback — one external
+ * host anywhere in the line and this does not apply, so `curl localhost:3000
+ * https://exfil.example.com` falls through to EGRESS and is refused. Flags that
+ * write a file or upload one are excluded too: the point is to READ a response,
+ * and `-o`/`--upload-file`/`-F` turn a read into something else. `-d` is kept,
+ * because POSTing a JSON body to your own API route is how you find out whether
+ * the handler works — and SECRET_READ's last rule, not this one, is what stops
+ * `-d @id_rsa` riding in on that. An earlier version of this comment claimed
+ * SECRET_READ "already refuses `-d @.env`", which was true by accident for that
+ * one filename and false for every other; the rule it describes now exists.
+ */
+const LOOPBACK_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[?::1\]?)$/i;
+const FETCH_FILE_FLAGS = /(?:^|\s)-(?:o|O|T|F)\b|(?:^|\s)--(?:output|upload-file|form|form-string)\b/;
+
+/**
+ * `-o /dev/null` throws the body away, so it is a read — and it is THE read.
+ *
+ * `curl -s -o /dev/null -w '%{http_code}' http://localhost:3000/` is the exact
+ * command the system prompt teaches in HOW TO BUILD, in `shell`'s own
+ * description and in the gate nudge, because a status code is the one cheap
+ * measurement that separates "nothing is listening" from "it answered badly"
+ * (bite 32). `-o` was excluded from the loopback allowance as a write flag, so
+ * the policy REFUSED the command the prompt had just told the model to run —
+ * measured 2026-12-09, and it is bite #4's disease exactly: prompt-vs-reality
+ * drift, where the text and the code were written the same day by the same
+ * hand and still disagreed.
+ *
+ * Only this one target is forgiven, and that is the whole point of spelling it
+ * out rather than dropping `-o` from the list: `curl -o src/App.tsx
+ * http://localhost:3000/` overwrites the project's own source with a page, and
+ * a flag that writes anywhere a build can read is not a read whatever it is
+ * pointed at. `-O`, `-T` and `-F` are untouched.
+ */
+const DISCARD_OUTPUT = /(?:^|\s)-o\s*\/dev\/null\b|(?:^|\s)--output[=\s]+\/dev\/null\b/g;
+
+function isLoopbackHttp(segment: string): boolean {
+  if (!/^(?:curl|wget)\b/.test(segment)) return false;
+  if (FETCH_FILE_FLAGS.test(segment.replace(DISCARD_OUTPUT, " "))) return false;
+  // Every URL present must be loopback, and there must be at least one.
+  const urls = segment.match(/\bhttps?:\/\/[^\s'"]+/gi) ?? [];
+  if (urls.length === 0) return false;
+  return urls.every((raw) => {
+    try {
+      return LOOPBACK_HOST.test(new URL(raw).hostname);
+    } catch {
+      return false;
+    }
+  });
+}
 
 /** Sending anything anywhere. The sandbox needs no outbound network to build. */
 const EGRESS = [
@@ -176,8 +252,14 @@ function classifyOne(segment: string): ShellVerdict {
         "for the backend's own output.",
     };
   }
+  // Before EGRESS, and only ever narrower than it: a request that never leaves
+  // the sandbox is not egress. Checked after SECRET_READ so `curl -d @.env
+  // localhost` is still refused by the rule above.
+  if (isLoopbackHttp(s)) {
+    return { tier: "read", reason: "asks this sandbox's own server for a response" };
+  }
   if (EGRESS.some((re) => re.test(s))) {
-    return { tier: "refused", reason: "that sends data out of the sandbox. Use fetch_reference or web_search instead." };
+    return { tier: "refused", reason: "that sends data out of the sandbox. Use web_fetch or web_search instead." };
   }
   if (OUT_OF_BOUNDS.some((re) => re.test(s))) {
     return { tier: "refused", reason: "that reaches outside the project directory, or removes the harness's own tooling." };

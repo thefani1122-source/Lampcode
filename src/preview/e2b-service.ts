@@ -1171,6 +1171,115 @@ export async function fetchReferenceDesign(
 }
 
 /**
+ * Read a public web page and return its text, for the `web_fetch` tool.
+ *
+ * Sibling of `fetchReferenceDesign` and deliberately NOT the same thing. That
+ * one returns a design BRIEF — palette, fonts, section order — because its job
+ * is "make something that feels like this" and handing back page source invites
+ * reproducing someone's site. This one returns the page's readable text,
+ * because its job is the other half of the work: reading a changelog, an error
+ * message's documentation, a package's README. A model that has to design from
+ * a brief and debug from a brief is only equipped for one of those.
+ *
+ * Runs INSIDE the sandbox, for the same reason its sibling does: a URL the
+ * model chose never becomes an outbound request from this server, so it cannot
+ * be aimed at anything on our network. The caller validates the URL first with
+ * `isFetchableReferenceUrl`, which refuses loopback and private ranges.
+ *
+ * Script-side it strips script/style/nav/footer, collapses whitespace and
+ * keeps heading structure as markdown. Clipping happens here rather than in the
+ * tool so the full page never crosses the process boundary.
+ */
+const PAGE_TEXT_EXTRACTOR = `() => {
+  for (const sel of ["script", "style", "noscript", "svg", "iframe"]) {
+    document.querySelectorAll(sel).forEach((n) => n.remove());
+  }
+  const main = document.querySelector("main, article, [role=main]") || document.body;
+  const parts = [];
+  const walk = (node) => {
+    for (const child of node.children) {
+      const tag = child.tagName.toLowerCase();
+      if (tag === "nav" || tag === "footer" || tag === "aside") continue;
+      if (/^h[1-6]$/.test(tag)) {
+        const t = (child.textContent || "").replace(/\\s+/g, " ").trim();
+        if (t) parts.push("\\n" + "#".repeat(Number(tag[1])) + " " + t);
+        continue;
+      }
+      if (tag === "pre" || tag === "code") {
+        const t = (child.textContent || "").trim();
+        if (t) parts.push("\\n\`\`\`\\n" + t + "\\n\`\`\`");
+        continue;
+      }
+      if (child.children.length === 0) {
+        const t = (child.textContent || "").replace(/\\s+/g, " ").trim();
+        if (t) parts.push(tag === "li" ? "- " + t : t);
+        continue;
+      }
+      walk(child);
+    }
+  };
+  walk(main);
+  return { title: document.title || "", text: parts.join("\\n") };
+}`;
+
+const PAGE_TEXT_MAX_CHARS = 20_000;
+
+export async function fetchPageText(
+  projectId: string,
+  url: string,
+): Promise<{ title: string; text: string; clipped: number } | { error: string }> {
+  await awaitWarming(projectId);
+  const sandbox = sandboxes.get(projectId);
+  if (!sandbox) throw new Error("no live sandbox for this project");
+
+  const script = [
+    'import { chromium } from "playwright";',
+    "const b = await chromium.launch();",
+    "const p = await b.newPage({ viewport: { width: 1280, height: 900 } });",
+    "let out;",
+    "try {",
+    "  const resp = await p.goto(" + JSON.stringify(url) + ', { waitUntil: "domcontentloaded", timeout: 25000 });',
+    "  await p.waitForTimeout(1200);",
+    "  out = await p.evaluate(" + PAGE_TEXT_EXTRACTOR + ");",
+    "  out.status = resp ? resp.status() : 0;",
+    "} catch (e) {",
+    "  out = { error: String(e).slice(0, 200) };",
+    "}",
+    "await b.close();",
+    'process.stdout.write("JSON:" + JSON.stringify(out));',
+  ].join("\n");
+
+  await sandbox.files.write(`${TOOLS_DIR}/lampcode-fetch.mjs`, script);
+  const r = await sandbox.commands.run(
+    `${TOOLS_ENV} node ${TOOLS_DIR}/lampcode-fetch.mjs`,
+    { timeoutMs: 60_000 },
+  );
+  const marker = r.stdout.indexOf("JSON:");
+  if (marker === -1) {
+    logger.warn(
+      { projectId, url, stdoutHead: r.stdout.slice(0, 300), stderrHead: r.stderr.slice(0, 300) },
+      "[e2b] fetchPageText produced no result",
+    );
+    return { error: "the page could not be read" };
+  }
+  const parsed = JSON.parse(r.stdout.slice(marker + 5).trim()) as Record<string, unknown>;
+  if (typeof parsed["error"] === "string") return { error: parsed["error"] };
+
+  const full = typeof parsed["text"] === "string" ? parsed["text"] : "";
+  const status = typeof parsed["status"] === "number" ? parsed["status"] : 0;
+  // A 404's body is a page too, and returning it as content without the status
+  // is how a model "reads the docs" off an error page.
+  if (status >= 400) {
+    return { error: `the server answered HTTP ${status}` };
+  }
+  return {
+    title: typeof parsed["title"] === "string" ? parsed["title"] : "",
+    text: full.slice(0, PAGE_TEXT_MAX_CHARS),
+    clipped: Math.max(0, full.length - PAGE_TEXT_MAX_CHARS),
+  };
+}
+
+/**
  * Open every route the app declares and report what each one renders.
  *
  * Replaces a check that opened `/` alone and answered only "did it crash".
@@ -1183,15 +1292,50 @@ export async function fetchReferenceDesign(
  * on an already-warm dev server, and the one expensive thing — launching
  * Chromium — happens once inside the script rather than once per route.
  */
+/**
+ * WHY THIS RETURNS A `reason` — added 2026-12-09, and it is a restoration, not
+ * a new idea.
+ *
+ * Until today the model had a `check_page` tool, and its `unavailable` branch
+ * was the one place that told the model WHY a gate could not run, in words, and
+ * that the cause was infrastructure rather than its own code. That mattered:
+ * bite 32 is a build that spent a production build, a type check, the suite and
+ * a browser journey chasing a one-sentence failure it could not act on, and
+ * `gate-evidence.test.ts` has pinned the "Why: " and "infrastructure, not your
+ * code" wording ever since.
+ *
+ * `check_page` is deleted (see tools.ts) because a verdict cannot be acted on
+ * and the sweep already rides along with every write. But the sweep returned a
+ * bare `ran: false` with nothing to say, so deleting the tool would have taken
+ * the explanation with it — a smaller version of exactly the discard this
+ * codebase keeps finding (bite 25: an absence has to say why it is there).
+ *
+ * So the reason moves to where the measurement is. All three non-`ran` exits
+ * name their cause, `runPageSweep` passes it on, and `write-files.ts` puts it in
+ * front of the model in the same call. `lastSandboxFailure` is the same source
+ * `skippedGate` uses, so the no-sandbox case says whether the start FAILED or
+ * the sandbox was merely reclaimed — which are different facts with different
+ * remedies.
+ */
 export async function checkRender(
   projectId: string,
   routes: string[],
   requireInitialContent = true,
   requireCollectionSurface = false,
-): Promise<{ report: RenderReport | null; ran: boolean }> {
+): Promise<{ report: RenderReport | null; ran: boolean; reason?: string }> {
   await awaitWarming(projectId);
   const sandbox = sandboxes.get(projectId);
-  if (!sandbox) return { report: null, ran: false };
+  if (!sandbox) {
+    const cause = lastSandboxFailure(projectId);
+    return {
+      report: null,
+      ran: false,
+      reason: cause
+        ? `there is no live sandbox for this project, because starting one failed: ${cause}`
+        : "there is no live sandbox for this project, and no start failure was recorded for " +
+          "it — it was most likely paused or reclaimed rather than broken",
+    };
+  }
   try {
     const r = await runSandboxScriptWithJsonInput(
       sandbox, "lampcode-render.mjs", RENDER_SCRIPT,
@@ -1206,12 +1350,25 @@ export async function checkRender(
         { projectId, stdoutHead: r.stdout.slice(0, 300), stderrHead: r.stderr.slice(0, 300) },
         "[e2b] render check produced no parseable report — pages remain unverified",
       );
-      return { report: null, ran: false };
+      return {
+        report: null,
+        ran: false,
+        reason:
+          "the browser sweep ran but produced no readable report, so no page was actually " +
+          "looked at" +
+          (r.stderr.trim() ? `. It wrote this to stderr: ${r.stderr.trim().slice(0, 400)}` : ""),
+      };
     }
     return { report, ran: true };
   } catch (err) {
     logger.warn({ projectId, err }, "[e2b] render check unavailable — pages remain unverified");
-    return { report: null, ran: false };
+    return {
+      report: null,
+      ran: false,
+      reason:
+        "the browser sweep itself failed to run: " +
+        (err instanceof Error ? err.message : String(err)),
+    };
   }
 }
 

@@ -74,9 +74,36 @@ prompt → build.ts:runFastBuild()      orchestration, gates, repair loops
 ```
 
 **The agentic harness is the default** (`AGENTIC_BUILD_ENABLED`, true unless set to `"false"`).
-The model drives: `write_files`, `edit_file`, `list_files`, `read_file`, `read_logs`,
-`check_page`, `check_types`, `run_tests`, `fetch_reference`, `find_dead_code`,
-`find_wiring_gaps`, `review_code`.
+The model drives: `glob`, `grep`, `read_file`, `shell`, `write_files`, `edit_file`,
+`look_at_page`, `web_fetch`, `web_search`, `read_logs`, `note_finding`, `fetch_reference`,
+`find_dead_code`, `find_wiring_gaps`, `review_code`.
+
+**`list_files`, `search_code`, `check_page`, `check_types` and `run_tests` were DELETED as
+tools on 2026-12-09, and the first four lines of this section used to name them.** Two reasons,
+both measured. The two readers answered from an in-memory snapshot of what *this build* wrote,
+so the template's files, every dependency and anything a `shell` command produced were
+invisible — on a follow-up edit that is most of the codebase, and the model was told code did
+not exist while it sat on disk. The three gates returned a VERDICT: one sentence, no evidence,
+nothing to act on. Twelve of the fourteen rows since 2026-11-10 end with `check_page: "fail"`
+and the model declaring itself done, and bite 32 is what that costs.
+
+**The three gates themselves are NOT gone, and `build_outcome` is unchanged.** They always ran
+server-side regardless of the model's tool calls — the page sweep rides along with every write
+(`write-files.ts` → `runPageSweep`) and `build.ts` calls `runTypeCheck`/`runTests` after the
+loop. What changed is the AUDIENCE: the gates are the user's receipt, and the model gets raw
+evidence instead (`curl` on loopback for a status code, `read_logs`, `npx tsc --noEmit`,
+`npx vitest run <file>`, the sweep's own output with the servers' logs attached). The rule that
+decided each deletion: a tool returning EVIDENCE stays, a tool returning a VERDICT goes.
+
+**There is no separate planning pass.** `planBuild`, `shouldPlan`, `parsePlan` and
+`formatPlanForPrompt` were deleted the same day, with `BUILD_PLANNING_ENABLED` (which by then
+had no reader left). The planner planned BLIND — before a single file had been read — and a
+failed planner made a GOOD build `partial`, because `planningUnverified` was a term in
+`buildIncomplete`. The model plans in its own reasoning inside the loop now, with
+`note_finding` to keep a conclusion that would otherwise be compacted away. The notes at the
+top of `src/agents/build-planner.ts` and inside `src/server/routes/build.ts` hold the full
+reasoning; `BuildPlan` stays in `schema.ts` and `plan/ready` in `outcome-projection.ts` so
+older rows still read back.
 
 **The deterministic repair loops run on BOTH paths**, after the agent finishes — they are gated
 on the build's shape, not on the flag. Nothing there is scheduled for deletion. The
@@ -718,8 +745,12 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
 28. **A nudge is only as safe as the applicability check behind it — and a missing column may
     mean the feature shipped after the row.** Two halves of the same 2026-12-08 work.
 
-    The model runs `check_page` ITSELF, reads `"fail"`, and ends the turn anyway — on twelve
-    of the fourteen rows since 2026-11-10, none of which ran out of turns or money. So the
+    The model ran `check_page` ITSELF, read `"fail"`, and ended the turn anyway — on twelve
+    of the fourteen rows since 2026-11-10, none of which ran out of turns or money. (Past
+    tense from 2026-12-09: the TOOL is deleted, the server-side sweep and the nudge are not,
+    so the nudge now hands back a verdict the model never asked for — which is why
+    `dispatcher.ts` emits a gate event on CHANGE rather than on the tool's name. See "How a
+    build runs".) So the
     tool loop now hands the model its own verdict back, **once**, bounded by
     `nudgedForUnfinishedGates`, exactly like the empty-answer nudge already at that `break`.
     The tempting version — "the model may not finish while a gate is failing" — is unbounded,
@@ -1052,7 +1083,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # tsc --noEmit, src/ and scripts/
-npm test             # ~440 cases, costs nothing, needs no credentials
+npm test             # ~4,950 cases across 133 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

@@ -199,7 +199,17 @@ ok("no objections means no message", gateNudgeMessage([]) === null);
 
 const pageMsg = gateNudgeMessage([{ gate: "page", state: "failing" }], failure);
 ok("a message is produced for a failing page gate", typeof pageMsg === "string" && pageMsg.length > 0);
-ok("the message names the gate that failed", (pageMsg ?? "").includes("check_page"));
+// Names the gate in the words the USER sees on the receipt, not as a tool
+// name. It used to assert `includes("check_page")`; the gate tools were deleted
+// on 2026-12-09 (the note in `tools.ts`) and naming one would be an instruction
+// the model cannot follow, which is worse than no nudge — it spends a round and
+// teaches nothing.
+ok("the message names the gate that failed", /page check/i.test(pageMsg ?? ""));
+ok(
+  "and does not tell the model to call a tool that no longer exists",
+  !/check_page|check_types|run_tests/.test(pageMsg ?? ""),
+  pageMsg ?? "(no message)",
+);
 ok("the message says the gate FAILED", (pageMsg ?? "").includes("FAILED"));
 
 // The specifics are the whole point: "your page gate failed" is a scold, the
@@ -213,7 +223,7 @@ ok(
 const neverMsg = gateNudgeMessage([{ gate: "page", state: "never" }], failure);
 ok(
   "a never-run page gate says so rather than claiming a failure",
-  (neverMsg ?? "").includes("never run") && !(neverMsg ?? "").includes("FAILED"),
+  /never ran/.test(neverMsg ?? "") && !(neverMsg ?? "").includes("FAILED"),
 );
 
 // A `pageFailure` left over from an earlier sweep must not be presented beside
@@ -230,17 +240,31 @@ const huge: PageFailureSummary = {
   routes: [{ route: "/", kinds: ["blank"], reasons: ["x".repeat(50_000)] }],
 };
 const hugeMsg = gateNudgeMessage([{ gate: "page", state: "failing" }], huge) ?? "";
+// Self-calibrating against the message's own fixed text, so it measures the CAP
+// and not the wording. The old version was `< NUDGE_FAILURE_CHARS + 600`, and
+// 600 was the boilerplate as it stood that day — it went red on 2026-12-09 for
+// a wording change that left the cap exactly where it was. The property is that
+// a 50,000-character reason adds no more than the cap to the message, however
+// long the surrounding instructions happen to be.
+const baselineMsg = gateNudgeMessage([{ gate: "page", state: "failing" }]) ?? "";
 ok(
   "the detail is capped, so one broken route cannot flood the next prompt",
-  hugeMsg.length < NUDGE_FAILURE_CHARS + 600,
-  `message length ${hugeMsg.length}`,
+  hugeMsg.length - baselineMsg.length <= NUDGE_FAILURE_CHARS + 200,
+  `message ${hugeMsg.length} vs baseline ${baselineMsg.length}, cap ${NUDGE_FAILURE_CHARS}`,
 );
 
 // A gate that failed with no summary recorded still produces a usable message.
 ok(
   "a failing gate with no detail recorded still yields a message",
-  (gateNudgeMessage([{ gate: "types", state: "failing" }]) ?? "").includes("check_types"),
+  /type check/i.test(gateNudgeMessage([{ gate: "types", state: "failing" }]) ?? ""),
 );
+// Every gate has to be nameable. A `Record` keyed on the gate union means a new
+// gate cannot be added without a label, but an EMPTY label would still compile
+// and would read to the model as "- : FAILED".
+for (const gate of ["page", "types", "tests"] as const) {
+  const msg = gateNudgeMessage([{ gate, state: "failing" }]) ?? "";
+  ok(`the ${gate} gate has a label in the message`, /^- \S.*: FAILED\.$/m.test(msg), msg);
+}
 
 // The model must be able to push back. A nudge that only accepts obedience
 // turns a wrong gate into an unfixable loop, and a model is sometimes right.

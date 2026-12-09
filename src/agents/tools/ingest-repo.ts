@@ -52,8 +52,8 @@ export const ingestRepoHandler: ToolHandler = async (
     return [
       `Loaded the project already in this sandbox: ${Object.keys(loaded.files).length} file(s), ${kb} KB.`,
       ...(loaded.plan?.summary ? [loaded.plan.summary] : []),
-      "code_intel, impact_analysis, find_dead_code, find_wiring_gaps, search_code, review_code, " +
-      "read_file and list_files now answer about it, and shell can reach the whole tree at /home/user/repo.",
+      "code_intel, impact_analysis, find_dead_code, find_wiring_gaps, grep, review_code, " +
+      "read_file and glob now answer about it, and shell can reach the whole tree at /home/user/repo.",
     ].join("\n");
   }
 
@@ -104,8 +104,8 @@ export const ingestRepoHandler: ToolHandler = async (
   ];
   if (outcome.plan?.summary) lines.push(outcome.plan.summary);
   lines.push(
-    "code_intel, impact_analysis, find_dead_code, find_wiring_gaps, search_code, review_code, " +
-    "read_file and list_files now answer about THIS repository. The whole checkout is also on " +
+    "code_intel, impact_analysis, find_dead_code, find_wiring_gaps, grep, review_code, " +
+    "read_file and glob now answer about THIS repository. The whole checkout is also on " +
     "disk at /home/user/repo, so shell can grep it, type-check it and run its tests — one grep " +
     "across the tree costs one call, where reading files one at a time does not finish.",
   );

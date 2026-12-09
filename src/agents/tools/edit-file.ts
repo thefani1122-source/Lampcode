@@ -44,7 +44,7 @@ export const editFileHandler: ToolHandler = async (args: Record<string, unknown>
       if (current === null) return NOT_READY;
       if (current === undefined) {
         return (
-          `Could not read ${path}. Call list_files to see what the project actually contains, ` +
+          `Could not read ${path}. Call glob to see what the project actually contains, ` +
           `or use write_files if this file does not exist yet.`
         );
       }
@@ -101,7 +101,7 @@ export const editFileHandler: ToolHandler = async (args: Record<string, unknown>
       const removed = newString === "";
       return (
         `Edited ${path} — ${removed ? "removed" : "replaced"} 1 occurrence.\n` +
-        `The app is running at ${url}. Call check_page to see what it actually renders.`
+        `The app is running at ${url}.`
       );
     
 };

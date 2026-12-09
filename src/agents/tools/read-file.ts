@@ -25,7 +25,7 @@ export const readFileHandler: ToolHandler = async (args: Record<string, unknown>
         // costs one turn instead of derailing the build.
         return (
           `Could not read ${path}: ${err instanceof Error ? err.message : String(err)}. ` +
-          `Call list_files to see what the project actually contains.`
+          `Call glob to see what the project actually contains.`
         );
       }
     

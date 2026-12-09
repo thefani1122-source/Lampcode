@@ -75,16 +75,32 @@ check("so vision is not switched off by an unrelated error", visionUnavailableRe
   const tool = readFileSync(new URL("../src/agents/tools/look-at-page.ts", import.meta.url), "utf8");
   check("look_at_page checks support before taking a screenshot", tool.indexOf("visionSupported()") < tool.indexOf("capturePreviewScreenshot(projectId)"));
   check("its refusal says why", tool.includes("visionUnavailableReason()"));
-  check("and points at the check that does work", tool.includes("Use check_page instead"));
+  // The PROPERTY: a refusal has to name what the model should do instead, or it
+  // reads as "you cannot see the page" and the build goes on blind. It used to
+  // match "Use check_page instead"; that tool was deleted on 2026-12-09 (the
+  // note in `tools.ts`) and the page evidence now rides along with every write,
+  // so the refusal points there.
+  check("and points at the evidence that does arrive",
+    /page sweep/i.test(tool) && !/check_page/.test(tool));
   check("and tells the model not to retry", tool.includes("Do not call this again in this build"));
   check("it reuses the existing screenshot capture rather than a second one", tool.includes("capturePreviewScreenshot"));
   check("a failed screenshot is not an error either", tool.includes("Could not take a screenshot"));
 
   const defs = readFileSync(new URL("../src/agents/tools.ts", import.meta.url), "utf8");
   check("the tool is offered to agentic builds", defs.indexOf('name: "look_at_page"') > defs.indexOf("export const AGENTIC_BUILD_TOOLS"));
-  check("its description says what check_page cannot see", defs.includes("can never see that the"));
+  check("its description says what the DOM sweep cannot see", defs.includes("can never see that the"));
   check("and warns it is not free", defs.includes("Expensive in tokens"));
-  check("it requires a sandbox", defs.includes('"check_types", "look_at_page"'));
+  // Pinned by MEMBERSHIP, not by its neighbours in the literal. The old form
+  // quoted `"check_types", "look_at_page"` as an adjacent pair, so deleting
+  // `check_types` on 2026-12-09 broke a case about look_at_page.
+  check("it requires a sandbox",
+    /SANDBOX_REQUIRED = new Set\(\[[^\]]*"look_at_page"/.test(defs));
+  // The other half: the two tools that have an honest no-sandbox fallback must
+  // stay OUT, or the fallback is unreachable and a model loses its only way to
+  // tell "nothing matched" from "nothing was looked at".
+  check("glob and grep are not withheld when there is no sandbox",
+    !/SANDBOX_REQUIRED = new Set\(\[[^\]]*"glob"/.test(defs) &&
+    !/SANDBOX_REQUIRED = new Set\(\[[^\]]*"grep"/.test(defs));
 
   const registry = readFileSync(new URL("../src/agents/tools/registry.ts", import.meta.url), "utf8");
   check("the registry can execute it", registry.includes('["look_at_page", lookAtPageHandler]'));

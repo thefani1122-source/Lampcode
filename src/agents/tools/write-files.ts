@@ -139,18 +139,29 @@ export const writeFilesHandler: ToolHandler = async (args: Record<string, unknow
         }
       } else if (reason !== null) {
         const swept = await runPageSweep(ctx, projectId, reason);
-        if (swept !== null) {
-          return `${head}\n\nThe app is running at ${url}. I opened it for you:\n\n${swept}`;
+        if ("text" in swept) {
+          return `${head}\n\nThe app is running at ${url}. I opened it for you:\n\n${swept.text}`;
         }
-        // The sweep could not run. Say so rather than staying silent, because
-        // silence here reads as "and everything was fine".
+        // The sweep could not run — and this branch now carries the CAUSE.
+        //
+        // It used to be one fixed sentence with nothing in it, which is what
+        // `check_page`'s deleted `unavailable` branch existed to avoid: a model
+        // told only that a check failed, with no cause, rewrites working files
+        // to chase it (bite 32, and `gate-evidence.test.ts` pins this wording).
+        // Nothing about the page is verified, and that is said outright rather
+        // than left to be inferred from silence.
         return (
-          `${head}\nThe app is running at ${url}. ` +
-          `I could not open it to check — call check_page yourself; do not assume it renders.`
+          `${head}\nThe app is running at ${url}, but I could not open it, so NOTHING about ` +
+          `what it renders has been verified — do not treat this as working.\n` +
+          `Why: ${swept.unavailable}\n` +
+          `This is infrastructure, not your code: do not rewrite working files to chase it. ` +
+          `Ask the server yourself — \`curl -s -o /dev/null -w '%{http_code}' ${url}\` tells ` +
+          `you whether anything is listening, and read_logs gives you its own output. If it ` +
+          `stays unavailable, say so in your report rather than claiming the page renders.`
         );
       }
 
-      return `${head}\nThe app is running at ${url}. Call check_page to see what it renders.`;
+      return `${head}\nThe app is running at ${url}.`;
     
 };
 

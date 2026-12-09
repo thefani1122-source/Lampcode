@@ -6,7 +6,7 @@ import type { ToolExecutionContext } from "../tools.js";
 /**
  * Let the model LOOK at the page it built (F2).
  *
- * `check_page` reads the DOM: it answers "did it render, were there console
+ * The page sweep reads the DOM: it answers "did it render, were there console
  * errors, is the root empty". It cannot see that the header sits on top of the
  * hero, that white text landed on a white card, or that a layout collapsed at
  * the width the user asked for. Those are the complaints a person makes first,
@@ -31,7 +31,7 @@ export const lookAtPageHandler: ToolHandler = async (
   if (!visionSupported()) {
     return (
       `Cannot look at the page: ${visionUnavailableReason()}. ` +
-      `Use check_page instead — it reads the rendered DOM and the console, which catches a blank ` +
+      `Read the page sweep that rides along with every write instead — it reads the rendered DOM and the console, which catches a blank ` +
       `page, a crash and an unresolved import. Do not call this again in this build.`
     );
   }
@@ -40,7 +40,7 @@ export const lookAtPageHandler: ToolHandler = async (
   if (!shot) {
     return (
       "Could not take a screenshot — the preview may not be serving yet. " +
-      "check_page reports on the same page without needing one."
+      "The page sweep reports on the same page without needing one."
     );
   }
 

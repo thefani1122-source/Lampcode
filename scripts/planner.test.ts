@@ -1,18 +1,19 @@
 /**
- * Cases for the build planner's pure parts: who gets a planning pass, and what
- * survives parsing a model's answer.
+ * Cases for the TRUSTED BUILD SHAPE — the facts a build is given about itself,
+ * and which prompt they reach.
  *
  * No test runner in this repo, so this is a plain script — `npm test` runs it.
  * Non-zero exit if a case fails.
  *
- * Both functions decide things silently. `shouldPlan` spends money when it says
- * yes and leaves a long build unplanned when it says no; `parsePlan` is handed
- * free-form model output and has to refuse a plan that would make the build
- * worse — one naming template-owned files, or an empty one that would put a
- * "planned files" heading with nothing under it into the build prompt.
+ * The file is named after a planner that no longer exists (removed 2026-12-09;
+ * see the note where its cases were). What is left decides things silently and
+ * expensively when it is wrong: `shouldUseFullstackEdit` picks which contract an
+ * edit carries, `inferExistingDatabase` decides whether a project is told it has
+ * Supabase, and `formatBuildShapeForPrompt` is now the ONLY build context the
+ * builder is handed before it starts reading files.
  */
 
-import { shouldPlan, parsePlan, formatPlanForPrompt, formatBuildShapeForPrompt, inferExistingDatabase, shouldUseFullstackEdit, type PlanningBuildShape } from "../src/agents/build-planner.js";
+import { formatBuildShapeForPrompt, inferExistingDatabase, shouldUseFullstackEdit, type PlanningBuildShape } from "../src/agents/build-planner.js";
 import { readFileSync } from "node:fs";
 import { PromptBuilder, loadRelevantSkillsForPrompt } from "../src/agents/prompt-builder.js";
 
@@ -28,363 +29,20 @@ function check(name: string, got: unknown, want: unknown): void {
   }
 }
 
-// ── shouldPlan ────────────────────────────────────────────────────────────────
-
-// EVERY agentic build plans now. Two things used to stand in the way and both
-// are gone, each for a reason worth keeping:
+// ── THE PLANNER'S OWN CASES WERE HERE, and went with the planner ────────────
 //
-//  - An EDIT never planned, on the reasoning that it already has a layout. True
-//    about layout, beside the point about understanding: "add a camera so
-//    people can photograph a dish and get its calories" skipped the only pass
-//    that works out what a feature needs, and the agent improvised it for ten
-//    minutes.
-//  - A SHORT build never planned, on a word count that had been retuned twice
-//    (60, then 38) and patched with three keyword lists. "build me a calorie
-//    tracker" is five words and matches none of them, so the request that most
-//    needed working out — who logs the calories, what is stored, is a database
-//    needed at all — got nothing.
+// Removed 2026-12-09 along with `shouldPlan`, `parsePlan`,
+// `hasCompleteProductBlueprint`, `formatPlanForPrompt` and `planBuild`. They
+// were good cases for code that no longer exists: who got a planning pass, what
+// survived parsing a model's answer, and whether a plan naming template-owned
+// files was refused. The reasoning for the removal is in the long note in
+// `src/server/routes/build.ts` where the pass used to run.
 //
-// The 2026-10-03 measurement that drove those patches is why they were never
-// going to work: across twenty eval prompts, length CANNOT separate complexity
-// (hard 41-62 words, core 38-51, smoke 29-50). A heuristic retuned twice and
-// patched three times is a guess, not a threshold.
-//
-// So the only questions left are the two real exclusions.
-
-const longPrompt = Array.from({ length: 80 }, (_, i) => `word${i}`).join(" ");
-
-check(
-  "a new agentic build is planned",
-  shouldPlan({ prompt: longPrompt, hasExistingCode: false, agenticBuild: true }),
-  true,
-);
-
-check(
-  "an edit is planned too — that is where the request gets understood",
-  shouldPlan({ prompt: longPrompt, hasExistingCode: true, agenticBuild: true }),
-  true,
-);
-
-// The two prompts that were measured failing in production, named so a future
-// threshold cannot quietly exclude them again.
-check(
-  "the five-word first build that used to get nothing",
-  shouldPlan({ prompt: "build me a calorie tracker", hasExistingCode: false, agenticBuild: true }),
-  true,
-);
-
-check(
-  "the one-line edit that used to get nothing",
-  shouldPlan({ prompt: "add a camera", hasExistingCode: true, agenticBuild: true }),
-  true,
-);
-
-check(
-  "a trivial prompt plans as well — length decides nothing any more",
-  shouldPlan({ prompt: "build me a counter app", hasExistingCode: false, agenticBuild: true }),
-  true,
-);
-
-// The pipeline emits one shot of fenced files and never reads a plan, so
-// planning for it would be paid for and thrown away. This is a real exclusion
-// and must stay.
-check(
-  "the pipeline path is never planned",
-  shouldPlan({ prompt: longPrompt, hasExistingCode: false, agenticBuild: false }),
-  false,
-);
-
-check(
-  "the pipeline is not planned on an edit either",
-  shouldPlan({ prompt: longPrompt, hasExistingCode: true, agenticBuild: false }),
-  false,
-);
-
-// ── parsePlan ─────────────────────────────────────────────────────────────────
-
-const bare = parsePlan(JSON.stringify({
-  summary: "A client tracker.",
-  files: [
-    { path: "src/types.ts", purpose: "shared types" },
-    { path: "src/views/Dashboard.tsx", purpose: "KPI cards" },
-  ],
-  outOfScope: ["email notifications"],
-}));
-check("bare JSON parses", bare?.files.length, 2);
-check("summary is kept", bare?.summary, "A client tracker.");
-check("order is preserved", bare?.files.map((f) => f.path), ["src/types.ts", "src/views/Dashboard.tsx"]);
-check("outOfScope is kept", bare?.outOfScope, ["email notifications"]);
-
-// Models fence and preamble their JSON however firmly the prompt says not to.
-check(
-  "a ```json fence parses",
-  parsePlan('```json\n{"summary":"x","files":[{"path":"src/App.tsx","purpose":"shell"}]}\n```')?.files.length,
-  1,
-);
-check(
-  "prose around the JSON parses",
-  parsePlan('Here is the plan:\n{"summary":"x","files":[{"path":"src/a.ts","purpose":"p"}]}\nHope that helps!')
-    ?.files.length,
-  1,
-);
-
-// Refusals. Each of these would make the build worse than no plan at all.
-const validBlueprintApproach = [
-  "SCREENS: a dashboard view with habit summary cards and a weekly progress section",
-  "JOURNEYS: a user adds a habit, marks it complete, and sees the streak update",
-  "DATA: habits and completions are the source of truth, persisted in browser storage",
-  "FIRST RUN: show preview records locally; for a real backend show clear loading, error and empty states",
-  "VISUAL: use a distinct fitness-product layout with responsive sidebar and progress hierarchy",
-  "VERIFICATION: add a habit, complete it, reload and verify the dashboard and weekly progress update",
-];
-const blueprintFiles = [{ path: "src/App.tsx", purpose: "application shell and route composition" }];
-
-check(
-  "a new-app file list without an approach is not an accepted blueprint",
-  parsePlan(JSON.stringify({ summary: "Habit tracker", files: blueprintFiles }), {
-    requireApproach: true, requireBlueprint: true,
-  }),
-  null,
-);
-check(
-  "an approach without all six product decisions is not a complete new-app blueprint",
-  parsePlan(JSON.stringify({
-    summary: "Habit tracker",
-    approach: validBlueprintApproach.slice(0, 3),
-    files: blueprintFiles,
-  }), { requireApproach: true, requireBlueprint: true }),
-  null,
-);
-check(
-  "a complete labelled blueprint is accepted for a new app",
-  parsePlan(JSON.stringify({
-    summary: "Habit tracker",
-    approach: validBlueprintApproach,
-    files: blueprintFiles,
-  }), { requireApproach: true, requireBlueprint: true })?.approach?.length,
-  6,
-);
-check(
-  "an existing-project edit can use one scoped approach decision",
-  parsePlan(JSON.stringify({
-    summary: "Add habit completion",
-    approach: ["JOURNEY: a user marks one existing habit complete and its streak updates"],
-    files: blueprintFiles,
-  }), { requireApproach: true, requireBlueprint: false })?.approach?.length,
-  1,
-);
-check("malformed JSON is refused", parsePlan("{not json at all"), null);
-check("empty output is refused", parsePlan(""), null);
-check("prose with no JSON is refused", parsePlan("I think you should start with the types."), null);
-check(
-  "a plan with neither files nor approach is refused",
-  parsePlan(JSON.stringify({ summary: "x", files: [] })),
-  null,
-);
-
-// ── A read-only request plans NO files, and that is a complete plan ──────────
-// This cost a real build on 2026-12-05. "Find the dead code and report it"
-// produced valid JSON whose summary said only findings would be reported and
-// nothing deleted — correct for the task — and `parsePlan` threw it away for
-// having an empty `files` array. The build then ran with no plan and the user
-// was shown a PARTIAL delivery for a prompt the model had understood.
-{
-  const auditApproach = [
-    "SCREENS: no screen changes — this is an audit of the existing app.",
-    "VERIFICATION: list each unused file with the evidence that nothing imports it.",
-  ];
-  const audit = parsePlan(JSON.stringify({
-    summary: "Audit the existing app for dead code and report verified findings only.",
-    files: [],
-    approach: auditApproach,
-  }), { requireApproach: true });
-  check("a read-only plan with no files is VALID", audit !== null, true);
-  check("and it keeps its approach", audit?.approach?.length ?? 0, 2);
-  check("and reports no files, rather than inventing one", audit?.files.length ?? -1, 0);
-
-  const prompt = audit ? formatPlanForPrompt(audit) : "";
-  check(
-    "the build prompt says no file changes are needed, in words",
-    /NO file changes/.test(prompt) && /read-only task/.test(prompt),
-    true,
-  );
-  check(
-    "and never prints an empty file-decomposition block",
-    /Suggested file decomposition/.test(prompt),
-    false,
-  );
-  check(
-    "and tells the builder not to edit files to satisfy the plan",
-    /Do not write or edit files to satisfy the plan/.test(prompt),
-    true,
-  );
-}
-
-// The converse still holds: a plan WITH files prints its decomposition.
-{
-  const withFiles = parsePlan(JSON.stringify({
-    summary: "x",
-    files: [{ path: "src/App.tsx", purpose: "shell" }],
-    approach: ["SCREENS: one view"],
-  }));
-  const prompt = withFiles ? formatPlanForPrompt(withFiles) : "";
-  check("a plan with files still prints its decomposition",
-    /Suggested file decomposition/.test(prompt) && /src\/App\.tsx/.test(prompt), true);
-  check("and does not claim the task is read-only", /NO file changes/.test(prompt), false);
-}
-check(
-  "a plan whose only files are template-owned is refused",
-  parsePlan(JSON.stringify({ summary: "x", files: [{ path: "src/styles.css", purpose: "styles" }] })),
-  null,
-);
-
-// Template-owned files are dropped rather than failing the whole plan — a plan
-// that names one would otherwise have the build try to write it, be refused,
-// and read that refusal as a failure.
-const withTemplate = parsePlan(JSON.stringify({
-  summary: "x",
-  files: [
-    { path: "src/styles.css", purpose: "styles" },
-    { path: "vite.config.ts", purpose: "config" },
-    { path: "package.json", purpose: "deps" },
-    { path: "src/App.tsx", purpose: "shell" },
-  ],
-}));
-check("template-owned files are dropped", withTemplate?.files.map((f) => f.path), ["src/App.tsx"]);
-
-check(
-  "a leading ./ or / is normalised away",
-  parsePlan(JSON.stringify({ summary: "x", files: [{ path: "./src/a.ts", purpose: "p" }] }))
-    ?.files[0]?.path,
-  "src/a.ts",
-);
-check(
-  "duplicate paths are collapsed",
-  parsePlan(JSON.stringify({
-    summary: "x",
-    files: [
-      { path: "src/a.ts", purpose: "first" },
-      { path: "src/a.ts", purpose: "second" },
-    ],
-  }))?.files.length,
-  1,
-);
-check(
-  "a file with no purpose still counts, with a stated placeholder",
-  parsePlan(JSON.stringify({ summary: "x", files: [{ path: "src/a.ts" }] }))?.files[0]?.purpose,
-  "no stated purpose",
-);
-check(
-  "entries with no usable path are skipped",
-  parsePlan(JSON.stringify({
-    summary: "x",
-    files: [{ path: "" }, { purpose: "orphan" }, "a string", { path: "src/a.ts", purpose: "p" }],
-  }))?.files.map((f) => f.path),
-  ["src/a.ts"],
-);
-check(
-  "a runaway plan is truncated to 25 files",
-  parsePlan(JSON.stringify({
-    summary: "x",
-    files: Array.from({ length: 200 }, (_, i) => ({ path: `src/f${i}.ts`, purpose: "p" })),
-  }))?.files.length,
-  25,
-);
-check(
-  "a missing summary gets a stated placeholder",
-  parsePlan(JSON.stringify({ files: [{ path: "src/a.ts", purpose: "p" }] }))?.summary,
-  "no summary given",
-);
-check(
-  "a non-array outOfScope is ignored rather than crashing",
-  parsePlan(JSON.stringify({
-    summary: "x", files: [{ path: "src/a.ts", purpose: "p" }], outOfScope: "nope",
-  }))?.outOfScope,
-  undefined,
-);
-
-// ── formatPlanForPrompt ───────────────────────────────────────────────────────
-
-const block = formatPlanForPrompt({
-  summary: "A client tracker.",
-  approach: ["the primary workflow creates and updates client records"],
-  files: [
-    { path: "src/types.ts", purpose: "shared types" },
-    { path: "src/views/Dashboard.tsx", purpose: "KPI cards" },
-  ],
-  outOfScope: ["email notifications"],
-});
-check("the block numbers the files in order", /1\. src\/types\.ts — shared types/.test(block), true);
-check("the block lists every file", /2\. src\/views\/Dashboard\.tsx/.test(block), true);
-check("planner out-of-scope stays subordinate to explicit user requirements", /Do not add these unless the original user request explicitly requires them/.test(block), true);
-// The planner saw only the prompt; the builder can see the running app. A plan
-// presented as binding would make the model follow it past learning better.
-check("the plan is treated as product direction while file paths remain adaptable", /Planned product decisions/.test(block) && /Suggested file decomposition/.test(block), true);
-check("the builder is told to implement the named product screens", /implement its named screens/.test(block), true);
-check("the primary journeys are treated as a required deliverable", /primary user journeys/.test(block), true);
-check("the first screen must have meaningful product-specific content and a primary action", /first screen meaningful, product-specific content and a clear primary action/.test(block), true);
-check("loading, failures and genuinely empty data are kept distinct", /loading, failure\/error, and genuinely empty data states/.test(block), true);
-check("the one-file habit is still ruled out", /one large file/.test(block), true);
-check("business logic and persistence require focused tests", /focused unit\/integration tests/.test(block), true);
-check("the builder must execute tests rather than only create them", /test file that was never executed is not verification/.test(block), true);
-
-const noScope = formatPlanForPrompt({ summary: "s", files: [{ path: "src/a.ts", purpose: "p" }] });
-check("no out-of-scope section when there is nothing to exclude", /Planner-suggested out-of-scope items/.test(noScope), false);
-
-
-
-// ── approach: the decisions a file list cannot carry ─────────────────────────
-
-{
-  const plan = parsePlan(JSON.stringify({
-    summary: "A calorie tracker.",
-    approach: [
-      "calories come from a built-in food table, no model call",
-      "entries persist in localStorage; no database needed",
-      "",
-    ],
-    files: [{ path: "src/App.tsx", purpose: "shell" }],
-  }));
-  check("approach is parsed", plan?.approach?.length, 2);
-  check("and blank entries are dropped", plan?.approach?.includes(""), false);
-
-  const text = formatPlanForPrompt(plan!);
-  // Ahead of the paths on purpose: a builder that reads only the file list
-  // rebuilds the shell and leaves the middle of the app empty.
-  check(
-    "the decisions come before the file list",
-    text.indexOf("built-in food table") < text.indexOf("src/App.tsx"),
-    true,
-  );
-  check(
-    "product outcomes are required unless higher-priority user/runtime constraints conflict",
-    text.includes("Treat the approach above as the planned product outcome") &&
-      text.includes("authoritative runtime/framework context"),
-    true,
-  );
-  check(
-    "the file list is a proposed decomposition, not an exhaustive manifest",
-    text.includes("file list is a proposed decomposition"),
-    true,
-  );
-  check(
-    "planner out-of-scope cannot override explicit user requirements",
-    text.includes("must never be used to drop something the user explicitly requested"),
-    true,
-  );
-  check(
-    "the formatter no longer contradicts itself about whether the plan is binding",
-    !text.includes("they are not suggestions") && !text.includes("This is a starting point, not a contract"),
-    true,
-  );
-}
-
-check(
-  "a plan with no approach still formats",
-  typeof formatPlanForPrompt({ summary: "x", files: [{ path: "src/App.tsx", purpose: "shell" }] }),
-  "string",
-);
-
+// What is asserted INSTEAD is at the bottom of this file: that the separate
+// pass has not come back, and that the trusted build shape — the part that was
+// never the planner — still reaches the builder's prompt. That second one
+// matters more now than it did, because it used to be one of two things the
+// builder was given and is now the only one.
 
 // ── authoritative shape passed to both planner and generator ──────────────────
 
@@ -572,37 +230,53 @@ check(
   "unknown",
 );
 
-// Integration guard: the exact same trusted shape must reach the planning call
-// and the generation dispatch, even when planning returned null.
+// ── The separate planning pass stays gone, and the shape still arrives ───────
+//
+// Two assertions in opposite directions, which is the point. The first stops the
+// pass being reintroduced by accident — it was added once by an AI nobody asked,
+// and a second copy would be invisible in a 7,000-line route. The second is the
+// one that would quietly break if someone "cleaned up" the first: removing the
+// planner must NOT take the trusted shape with it, because that shape is what
+// keeps an existing backend edit from being prompted as frontend-only.
+//
+// Comments are stripped line by line before matching, for bite 27's reason in
+// both of its directions: this route file carries prompt text with `/*` inside
+// string literals, so the usual block-comment regex eats a third of it and the
+// assertions go green on code that has vanished.
 const plannerSource = readFileSync("src/agents/build-planner.ts", "utf8");
-check(
-  "the actual planner call requires an approach for every planned build",
-  plannerSource.includes("requireApproach: true"),
-  true,
-);
-check(
-  "new apps require all six labelled product-blueprint decisions",
-  plannerSource.includes("requireBlueprint: Object.keys(existing).length === 0") &&
-    plannerSource.includes("REQUIRED_BLUEPRINT_SECTIONS"),
-  true,
-);
-const promptBuilderSource = readFileSync("src/agents/prompt-builder.ts", "utf8");
-check(
-  "the planning prompt explicitly asks for all six labels",
-  ["SCREENS:", "JOURNEYS:", "DATA:", "FIRST RUN:", "VISUAL:", "VERIFICATION:"]
-    .every((label) => promptBuilderSource.includes(label)),
-  true,
-);
-
 const buildRouteSource = readFileSync("src/server/routes/build.ts", "utf8");
+
+function stripComments(source: string): string {
+  return source
+    .split("\n")
+    .filter((line) => {
+      const t = line.trim();
+      return !(t.startsWith("//") || t.startsWith("/*") || t.startsWith("*"));
+    })
+    .join("\n");
+}
+const plannerCode = stripComments(plannerSource);
+const buildRouteCode = stripComments(buildRouteSource);
+
 check(
-  "planBuild receives the authoritative planningShape",
-  buildRouteSource.includes("shape: planningShape"),
+  "stripping comments leaves most of the source — otherwise every check below is vacuous",
+  buildRouteCode.length > buildRouteSource.length * 0.6,
   true,
 );
 check(
-  "the generator receives build-shape context independently of whether a plan exists",
-  buildRouteSource.includes("formatBuildShapeForPrompt(planningShape)"),
+  "there is no separate planning dispatch any more",
+  plannerCode.includes("planBuild") || plannerCode.includes("parsePlan") ||
+    buildRouteCode.includes("planBuild("),
+  false,
+);
+check(
+  "and nothing dispatches on the planning agent type from the build route",
+  /agentType:\s*"planning"/.test(buildRouteCode),
+  false,
+);
+check(
+  "the builder still receives the trusted build shape",
+  buildRouteCode.includes("formatBuildShapeForPrompt(planningShape)"),
   true,
 );
 check(

@@ -23,11 +23,9 @@ import { findDeadCodeHandler } from "./find-dead-code.js";
 import { findWiringGapsHandler } from "./find-wiring-gaps.js";
 import { deployAppHandler } from "./deploy-app.js";
 import { reviewCodeHandler } from "./review-code.js";
-import { checkPageHandler } from "./check-page.js";
-import { checkTypesHandler } from "./check-types.js";
-import { runTestsHandler } from "./run-tests.js";
-import { listFilesHandler } from "./list-files.js";
-import { searchCodeHandler } from "./search-code.js";
+import { globHandler } from "./glob.js";
+import { grepHandler } from "./grep.js";
+import { webFetchHandler } from "./web-fetch.js";
 import { codeIntelHandler } from "./code-intel.js";
 import { ingestRepoHandler } from "./ingest-repo.js";
 import { checkApiHandler } from "./check-api.js";
@@ -89,11 +87,14 @@ export const REGISTRY: Map<string, ToolHandler> = new Map([
   ["find_wiring_gaps", findWiringGapsHandler],
   ["deploy_app", deployAppHandler],
   ["review_code", reviewCodeHandler],
-  ["check_page", checkPageHandler],
-  ["check_types", checkTypesHandler],
-  ["run_tests", runTestsHandler],
-  ["list_files", listFilesHandler],
-  ["search_code", searchCodeHandler],
+  // The three gate tools that used to sit here (check_page, check_types,
+  // run_tests) are gone, and so are list_files and search_code. See the long
+  // note in tools.ts where their definitions were: the gates still run
+  // server-side for the build receipt, and the model now gets evidence —
+  // glob, grep, shell, read_logs, look_at_page — instead of verdicts.
+  ["glob", globHandler],
+  ["grep", grepHandler],
+  ["web_fetch", webFetchHandler],
   ["code_intel", codeIntelHandler],
   ["ingest_repo", ingestRepoHandler],
   ["check_api", checkApiHandler],
