@@ -7970,3 +7970,220 @@ No real build has exercised the sandbox-side read: `loadAnalysisSource`'s `find`
 never run against a live E2B sandbox, only against synthetic output in the suite. That costs
 money and needs the owner's go-ahead. The parser, the bounds, the merge and the fallback are all
 covered; what is unproven is the one `find` invocation on a real image.
+
+## The page gate was broken by a Playwright API misuse, and the preview never got the credentials it held — 2026-12-10 (second entry)
+
+The owner ran a real build on the deployed code (`build_sessions` **88b79822**, RelayOps, 33
+rounds, $2.08, 23 files) and asked five questions about it. Four of the five turned out to be
+the same two system bugs wearing different clothes, and the fifth was the product working
+correctly. Everything below is from that row, the user's own `user_mcp_connections` row, and a
+measurement run against real Chromium in this container.
+
+### 1. `page.evaluate()` takes ONE argument. We passed four, for a month.
+
+`src/verify/render.ts`'s content inspection was:
+
+```js
+await page.evaluate((cap, emptyStatePattern, requireInitialContent, requireCollectionSurface) => {
+  …
+}, MAX_TEXT, INITIAL_EMPTY_STATE_RE.source, REQUIRE_INITIAL_CONTENT, REQUIRE_COLLECTION_SURFACE)
+```
+
+Playwright's `assertMaxArguments` throws before the callback ever runs:
+
+> Too many arguments. If you need to pass more than 1 argument to the function wrap them in an
+> object.
+
+The throw landed in the per-route `catch`, so the route was pushed onto `out.unreachable`. The
+three-argument form arrived in `4f7ae7f` (**2026-11-08**) and the fourth argument in `f9df62a`
+(**2026-11-12**) — which are the dates this file already records as the start of the page-gate
+collapse: *"twelve of the fourteen rows since 2026-11-10 end with `check_page: "fail"`"* and
+*"zero verified successes across 27 builds from 2026-11-16"*. **This is the cause of both.**
+
+Bite 32's work is what made it findable. The row carries, in full:
+
+```
+"pageFailure": { "routes": [{ "kinds": ["unreachable"], "route": "/", "reasons": [
+  "the page opened but inspecting it failed, so nothing about it was verified: Too many
+   arguments. If you need to pass more than 1 argument to the function wrap them in an object.",
+  "the preview server itself answered HTTP 200 in 56ms, so the server is up and the failure is
+   in the page or the browser" ]}]}
+```
+
+That entry closed with *"the cause becomes visible on the next build"*. It did. The pre-flight
+GET ruled out the dead port that was the leading hypothesis then, and the preserved exception
+named the real one. Without either half this would still be "the browser could not be driven to
+it", which is what the model spent a build and real money arguing with.
+
+**Measured end to end, 2026-12-10**, with the real `RENDER_SCRIPT`, the real preinstalled
+Chromium, and a real local page serving a Next-shaped app:
+
+| script | result |
+|---|---|
+| shipped (one object argument) | `unreachable: []`, 1 route checked, text extracted, layout measured at 1440 and 390, `preflight {ok:true,status:200,ms:15}` |
+| the four-argument form, reconstructed from it | `unreachable: ["/"]`, `{navigated:true, message:"Too many arguments…"}`, 0 routes checked, `preflight {ok:true,status:200,ms:9}` |
+
+Both runs' pre-flight answered 200, so the server was never the problem in either.
+
+The fix is the one the error names: a single destructured object. What is GUARDED is not that
+line but the shape, for every caller — `scripts/page-evaluate-args.test.ts` walks every
+`.evaluate(` / `.evaluateHandle(` call in `src/**` and `e2b-template/*.ts`, counts its top-level
+arguments with a bracket- and quote-aware scanner, and fails on more than two. 242 files, 0
+violations now, 5 arguments on the pre-fix source. The counter is driven directly first
+(including on the exact old snippet) because a guard that cannot be shown to fire is not a
+guard. It is a STATIC suite deliberately: `playwright` is not a dependency of this repo — it is
+installed inside the E2B template — so a behavioural case here would fail CI on a machine with
+no browser, and `npm test` must cost nothing and need nothing.
+
+`scripts/render.test.ts` pinned the positional spelling literally
+(`/INITIAL_EMPTY_STATE_RE\.source, REQUIRE_INITIAL_CONTENT/`) and so went red on the fix while
+being permanently green on the bug — **the sixth time this month a case pinned HOW instead of
+WHAT.** Rewritten to the property: every policy value reaches the page, bound to the callback's
+own parameters.
+
+### 2. The owner reconnected Supabase twice and it still was not scoped to a project
+
+The row, read the same day:
+
+| source | state |
+|---|---|
+| `user_mcp_connections` `provider_slug="supabase"` | connected **2026-12-10 10:52:41**, `meta` keys exactly `url, auth` — **no project ref** |
+| `user_integrations` Supabase row | **none at all** |
+
+So `loadSupabaseIntegration` returned null, `getUserSupabaseMcpAuth` returned a token with no
+`projectRef`, `buildSupabaseMcpUrl` left the session unscoped, and every project-scoped tool
+asked for `project_id` in its arguments instead. That took out three things at once, which is
+why it looked like three faults: `apply_migration` (the receipt's
+`fullstack.schemaApply.error`), `fetchSupabaseProjectCreds` (so the preview got nothing), and
+the model's own inspection tool — which it reported honestly in round one: *"the connected
+Supabase inspection tool is currently failing, so migration execution may remain unverified."*
+
+Bite 33 fixed the SENTENCE, and the sentence was carried out faithfully:
+
+> No Supabase project is selected for this connection, so the migration was not run and no
+> tables were created. The access token is fine — what is missing is the project it should apply
+> to. Reconnect Supabase from Integrations and choose the project your apps should use.
+
+**A remedy the product cannot carry out is not a remedy.** `user_mcp_connections` has six insert
+sites; five take a generic provider slug and **none of them asks Supabase anything**, so
+reconnecting through the OAuth door produces the same unscoped row every time, however many
+times the owner does it. Bite 33's own words were *guard every caller, not the obvious one* —
+the guard was moved to the point of use and the SOURCE of the missing value was left alone.
+
+The ref is discoverable: an unscoped session can call `list_projects`. So
+`resolveSupabaseProjectRef` asks, and `getUserSupabaseMcpAuth` — the one read every door
+already goes through — resolves a missing ref and **writes it back** into the encrypted creds
+and mirrors it into `meta`, so it is paid for once and is visible afterwards without the
+decryption key. Several projects are deliberately **not** guessed between: pointing somebody's
+app at the wrong database is worse than saying so, and `projectRefProblem` gives each of the
+four states a sentence that says what to DO (`resolved` / `ambiguous`, naming them /
+`none` / `unavailable`, carrying the reason). A failure to store the ref never fails the
+connection.
+
+### 3. The preview held the credentials and wrote them under names Next.js cannot read
+
+`writePreviewEnv` wrote `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` and the unprefixed
+server pair. It never wrote `NEXT_PUBLIC_*` — and `nextjs` is `DEFAULT_BUILD_FRAMEWORK`, and
+`NEXTJS_DATABASE_INSTRUCTIONS` in `prompt-builder.ts` has been telling every Next.js build:
+
+> `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` are public values only.
+
+`NEXT_PUBLIC_` is the ONLY way Next.js exposes a value to the browser. So a model that followed
+the contract exactly produced an app that could not see its own database, and — correctly, and
+to its credit — rendered a truthful *"SETUP REQUIRED / Connect Supabase"* card instead of
+fabricating incidents. That card is what the owner saw in the preview and asked about. It was
+the system's fault end to end: bite 4's prompt-vs-reality drift, on the default framework.
+
+Both spellings are written now, for every framework rather than branching: an unread variable
+costs nothing and a missing one costs the build. A case asserts no service-role key ever gets a
+public prefix, because the whole point of those two prefixes is that the browser sees them.
+
+### 4. An empty anon key was being reported as credentials
+
+`getUserSupabasePreviewCreds` ended with
+
+```ts
+if (mcpAuth.projectRef) return { url: `https://${ref}.supabase.co`, anonKey: creds?.anonKey ?? "" };
+```
+
+A non-null return means "connected WITH credentials" to everything upstream — it is what sets
+`databaseSetupState` to `user-connected` and `build_outcome.fullstack.databaseConnected` to
+`true`, and the row from this build says `databaseConnected: true`. Meanwhile `writePreviewEnv`
+tests `if (url && anon)` and so wrote **nothing**, silently, logging only *"No preview DB
+configured"*. Connected, and silent, in the same build. A credential that cannot authenticate
+is not a credential: it returns null now and says why.
+
+### 5. `check_types` and `run_tests` were deleted as tools and nothing took over the RECORDING
+
+The row reads `checkTypes: "never"`, `checkTests: "never"`, and `checkRows` shows
+`compiles: skip` — on a build whose `toolCalls` are `shell: 16` and whose own final report says
+*"TypeScript, the production build, and three unit tests passed."* The gates were not merely
+unrun; for `types` the measurement **was taken and thrown away**. `build.ts`'s type-check repair
+loop runs `runTypeCheck` on every build and repairs real errors with it, and the only recorders
+of `gate: "types"` were the deleted tool and `revalidateStaleGates` — which needs prior
+staleness, which needs a prior run. Bites 25 and 32, again: the measurement happened, the record
+was discarded. CLAUDE.md's claim that *"`build.ts` calls `runTypeCheck`/`runTests` after the
+loop"* was true of the call and false of the record.
+
+Fixed by recording the verdict from the loop that already measures it, on every attempt so the
+last reading stands, and **never** when `unavailable` — `gateFailedOpen` returns `ok: true` so a
+broken sandbox cannot fail a build, and reading that as a verdict would turn an unknown into a
+success. `tests` had no unconditional run at all, so one was added after the type-check loop:
+`npx vitest run` in the sandbox, no model money, after the build is already marked success,
+with `none` kept as its own verdict. A gate that is permanently unknown teaches everyone to
+ignore the card, which is how the unknown-vs-none doctrine decays into "always unknown".
+
+### What was NOT a fault
+
+The owner's other two questions. **The model planned**, in its own reasoning inside the loop,
+exactly as designed when the planning pass was deleted: round one was `glob` → *"Searched past
+decisions for 'RelayOps schema auth incidents'"* → `supabase_query` → three file reads →
+`shell`, then *"The project is a bare Next.js shell with no existing domain logic. I'll build
+around Supabase session/RLS and database-side atomic incident operations."* `toolCalls` records
+`search_engineering_decisions: 3` — the memory guidance added the day before fired on its first
+real build.
+
+**The security notification was our own rule pack working**, on the generated app's
+`src/db/schema.sql`: `src/verify/security.ts` found six tables whose RLS is enabled but does not
+isolate anyone — INSERT policies that never tie `owner_id` to `auth.uid()`, and owner columns no
+policy refers to. Those are real, serious holes in the generated app and the advisory is
+correct.
+
+**And "not production-ready" was not only Supabase.** `completionAudit` on this row: **1 proven,
+9 contradicted, 8 unverified** of 18 extracted requirements — no invitation workflow, no
+responder presence, no acknowledgement or automatic escalation, notifications not delivered
+through a retrying outbox, no persisted dependency editing, postmortems without corrective
+actions, analytics missing the service breakdown, no sensitive-endpoint rate limiting, no
+request correlation IDs. The model's own closing report named almost exactly that list. The
+audit and the model agreed, independently, and both were right — which is the completion audit
+doing the one thing no competitor does.
+
+`promptCache` on this build: **79.6%** of 2,557,515 prompt tokens served from cache across 18
+compactions.
+
+### Also recorded here, from the previous piece of work
+
+**The Redis test clamp only applies to files named `*.test.ts`.** The 2026-12-08 clamp keys off
+`process.argv[1]` ending in `.test.ts`, so a probe script in a scratchpad — outside the repo and
+not named that way — still reconnects for ever. Measured in that window: a probe hung 4+ minutes
+and had to be killed. Any ad-hoc script that imports `../src/` must be named `*.test.ts` and
+live where that path is what `argv[1]` holds, or it will not exit.
+
+### Verification
+
+| check | result |
+|---|---|
+| `npm run typecheck` | **0** |
+| `npm test` | **0** — 5,106 cases, 0 failures, chain reaches `brain-snapshot.test.ts` |
+| `npm run build` | **0**, 1.73 MB |
+| canaries | **7 reverts, 7 red** (one hole on the first pass: the `tests` assertion matched `revalidateStaleGates`'s own runTests/record pair further down the file, so a canary that stopped the new run left it green — rewritten to count the call sites, then red) |
+| real Chromium, real page | table in §1 |
+
+### Not done
+
+The page gate has never been run against a live E2B sandbox from here — the container's network
+policy does not allow E2B — so §1's proof is a real browser and a real page in THIS container,
+not a real preview. The remaining way to be wrong is something about the sandbox's own
+Playwright version, and `e2b-template/template.ts` installs `playwright` unpinned. The ambiguous
+project case is detected, named and refused but there is no UI yet for choosing between them;
+the sentence tells the owner to reconnect and choose, which the Integrations door does support.

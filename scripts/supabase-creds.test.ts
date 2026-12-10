@@ -21,7 +21,10 @@ import {
   buildSupabaseMcpUrl,
   buildSupabaseProjectCredentialArgs,
   extractAnonKey,
+  extractProjectList,
+  projectRefProblem,
 } from "../src/mcp/supabase-mcp.js";
+import { readFileSync } from "node:fs";
 
 let failures = 0;
 function check(name: string, got: unknown, want: unknown): void {
@@ -202,6 +205,187 @@ check(
 ok("an empty result yields null", extractAnonKey({ text: "", data: null }) === null);
 ok("an empty key list yields null", extractAnonKey({ text: "", data: { keys: [] } }) === null);
 ok("unrelated prose yields null", extractAnonKey({ text: "no keys were found", data: null }) === null);
+
+
+// ── which project, and why the owner's reconnect kept not sticking ──────────
+//
+// MEASURED 2026-12-10, from the live row. The owner reconnected Supabase and
+// the build still reported "No Supabase project is selected for this
+// connection". `user_mcp_connections` for that account held
+// `provider_slug: "supabase"`, connected 10:52 that morning, with `meta` of
+// exactly `{url, auth}` — no project ref — and there was no `user_integrations`
+// Supabase row at all. So `getUserSupabaseMcpAuth` returned a token with no
+// ref, `buildSupabaseMcpUrl` left the session unscoped, every project-scoped
+// tool asked for `project_id` in its arguments, and the migration, the anon-key
+// lookup and the model's own inspection tool all failed together. Bite 33 put a
+// readable refusal in front of the user; what it could not do was make the
+// remedy work, because none of the six insert sites asks Supabase anything.
+//
+// The ref is discoverable: an unscoped session can list projects.
+
+/** Comment-only lines out, LINE BY LINE — bite 27, and never the block regex. */
+function codeOnly(src: string): string {
+  return src
+    .split("\n")
+    .filter((line) => {
+      const t = line.trim();
+      return !(t.startsWith("//") || t.startsWith("/*") || t.startsWith("*"));
+    })
+    .join("\n");
+}
+
+{
+  const ONE = { projects: [{ id: "abcdefghijklmnopqrst", name: "relayops" }] };
+  check(
+    "one project in the usual envelope resolves to its ref",
+    extractProjectList({ text: "", data: ONE }),
+    [{ ref: "abcdefghijklmnopqrst", name: "relayops" }],
+  );
+  check(
+    "a bare array is accepted too",
+    extractProjectList({ text: "", data: [{ ref: "abcdefghijklmnopqrst", name: "p" }] }),
+    [{ ref: "abcdefghijklmnopqrst", name: "p" }],
+  );
+  check(
+    "the list can arrive as text instead of structuredContent",
+    extractProjectList({ text: JSON.stringify(ONE), data: null }),
+    [{ ref: "abcdefghijklmnopqrst", name: "relayops" }],
+  );
+  check(
+    "a numeric id is NOT taken for a project ref",
+    extractProjectList({ text: "", data: [{ id: 41, name: "p" }] }),
+    [],
+  );
+  check(
+    "an entry with no usable ref is dropped, not guessed at",
+    extractProjectList({ text: "", data: [{ name: "no ref here" }] }),
+    [],
+  );
+  check(
+    "a project with no name falls back to its ref rather than an empty label",
+    extractProjectList({ text: "", data: [{ id: "abcdefghijklmnopqrst" }] }),
+    [{ ref: "abcdefghijklmnopqrst", name: "abcdefghijklmnopqrst" }],
+  );
+  check(
+    "the same project listed twice is counted once",
+    extractProjectList({ text: "", data: [{ id: "abcdefghijklmnopqrst" }, { ref: "abcdefghijklmnopqrst" }] }).length,
+    1,
+  );
+  check("prose is not a project list", extractProjectList({ text: "no projects", data: null }), []);
+}
+
+{
+  // Each state has to say what to DO. An absence that cannot say why it is
+  // there is bite 25, and this is the message the owner reads on the receipt.
+  ok("a resolved project has no problem to report", projectRefProblem({ kind: "resolved", projectRef: "abcdefghijklmnopqrst", name: null }) === null);
+  const ambiguous = projectRefProblem({
+    kind: "ambiguous",
+    projects: [{ ref: "abcdefghijklmnopqrst", name: "relayops" }, { ref: "tsrqponmlkjihgfedcba", name: "other" }],
+  });
+  ok("several projects names them and asks for a choice", /relayops/.test(ambiguous ?? "") && /choose the project/.test(ambiguous ?? ""));
+  ok("and never claims one was used", !/applied to/.test((ambiguous ?? "").replace("applied to any of them", "")));
+  ok("no project at all says to create one", /no project to use yet/.test(projectRefProblem({ kind: "none" }) ?? ""));
+  const unavailable = projectRefProblem({ kind: "unavailable", reason: "transport_error: socket hang up" });
+  ok("a lookup that failed carries the reason it gave", /socket hang up/.test(unavailable ?? ""));
+  ok("and does not blame the token", !/token is wrong|invalid token/i.test(unavailable ?? ""));
+}
+
+{
+  const integ = codeOnly(readFileSync("src/server/routes/integrations.ts", "utf8"));
+  ok(
+    "the shared read resolves a missing project ref instead of returning a token nothing can use",
+    /resolveSupabaseProjectRef\(\{ accessToken: token \}\)/.test(integ),
+  );
+  ok(
+    "and writes it back, so the lookup is paid for once",
+    /projectRef: resolved\.projectRef/.test(integ) && /\.set\(\{[\s\S]{0,400}?encryptedCreds: enc\.encrypted/.test(integ),
+  );
+  ok(
+    "a failure to store it never fails the connection",
+    /could not store the resolved Supabase project ref/.test(integ),
+  );
+  ok(
+    "an unresolvable project is said out loud with what to do",
+    /projectRefProblem\(resolved\)/.test(integ),
+  );
+  // The empty-anon-key return: a non-null result means "connected WITH
+  // credentials" to everything upstream, while writePreviewEnv tests
+  // `if (url && anon)` and wrote nothing. Connected, and silent.
+  ok(
+    "a project with no readable anon key is not reported as credentials",
+    !/anonKey: creds\?\.anonKey \?\? ""/.test(integ),
+  );
+  ok(
+    "and says why the preview will have none",
+    /no anon key could be read, so the preview gets no credentials/.test(integ),
+  );
+}
+
+{
+  // The other half of the preview's "SETUP REQUIRED / Connect Supabase" card.
+  // NEXT_PUBLIC_* is the ONLY way Next.js exposes a value to the browser, and
+  // nextjs is DEFAULT_BUILD_FRAMEWORK, and the prompt has been telling every
+  // Next.js build to read exactly those two names. The writer emitted only the
+  // Vite spelling, so the app could not see its own database. Bite 4.
+  const e2b = codeOnly(readFileSync("src/preview/e2b-service.ts", "utf8"));
+  ok(
+    "the preview env carries the Next.js spelling",
+    /NEXT_PUBLIC_SUPABASE_URL=\$\{url\}/.test(e2b) && /NEXT_PUBLIC_SUPABASE_ANON_KEY=\$\{anon\}/.test(e2b),
+  );
+  ok(
+    "and still carries the Vite spelling, which React builds read",
+    /VITE_SUPABASE_URL=\$\{url\}/.test(e2b) && /VITE_SUPABASE_ANON_KEY=\$\{anon\}/.test(e2b),
+  );
+  ok(
+    "and the server-side spelling, which has no public prefix",
+    /SUPABASE_URL=\$\{url\}/.test(e2b),
+  );
+  // A service-role key must never become public. The whole point of the
+  // prefixed names is that Vite and Next both EXPOSE them to the browser.
+  ok(
+    "no service-role key is ever given a public prefix",
+    !/(?:NEXT_PUBLIC|VITE)_SUPABASE_SERVICE/.test(e2b),
+  );
+  const prompt = codeOnly(readFileSync("src/agents/prompt-builder.ts", "utf8"));
+  ok(
+    "the Next.js contract still names the variables this writer now provides",
+    /NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY/.test(prompt),
+  );
+}
+
+{
+  // The receipt's own rows. `check_types` and `run_tests` were deleted as
+  // VERDICT tools on 2026-12-09 and nothing took over the RECORDING, so build
+  // 88b79822 ran a real type check (and the model ran the suite itself) while
+  // the card read "not checked" for both.
+  const build = codeOnly(readFileSync("src/server/routes/build.ts", "utf8"));
+  ok(
+    "the type-check loop records the verdict it already measures",
+    /if \(!unavailable\) \{[\s\S]{0,200}?gate: "types"/.test(build),
+  );
+  // This case first read `/runTests\(projectId\)[\s\S]{0,500}?gate: "tests"/`
+  // and a canary that stopped the suite from running left it GREEN — because
+  // `revalidateStaleGates` has its own runTests/record pair further down and
+  // the regex matched that one. The property is that there are now TWO call
+  // sites and TWO recordings: the stale-revalidation one, and the one that
+  // runs unconditionally after every build.
+  const testRuns = (build.match(/await runTests\(projectId\)/g) ?? []).length;
+  const testRecords = (build.match(/gate: "tests"/g) ?? []).length;
+  check("the generated suite is actually run after the build, not only on revalidation", testRuns >= 2, true);
+  check("and both runs record what they found", testRecords >= 2, true);
+  ok(
+    "the post-build run is guarded on a live sandbox rather than assuming one",
+    /if \(hasSandbox\(projectId\) && !sandboxWriteFailed\) \{[\s\S]{0,300}?await runTests\(projectId\)/.test(build),
+  );
+  ok(
+    "a suite that does not exist is \"none\", not a pass",
+    /outcome === "none" \? "none"/.test(build),
+  );
+  ok(
+    "and a gate that could not run records nothing at all",
+    /outcome !== "unavailable"/.test(build),
+  );
+}
 
 console.log(
   failures === 0 ? "\nAll Supabase cred cases passed." : `\n${failures} Supabase cred case(s) FAILED`,

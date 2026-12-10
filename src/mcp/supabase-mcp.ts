@@ -321,6 +321,140 @@ export function extractAnonKey({ text, data }: { text: string; data: unknown }):
  * Runs the generated schema SQL against the user's project as a named migration.
  * This is how "add login / a tasks table" actually provisions the user's DB.
  */
+/**
+ * What a project lookup found. Four states, not a nullable string, because
+ * "the token cannot list projects", "this account has no project" and "this
+ * account has several and nobody has said which" need different sentences in
+ * front of a person — and an absence that cannot say why it is there is the
+ * discard disease this codebase keeps paying for (bite 25).
+ */
+export type SupabaseProjectRefResolution =
+  | { kind: "resolved"; projectRef: string; name: string | null }
+  | { kind: "ambiguous"; projects: { ref: string; name: string }[] }
+  | { kind: "none" }
+  | { kind: "unavailable"; reason: string };
+
+/**
+ * The projects in a `list_projects` answer.
+ *
+ * Pure, and exported, so its cases run without a network: the shape of this
+ * answer is exactly the thing that cost two deployments in
+ * `fetchSupabaseProjectCreds` ("is it in content, or in structuredContent?").
+ * Tolerant about the envelope (a bare array, `{ projects: [...] }`, or
+ * `{ data: [...] }`) and about the ref's key (`id`, `ref`, `project_ref`),
+ * because the remote server is not ours and has changed before. A project
+ * missing a usable ref is DROPPED rather than guessed at.
+ */
+export function extractProjectList({ text, data }: { text: string; data: unknown }): { ref: string; name: string }[] {
+  const candidates: unknown[] = [];
+  const push = (v: unknown): void => {
+    if (Array.isArray(v)) candidates.push(...v);
+    else if (v && typeof v === "object") {
+      const o = v as Record<string, unknown>;
+      for (const key of ["projects", "data", "result", "items"]) {
+        if (Array.isArray(o[key])) candidates.push(...(o[key] as unknown[]));
+      }
+    }
+  };
+  push(data);
+  if (candidates.length === 0 && text) {
+    try { push(JSON.parse(text)); } catch { /* a plain string is not a project list */ }
+  }
+
+  const out: { ref: string; name: string }[] = [];
+  const seen = new Set<string>();
+  for (const entry of candidates) {
+    if (!entry || typeof entry !== "object") continue;
+    const o = entry as Record<string, unknown>;
+    let ref = "";
+    for (const key of ["id", "ref", "project_ref", "projectRef"]) {
+      const v = o[key];
+      // A Supabase project ref is a 20-character lowercase identifier. Checked
+      // rather than trusted, because `id` on some shapes is a numeric row id
+      // and sending that as project_ref would fail in a way that reads like a
+      // permission problem.
+      if (typeof v === "string" && /^[a-z]{20}$/.test(v.trim())) { ref = v.trim(); break; }
+    }
+    if (!ref) continue;
+    if (seen.has(ref)) continue;
+    seen.add(ref);
+    const name = typeof o["name"] === "string" && o["name"].trim() ? o["name"].trim() : ref;
+    out.push({ ref, name });
+  }
+  return out;
+}
+
+/**
+ * Ask the token which projects it can see, so a connection made through a door
+ * that never recorded one can still be scoped.
+ *
+ * This is the other half of bite 33. The guard in `applySupabaseSchema` tells
+ * the user to reconnect and choose a project — and on 2026-12-10 the owner did
+ * reconnect, twice, and the row still came back with `meta` of exactly
+ * `{url, auth}` and no ref, because five of the six insert sites take a
+ * generic provider slug and none of them asks Supabase anything. A remedy the
+ * product cannot carry out is not a remedy. The unscoped session CAN list
+ * projects, so the ref is discoverable — and when there is exactly one, there
+ * is nothing to ask anybody.
+ *
+ * Several projects are NOT guessed between. Picking one would silently point
+ * somebody's app at the wrong database, which is worse than saying so.
+ */
+export async function resolveSupabaseProjectRef(
+  auth: SupabaseMcpAuth,
+): Promise<SupabaseProjectRefResolution> {
+  if (auth.projectRef) return { kind: "resolved", projectRef: auth.projectRef, name: null };
+  try {
+    // Deliberately unscoped: a project_ref is what we are trying to find, and
+    // read-only, because listing is a read.
+    return await withSupabaseMcp({ accessToken: auth.accessToken }, true, async (client) => {
+      const r = await client.callTool({ name: "list_projects", arguments: {} });
+      assertNotError(r, "list_projects");
+      const projects = extractProjectList(payloadOf(r));
+      if (projects.length === 1) {
+        const only = projects[0]!;
+        return { kind: "resolved", projectRef: only.ref, name: only.name };
+      }
+      if (projects.length > 1) return { kind: "ambiguous", projects };
+      return { kind: "none" };
+    });
+  } catch (err) {
+    const category = safeMcpFailureCategory(err);
+    logger.warn({ stage: "list_projects", category }, "[mcp] Supabase project list failed");
+    return { kind: "unavailable", reason: `${category}: ${sanitizeMcpError(err instanceof Error ? err.message : String(err))}` };
+  }
+}
+
+/**
+ * The sentence a person gets when no project could be settled on.
+ *
+ * One function so the build receipt, the preview log and any later door say
+ * the same thing, and so each state says what to DO rather than that something
+ * went wrong.
+ */
+export function projectRefProblem(resolution: SupabaseProjectRefResolution): string | null {
+  switch (resolution.kind) {
+    case "resolved":
+      return null;
+    case "ambiguous":
+      return (
+        "Your Supabase account has more than one project and this connection does not say which one to use, " +
+        `so nothing was applied to any of them. Projects found: ${resolution.projects.map((p) => p.name).join(", ")}. ` +
+        "Reconnect Supabase from Integrations and choose the project your apps should use."
+      );
+    case "none":
+      return (
+        "The Supabase connection works, but the account has no project to use yet. " +
+        "Create a project in Supabase, then reconnect it from Integrations."
+      );
+    case "unavailable":
+      return (
+        "Supabase is connected but could not be asked which project to use, so nothing was applied. " +
+        `The reason it gave: ${resolution.reason}. Reconnect Supabase from Integrations and choose a project.`
+      );
+  }
+}
+
 export async function applySupabaseSchema(
   auth: SupabaseMcpAuth,
   name: string,

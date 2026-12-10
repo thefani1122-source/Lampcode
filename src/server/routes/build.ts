@@ -4511,7 +4511,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
         const MAX_TYPECHECK_ATTEMPTS = 2;
         let lastTypeFingerprint = "";
         for (let attempt = 0; attempt <= MAX_TYPECHECK_ATTEMPTS; attempt++) {
-          const { ok, issues: allIssues } = await runTypeCheck(projectId).catch((err: unknown) => gateFailedOpen("runTypeCheck", sessionId, projectId, err));
+          const { ok, issues: allIssues, unavailable } = await runTypeCheck(projectId).catch((err: unknown) => gateFailedOpen("runTypeCheck", sessionId, projectId, err));
           // Drop errors in template-owned files. A rewrite of one is discarded
           // on the way into the sandbox, so reporting it to the user as "your
           // generated files have type errors" is wrong, and dispatching a fix
@@ -4528,6 +4528,34 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
               "Type errors in template-owned files — not fixable from here, ignoring",
             );
           }
+
+          // Record the verdict of the type check that just ran.
+          //
+          // It was being thrown away. Until 2026-12-09 the `types` gate was
+          // only ever recorded from the model calling `check_types`, and that
+          // tool was deleted as a VERDICT tool — correctly, but nothing took
+          // over the recording, so this loop ran a real type check on every
+          // build, repaired real errors with it, and the user's receipt still
+          // read `checkTypes: "never"`. Measured on build 88b79822
+          // (2026-12-10): sixteen shell calls, the model's own report saying
+          // TypeScript passed, and "not checked" on the card. Same disease as
+          // bites 25 and 32 — the measurement happened and the record was
+          // discarded.
+          //
+          // `unavailable` is NOT recorded as a pass: `gateFailedOpen` returns
+          // `ok: true` so a broken sandbox cannot fail a build, and reading
+          // that as a verdict would turn an unknown into a success, which is
+          // the one thing the unknown-vs-none doctrine forbids. Recorded on
+          // every attempt, so the LAST reading — after any repair — is the one
+          // that stands, exactly as `revalidateStaleGates` does it.
+          if (!unavailable) {
+            recorder.record({
+              type: "verification/result",
+              gate: "types",
+              status: issues.length === 0 ? "pass" : "fail",
+            });
+          }
+
           if (ok || issues.length === 0) break;
 
           const fingerprint = issues.map((i) => `${i.source}:${i.message}`).sort().join("|");
@@ -4608,6 +4636,36 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
           if (!(await applyRepairWriteToSandbox("type-check", repaired))) return;
           repairedAfterCompletion = true;
           recorder.record({ type: "repair/applied", kind: "type-check" });
+        }
+      }
+
+      // Run the generated project's own test suite, once, and record what it
+      // said.
+      //
+      // Nothing did. `run_tests` was the only thing that ever recorded this
+      // gate and it was deleted on 2026-12-09 as a VERDICT tool — right for
+      // the MODEL, which now runs `npx vitest run` itself and reads the real
+      // output, and wrong for the RECEIPT, which was left with a row that
+      // could never be anything but "not checked". A gate that is permanently
+      // unknown teaches everyone to ignore the card, which is how the
+      // unknown-vs-none doctrine decays into "always unknown".
+      //
+      // Costs no model money: it is `npx vitest run` inside the sandbox, after
+      // the build is already marked success, and nothing here can fail or
+      // refund it. "none" is kept as its own verdict — a suite that does not
+      // exist has not passed — and an `unavailable` run records nothing at
+      // all, because a gate that could not run is not a gate that passed.
+      if (hasSandbox(projectId) && !sandboxWriteFailed) {
+        const tests = await runTests(projectId).catch((err: unknown) => {
+          logger.warn({ sessionId, projectId, err }, "Post-build test run errored — tests stay unverified");
+          return null;
+        });
+        if (tests && tests.outcome !== "unavailable") {
+          recorder.record({
+            type: "verification/result",
+            gate: "tests",
+            status: tests.outcome === "none" ? "none" : tests.outcome === "passed" ? "pass" : "fail",
+          });
         }
       }
 

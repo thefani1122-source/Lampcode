@@ -95,6 +95,14 @@ evidence instead (`curl` on loopback for a status code, `read_logs`, `npx tsc --
 `npx vitest run <file>`, the sweep's own output with the servers' logs attached). The rule that
 decided each deletion: a tool returning EVIDENCE stays, a tool returning a VERDICT goes.
 
+**What the deletion broke, fixed 2026-12-10: the deleted tools were also the only RECORDERS of
+`types` and `tests`.** The first build on the new code read `checkTypes: "never"` and
+`checkTests: "never"` while the model had run both itself through `shell` and said so. The
+type-check repair loop in `build.ts` had been running `runTypeCheck` all along and discarding
+the verdict; it records it now, on every attempt so the last reading stands, and never when the
+gate was `unavailable`. `tests` had no server-side run at all, so one was added after that loop
+— `npx vitest run` in the sandbox, no model money, `none` kept as its own verdict.
+
 **There is no separate planning pass.** `planBuild`, `shouldPlan`, `parsePlan` and
 `formatPlanForPrompt` were deleted the same day, with `BUILD_PLANNING_ENABLED` (which by then
 had no reader left). The planner planned BLIND — before a single file had been read — and a
@@ -1047,6 +1055,51 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
 
     Canaries: nine reverts, nine red. `npm test` 0, typecheck 0, build 0.
 
+36. **`page.evaluate()` takes ONE argument, and the page gate passed four for a month — so a
+    remedy nobody can carry out, and a measurement nobody records, are both the same bug.**
+    2026-12-10, from a real build (`build_sessions` 88b79822). Four findings, one day; HISTORY
+    has the row, the dates and the end-to-end measurement.
+
+    **The page gate.** `render.ts`'s content inspection called
+    `page.evaluate(fn, a, b, c, d)`. Playwright throws *"Too many arguments. If you need to
+    pass more than 1 argument to the function wrap them in an object."* before the callback
+    runs, the throw landed in the route catch, and the route was reported **unreachable**. The
+    three-argument form shipped 2026-11-08 and the fourth argument 2026-11-12 — **the exact
+    dates this file already blamed for "twelve of the fourteen rows since 2026-11-10 end with
+    `check_page: "fail"`" and "zero verified successes across 27 builds".** Measured against the
+    real Chromium here: fixed → `unreachable: []` with text and both viewports read; the old
+    form → `unreachable: ["/"]` with that sentence. Both pre-flights answered 200, so the dead
+    port bite 32 suspected was never it — and bite 32's two halves, the pre-flight GET and the
+    preserved exception, are the only reason the cause was readable at all.
+    `scripts/page-evaluate-args.test.ts` now counts the top-level arguments of EVERY
+    `.evaluate(` call in `src/**` and `e2b-template/*.ts` and fails on more than two. It is
+    static on purpose: `playwright` is not a dependency of this repo, so a behavioural case
+    would fail CI on a machine with no browser.
+
+    **The Supabase connection.** Bite 33's refusal tells the user to reconnect and choose a
+    project. The owner did, twice, and the row came back with `meta` of exactly `{url, auth}`
+    and no ref — because five of the six insert sites take a generic provider slug and **none of
+    them asks Supabase anything**. A remedy the product cannot carry out is not a remedy.
+    `resolveSupabaseProjectRef` asks `list_projects` on the unscoped session and
+    `getUserSupabaseMcpAuth` — the read every door goes through — resolves and **writes the ref
+    back**, so it is paid for once. Several projects are not guessed between; `projectRefProblem`
+    gives each state a sentence saying what to do.
+
+    **The preview env.** `writePreviewEnv` wrote `VITE_*` and the unprefixed server pair, never
+    `NEXT_PUBLIC_*` — while `nextjs` is `DEFAULT_BUILD_FRAMEWORK` and the prompt tells every
+    Next.js build to read exactly those two names. `NEXT_PUBLIC_` is the only way Next.js
+    exposes a value to the browser, so a model obeying the contract got an app that could not
+    see its own database and honestly rendered a "connect Supabase" card. Bite 4, on the default
+    framework. Both spellings are written now, for every framework: an unread variable costs
+    nothing, a missing one costs the build.
+
+    **And "connected" meant two different things in one build.**
+    `getUserSupabasePreviewCreds` returned `anonKey: ""` rather than null when it knew the
+    project but could not read a key. Non-null means "connected with credentials" everywhere
+    upstream — it is what made `databaseConnected: true` on that row — while `writePreviewEnv`
+    tests `if (url && anon)` and wrote nothing, silently. A credential that cannot authenticate
+    is not a credential.
+
 ## What makes this product different — and why it is currently invisible
 
 The build loop is table stakes; every competitor has one, on better models. Three things here
@@ -1104,7 +1157,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # tsc --noEmit, src/ and scripts/
-npm test             # ~5,050 cases across 134 suites, costs nothing, needs no credentials
+npm test             # ~5,106 cases across 135 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

@@ -681,6 +681,17 @@ async function writePreviewEnv(sandbox: Sandbox, projectId: string, log: Preview
   if (url && anon) {
     env +=
       `VITE_SUPABASE_URL=${url}\nVITE_SUPABASE_ANON_KEY=${anon}\n` +
+      // NEXT_PUBLIC_* is not a nicety: it is the ONLY way Next.js exposes a
+      // value to the browser, and `nextjs` is DEFAULT_BUILD_FRAMEWORK. The
+      // prompt has told every Next.js build to read
+      // NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY
+      // (NEXTJS_DATABASE_INSTRUCTIONS) while this writer emitted only the Vite
+      // spelling, so a model that followed the contract exactly got an app
+      // that could not see its own database and honestly rendered a "connect
+      // Supabase" setup state instead. Prompt-vs-reality drift, bite 4, on the
+      // default framework. Written for every framework rather than branching:
+      // an unread variable costs nothing, and a missing one costs the build.
+      `NEXT_PUBLIC_SUPABASE_URL=${url}\nNEXT_PUBLIC_SUPABASE_ANON_KEY=${anon}\n` +
       `SUPABASE_URL=${url}\nSUPABASE_ANON_KEY=${anon}\n` +
       (serviceKey ? `SUPABASE_SERVICE_KEY=${serviceKey}\nSUPABASE_SERVICE_ROLE_KEY=${serviceKey}\n` : "");
     if (serviceKey) log("Backend has service-role access to your own Supabase project");
