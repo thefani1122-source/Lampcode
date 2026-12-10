@@ -33,7 +33,7 @@ const CONTEXT_LINES = 2;
 const MAX_LINE_CHARS = 1_000;
 const SKIP_DIRS = new Set([".git", "dist", "node_modules"]);
 
-function normalizePath(path: string): string {
+export function normalizePath(path: string): string {
   return path.replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
@@ -48,8 +48,14 @@ function isBinaryLike(content: string): boolean {
   return sample.length > 0 && controls / sample.length > 0.01;
 }
 
-/** A single star stays in one path segment; a double star can cross folders. */
-function globMatcher(glob: string): RegExp {
+/**
+ * A single star stays in one path segment; a double star can cross folders.
+ *
+ * Exported because the `glob` tool matches the sandbox's real file list with
+ * exactly these semantics. Two glob implementations in one repo is two sets of
+ * edge cases, and the one the model is told about has to be the one that runs.
+ */
+export function globMatcher(glob: string): RegExp {
   let source = "^";
   for (let i = 0; i < glob.length; i++) {
     const char = glob[i]!;

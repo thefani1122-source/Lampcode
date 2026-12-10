@@ -29,7 +29,14 @@ check("query allowlist is explicit and exported", disclosureSource.includes("QUE
 for (const forbidden of ["write_files", "edit_file", "delete_file", "shell", "deploy_app", "vercel_write", "install_plugin_from_github", "manage_plugin"]) {
   check(`queryMode excludes ${forbidden}`, QUERY_MODE_READONLY_TOOL_NAMES.has(forbidden), false);
 }
-for (const required of ["list_files", "read_file", "read_project_file", "search_code", "review_code", "web_search", "github_query", "vercel_query"]) {
+// `list_files` and `search_code` were here until 2026-12-09, when they were
+// replaced by `glob` and `grep` (the note in `tools.ts`). `web_fetch` joins
+// them: a query turn is where someone asks about a library or an error, and a
+// five-line search snippet is enough to FIND the page and never enough to
+// follow it. It writes nothing of the user's and cannot reach localhost or any
+// private address, which `isFetchableReferenceUrl` enforces — so it belongs on
+// the read-only side by the same reasoning `fetch_reference` already does.
+for (const required of ["glob", "grep", "web_fetch", "read_file", "read_project_file", "review_code", "web_search", "github_query", "vercel_query"]) {
   check(`queryMode includes ${required}`, QUERY_MODE_READONLY_TOOL_NAMES.has(required), true);
 }
 

@@ -8,10 +8,27 @@
  * `break; // model is done` in the tool loop. On twelve of fourteen rows
  * `checkPage` reads `"fail"`.
  *
- * And that verdict is the model's OWN: `gateResults.checkPage` is written by
- * the `check_page` tool call, not by a later server-side sweep. So this is not
- * a model that lacked the information. It ran the gate, read the failure, and
- * ended the turn.
+ * WHERE THAT VERDICT COMES FROM — and this paragraph said the opposite until
+ * 2026-12-09. It read: "that verdict is the model's OWN: `gateResults.checkPage`
+ * is written by the `check_page` tool call, not by a later server-side sweep."
+ * That was already only half true when it was written — `write-files.ts` has
+ * called `runPageSweep` on every write since well before it, whenever
+ * `autoCheckReason` says the verdict is missing or stale, and its own comment
+ * records a build where "the model never asked for it". It is now simply false:
+ * `check_page` is DELETED (see the note in `tools.ts`) and the automatic sweep
+ * is the only writer.
+ *
+ * That does not weaken the case for this nudge; it sharpens it. The model is
+ * SHOWN the sweep's findings in the result of its own write call — the page it
+ * just changed, what rendered, the console errors, and since bite 35 the dev
+ * server's own output beside them. So it is still not a model that lacked the
+ * information. It read the failure in a tool result and ended the turn.
+ *
+ * What DID change is what a nudge can ask for. "Re-run the check" was an
+ * instruction to call a tool that no longer exists. The gates now re-measure
+ * themselves: fixing a file triggers a fresh sweep in the same call, and the
+ * type and test verdicts come from `build.ts` after the loop. So the nudge asks
+ * for the FIX, and names the commands that produce the evidence.
  *
  * WHY THE OBVIOUS FIX IS THE WRONG ONE. "The model may not finish while a gate
  * is failing" is unbounded. On a build the model cannot fix it spins to the
@@ -45,16 +62,22 @@
  * never ran is not covered there at all. It is the one hole nothing else fills.
  *
  * It is nudged only while the page gate APPLIES, read from `pageGateApplies`,
- * never from a label alone. **`check_types` and `run_tests` get no `never`
+ * never from a label alone. **The types and tests gates get no `never`
  * case at all**, deliberately: there is no equivalent applicability check for
  * either. A Python/FastAPI build has no TypeScript to check and a build nobody
- * asked for tests on has no suite, so "you never ran check_types" would be a
+ * asked for tests on has no suite, so "you never checked the types" would be a
  * wrong instruction bought with real money on exactly the builds that are
  * already fine. A nudge is only as safe as the applicability check behind it —
  * the mirror of bite 25's rule that a relaxation is only as trustworthy as the
  * non-model check behind it. Both of those gates are nudged on an actual
  * `"fail"`, which needs no applicability check: a gate that ran and said no has
  * answered the question itself.
+ *
+ * One consequence of the deletion worth stating, because it looks like a loss
+ * and is not: the page gate's `never` case is now almost unreachable, since any
+ * write triggers the sweep. A build that reaches the end with `never` is one
+ * that wrote no file at all — which is worth a nudge for a different reason,
+ * and the message says so.
  */
 
 import type { GateOutcome, PageGateOutcome, TestGateOutcome } from "./tools.js";
@@ -158,29 +181,63 @@ export function gateNudgeMessage(
    *  instead of another attempt, because by then another attempt is not what
    *  is missing. */
   attempt: number = 1,
+  /** What the free deterministic checks object to, from
+   *  `deterministicObjection` below. These stand on their own: a build whose
+   *  three gates all pass can still have a button that calls nothing, and that
+   *  is the case this was added for. */
+  deterministic?: DeterministicObjection | null,
 ): string | null {
-  if (gates.length === 0) return null;
+  if (gates.length === 0 && !deterministic) return null;
 
   const lines: string[] = [
-    "You ended your turn, but the checks you ran do not agree that this is finished:",
+    "You ended your turn, but what this build has measured does not agree that it is finished:",
     "",
   ];
 
+  // Gate names as the USER sees them on the receipt, not as tool names. The
+  // tools that used to carry these names are gone, and telling the model to
+  // call one would be an instruction it cannot follow — which is worse than no
+  // nudge, because it spends a round and teaches nothing.
+  const GATE_LABEL: Record<UnfinishedGate["gate"], string> = {
+    page: "The page check",
+    types: "The type check",
+    tests: "The test run",
+  };
+
   for (const g of gates) {
+    const label = GATE_LABEL[g.gate];
     if (g.state === "never") {
       lines.push(
         g.gate === "page"
-          ? "- check_page: never run. Nothing has confirmed the app renders."
-          : `- check_${g.gate}: never run. Nothing has confirmed this.`,
+          ? `- ${label}: never ran, which means this build has written no file. ` +
+            "Nothing has confirmed the app renders, and nothing has changed."
+          : `- ${label}: never ran. Nothing has confirmed this.`,
       );
     } else {
-      lines.push(`- check_${g.gate}: FAILED.`);
+      lines.push(`- ${label}: FAILED.`);
     }
   }
 
   const detail = pageFailure ? pageFailureLine(pageFailure) : "";
   if (detail && gates.some((g) => g.gate === "page" && g.state === "failing")) {
     lines.push("", `Page failure detail: ${detail.slice(0, NUDGE_FAILURE_CHARS)}`);
+  }
+
+  // The findings themselves, not a count of them. A count is a scold; a path,
+  // a symbol and a sentence are something to act on — the same reason
+  // `pageFailure` is quoted above rather than described.
+  if (deterministic) {
+    lines.push(
+      "",
+      `${deterministic.count} thing(s) render or are declared but do not work. These are from ` +
+        "free deterministic checks over the project's own source — no model judged them:",
+      "",
+      deterministic.detail,
+      "",
+      "These are the findings that otherwise go to a repair pass AFTER your turn ends, " +
+        "which runs without your tools and without the project. You can fix them here, " +
+        "where you can read the files.",
+    );
   }
 
   if (attempt >= MAX_GATE_NUDGES) {
@@ -196,9 +253,11 @@ export function gateNudgeMessage(
       "This is the last time you will be asked, so do not simply repeat that the work",
       "is complete. Do ONE of two things:",
       "",
-      "1. If you can still fix the cause, fix it and re-run the check that failed.",
+      "1. If you can still fix the cause, fix it. The check re-measures itself when",
+      "   you write the fix.",
       "2. If you cannot, write it into your report in plain words: which check is",
-      "   failing, what you measured when you investigated it, and why you believe",
+      "   failing, what you measured when you investigated it (the HTTP status of the",
+      "   dev server, what the logs said, what the compiler said), and why you believe",
       "   it cannot be cleared from here. If the cause is this platform rather than",
       "   the app, say that too.",
       "",
@@ -210,11 +269,136 @@ export function gateNudgeMessage(
 
   lines.push(
     "",
-    "Fix the cause, then re-run the check that failed so there is a fresh verdict.",
+    "Fix the cause. The checks re-measure themselves once you do: writing a file",
+    "re-opens the page and reports what it rendered, so a real fix produces a fresh",
+    "verdict in the same call. To see more than that result gives you:",
+    "",
+    "  curl -s -o /dev/null -w '%{http_code}' http://localhost:<dev port>/   is anything listening",
+    "  curl -s http://localhost:<dev port>/ | head -50                       what it actually sends",
+    "  read_logs()                                                           the server's own reason",
+    "  npx tsc --noEmit                                                      every type error, with lines",
+    "  npx vitest run                                                        the suite",
+    "",
     "If you believe a check is wrong, say so plainly and say why — do not simply",
     "repeat that the work is complete, because the recorded verdict is what the",
     "user is shown.",
   );
 
   return lines.join("\n");
+}
+
+// ── The free deterministic checks, INSIDE the loop ─────────────────────────
+//
+// Added 2026-12-10, on the owner's instruction, and the instruction is the
+// argument: "ye saare checks tools hone chahiye jo main loop ke andar chalein,
+// taake model natija dekhe aur khud theek kare — alag andhi dispatches nahi jo
+// baad mein chalein."
+//
+// `findWiringGaps` and `findDeadCode` cost NOTHING — no model call, no sandbox,
+// no network — and until now their findings reached the model only through
+// build.ts's repair dispatches AFTER the loop had ended. Those dispatches run
+// blind: no tools, no project, one prompt each, and bite 29 is the record of
+// what that produces (a repair asked to return complete files while being shown
+// a list of export names). Handing the same findings to the model while it is
+// still in the loop, with its tools and its context, is cheaper per finding AND
+// more likely to fix it. The repair dispatches stay — they are the net under a
+// model that stops anyway — but they should have less to do.
+//
+// WHAT IS AND IS NOT AN OBJECTION. The line is: does this make the app fail to
+// do what the user asked? A button that calls nothing does. An unused import
+// does not. So:
+//
+//   objections     dead-handler, button-no-handler, form-no-submit,
+//                  hardcoded-dev-host, dead-link, missing-endpoint,
+//                  never-rendered, orphan-stylesheet
+//   NOT objections placeholder-text, orphan-endpoint  — bite 22: a check whose
+//                  fix is a product decision gets a warn row, never a gate term
+//   NOT objections unused-import, unreferenced-export — real, trivial, and on
+//                  nearly every build. Spending a round of the owner's money on
+//                  tidiness is the wrong trade; `find_dead_code` still reports
+//                  them to a model that asks.
+//
+// NO NEW BUDGET. This shares `MAX_GATE_NUDGES` with the gate objections, so the
+// worst case is unchanged at two extra rounds per build. Bite 28's reasoning
+// applies here word for word: bounded beats forbidden when the downside is the
+// owner's money.
+
+import { findWiringGaps, type WiringKind } from "../verify/wiring.js";
+import { findDeadCode, type DeadCodeKind } from "../verify/dead-code.js";
+
+const OBJECTIONABLE_WIRING: ReadonlySet<WiringKind> = new Set<WiringKind>([
+  "dead-handler",
+  "button-no-handler",
+  "form-no-submit",
+  "hardcoded-dev-host",
+  "dead-link",
+  "missing-endpoint",
+]);
+
+const OBJECTIONABLE_DEAD_CODE: ReadonlySet<DeadCodeKind> = new Set<DeadCodeKind>([
+  "never-rendered",
+  "orphan-stylesheet",
+]);
+
+/** How many characters of deterministic detail one nudge may carry. */
+export const DETERMINISTIC_DETAIL_CHARS = 1_400;
+
+/** How many individual findings are quoted, before the rest are counted. */
+export const DETERMINISTIC_MAX_LINES = 12;
+
+export type DeterministicObjection = {
+  /** How many objectionable findings there are in total. */
+  count: number;
+  /** The quoted ones, one per line, already bounded. */
+  detail: string;
+};
+
+/**
+ * The free checks' objections to the model's claim to be finished.
+ *
+ * `null` means they found nothing worth a round — which includes the case where
+ * everything they found is advisory. Pure function of the files, so a case can
+ * drive it without a build.
+ */
+export function deterministicObjection(
+  files: Record<string, string>,
+): DeterministicObjection | null {
+  if (Object.keys(files).length === 0) return null;
+
+  const lines: string[] = [];
+  let count = 0;
+
+  const add = (where: string, what: string): void => {
+    count += 1;
+    if (lines.length < DETERMINISTIC_MAX_LINES) lines.push(`- ${where}: ${what}`);
+  };
+
+  // `path` and `symbol`, not a line number: neither analyser produces one, and
+  // the symbol is what the model greps for anyway.
+  for (const f of findWiringGaps(files)) {
+    if (!OBJECTIONABLE_WIRING.has(f.kind)) continue;
+    add(`${f.path} (${f.symbol})`, `${f.kind} — ${f.detail}`);
+  }
+  for (const f of findDeadCode(files)) {
+    if (!OBJECTIONABLE_DEAD_CODE.has(f.kind)) continue;
+    add(`${f.path} (${f.symbol})`, `${f.kind} — ${f.detail}`);
+  }
+
+  if (count === 0) return null;
+
+  // The char budget is spent on the QUOTED lines, and the remainder line is
+  // appended after it. The other order was written first and the suite caught
+  // it: twelve long findings overran the budget, the truncation cut the tail,
+  // and the one line saying how many were not shown was the line it cut — so a
+  // long list silently became a short one. That is the discard disease this
+  // codebase keeps finding (bite 25), reintroduced by a cap.
+  let quoted = lines.join("\n");
+  let shown = lines.length;
+  while (quoted.length > DETERMINISTIC_DETAIL_CHARS && shown > 1) {
+    shown -= 1;
+    quoted = lines.slice(0, shown).join("\n");
+  }
+  const detail =
+    count > shown ? `${quoted}\n- and ${count - shown} more of the same kinds.` : quoted;
+  return { count, detail };
 }

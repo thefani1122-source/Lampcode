@@ -44,7 +44,8 @@ export const checkApiHandler: ToolHandler = async (
   const exchanges = ctx.apiTraffic?.value ?? [];
   if (exchanges.length === 0 && ctx.lastRender?.report === undefined) {
     return (
-      "No pages have been checked yet, so no traffic has been recorded. Call check_page first — " +
+      "No pages have been opened yet, so no traffic has been recorded. Write a file (which opens " +
+      "the app) or drive it with browser_interact first — " +
       "the requests are captured while it loads the pages, so this costs nothing extra."
     );
   }
@@ -54,7 +55,7 @@ export const checkApiHandler: ToolHandler = async (
       "That is a fact, not a pass. Either this app genuinely has no backend calls, or the pages " +
       "that make them were never opened, or every call is behind an interaction nothing performed. " +
       "If it is supposed to load data, nothing here confirms that it does — check which route " +
-      "shows the data and make sure check_page visited it, or drive the flow yourself with " +
+      "shows the data and make sure the page sweep reached it, or drive the flow yourself with " +
       "browser_interact, which records what it triggers."
     );
   }

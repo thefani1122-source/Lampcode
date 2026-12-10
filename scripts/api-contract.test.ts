@@ -273,12 +273,22 @@ ok("a 401 is not treated as a body disagreement",
     String(await checkApiHandler({}, ctx));
 
   const noRender = await run({});
-  ok("with no page check yet, it says to run one", noRender.includes("check_page"), noRender);
+  // The PROPERTY: an empty answer has to say what would make it non-empty.
+  // This matched `check_page` until 2026-12-09, when that tool was deleted (the
+  // note in `tools.ts`) — and an empty result that tells the model to call a
+  // tool it does not have is worse than one that says nothing, because the
+  // model spends a round discovering that.
+  ok("with no page check yet, it says what would produce one",
+     /no pages have been opened/i.test(noRender) && /browser_interact|write/i.test(noRender),
+     noRender);
+  ok("and it does not name a tool that no longer exists",
+     !/check_page|check_types|run_tests/.test(noRender), noRender);
 
   const noTraffic = await run({ lastRender: { report: { routes: [], unreachable: [] } } });
   ok("with no traffic, it does NOT read as a pass",
      noTraffic.includes("NO requests") && noTraffic.includes("not a pass"), noTraffic);
-  ok("and it says what to do about it", noTraffic.includes("check_page visited"), noTraffic);
+  ok("and it says what to do about it",
+     /page sweep reached it/.test(noTraffic) && /browser_interact/.test(noTraffic), noTraffic);
 
   // From the ACCUMULATOR, which is where check_api reads: a first version of
   // this case handed the traffic in on lastRender and went stale the moment

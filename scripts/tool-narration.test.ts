@@ -118,17 +118,43 @@ eq("a write with no arguments does not claim zero files",
   narrateTool("write_files", undefined).label,
   "Wrote");
 
-eq("the gates speak plainly",
-  [narrateTool("check_page").label, narrateTool("check_types").label, narrateTool("find_wiring_gaps").label],
-  ["Checked that the app opens", "Checked that the code compiles", "Checked every button and form"]);
+// `check_page` and `check_types` were deleted on 2026-12-09 (the note in
+// `tools.ts`), so the two gate labels they had are gone with them and the
+// fallback — "Ran check page" — is what an unregistered name produces. The
+// remaining free checks still owe the user plain words, and so do the tools
+// that replaced the two: a model running a command or opening a page is the
+// most visible thing the product does, and "Ran shell" tells a user nothing.
+eq("the free checks speak plainly",
+  [narrateTool("find_wiring_gaps").label, narrateTool("find_dead_code").label],
+  ["Checked every button and form", "Looked for unused code"]);
 
 ok("a long path keeps the filename visible",
   narrateTool("read_file", JSON.stringify({ path: "src/a/very/deeply/nested/directory/tree/that/keeps/going/Component.tsx" }))
     .label.endsWith("Component.tsx"));
 
-eq("a search quotes its query",
-  narrateTool("search_code", JSON.stringify({ query: "useEffect" })).label,
+eq("a search quotes its pattern",
+  narrateTool("grep", JSON.stringify({ pattern: "useEffect" })).label,
   'Searched the code for "useEffect"');
+
+// A glob contains "/", so it goes down `describeArg`'s path branch and is shown
+// as written rather than quoted. That is the behaviour wanted — the pattern is
+// the whole point of the row and must not be shortened away.
+eq("a file search shows its pattern",
+  narrateTool("glob", JSON.stringify({ pattern: "**/*.tsx" })).label,
+  "Looked for files matching **/*.tsx");
+
+eq("reading a page names the page",
+  narrateTool("web_fetch", JSON.stringify({ url: "https://example.com/docs" })).label,
+  "Read the page https://example.com/docs");
+
+// A long URL keeps the HOST, which is the part that says where the model went.
+// Shortened as a path it became "…/routing", which could be any site.
+{
+  const long = "https://nextjs.org/docs/app/building-your-application/routing/route-handlers";
+  const label = narrateTool("web_fetch", JSON.stringify({ url: long })).label;
+  ok("a long URL keeps the host", label.includes("nextjs.org"), label);
+  ok("and is still short enough to read in a row", label.length <= 62, `${label.length}: ${label}`);
+}
 
 eq("an unknown tool still reads as words",
   narrateTool("some_new_tool").label,

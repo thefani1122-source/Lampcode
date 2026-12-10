@@ -95,7 +95,11 @@ export const shellHandler: ToolHandler = async (
 
   const result = await runShellCommand(projectId, command);
   if (!result.ran) {
-    return "The sandbox is not available, so nothing was run. check_types, run_tests and read_logs work without one.";
+    return (
+      "The sandbox is not available, so nothing was run — and nothing can be: the type " +
+      "check, the tests and the dev server all live inside it. read_logs still works. " +
+      "This is infrastructure, not your code: do not rewrite working files to chase it."
+    );
   }
 
   // Redacted even on the quiet path. `npm run build` can print a connection

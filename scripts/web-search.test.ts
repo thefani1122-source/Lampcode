@@ -62,7 +62,12 @@ function ok(name: string, condition: boolean): void { check(name, condition); }
   // substitute for reading the project's own code.
   const start = defs.indexOf('name: "web_search"');
   const description = defs.slice(start, start + 1400);
-  ok("it says to use search_code / code_intel / impact_analysis for this project", description.includes("search_code") && description.includes("code_intel") && description.includes("impact_analysis"));
+  // `grep`, not `search_code`: that tool was deleted on 2026-12-09 and the
+  // description still named it until 2026-12-10. The safeguard only works if
+  // the alternative it points at exists — naming a deleted tool costs the model
+  // a round and teaches it nothing.
+  ok("it says to use grep / code_intel / impact_analysis for this project", description.includes("`grep`") && description.includes("code_intel") && description.includes("impact_analysis"));
+  ok("and does not send it to a tool that was deleted", !description.includes("search_code"));
   ok("it points at fetch_reference for a known URL", description.includes("fetch_reference"));
   ok("it says one search, then get on with it", description.includes("One search"));
   ok("it is scoped to things the model does not know", description.includes("information you do not"));

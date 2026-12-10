@@ -41,8 +41,9 @@ const PHRASES: Record<string, Phrase> = {
   },
   edit_file: { past: "Edited", present: "Editing", arg: "path" },
   delete_file: { past: "Deleted", present: "Deleting", arg: "path" },
-  list_files: { past: "Listed the files", present: "Listing the files" },
-  search_code: { past: "Searched the code for", present: "Searching the code for", arg: "query" },
+  glob: { past: "Looked for files matching", present: "Looking for files matching", arg: "pattern" },
+  grep: { past: "Searched the code for", present: "Searching the code for", arg: "pattern" },
+  web_fetch: { past: "Read the page", present: "Reading the page", arg: "url" },
   search_engineering_decisions: { past: "Searched past decisions for", present: "Searching past decisions for", arg: "query" },
   get_engineering_decision: { past: "Retrieved decision", present: "Retrieving decision", arg: "id" },
   get_symbol_history: { past: "Checked history for", present: "Checking history for", arg: "target" },
@@ -71,12 +72,9 @@ const PHRASES: Record<string, Phrase> = {
 
   // The gates. Plain language on purpose: these are the lines that tell a
   // person the build was checked rather than hoped over.
-  check_page: { past: "Checked that the app opens", present: "Checking that the app opens" },
   // Shown because it is work, not chatter: the user sees that the agent is
   // keeping track of what it learned rather than re-deriving it later.
   note_finding: { past: "Wrote down what it found", present: "Writing down what it found" },
-  check_types: { past: "Checked that the code compiles", present: "Checking that the code compiles" },
-  run_tests: { past: "Ran the tests", present: "Running the tests" },
   find_wiring_gaps: {
     past: "Checked every button and form",
     present: "Checking every button and form",
@@ -131,10 +129,40 @@ function shortenPath(value: string): string {
   return name.length >= 44 ? `…${name.slice(-44)}` : `…/${name}`;
 }
 
+/**
+ * A URL is shortened from the RIGHT, keeping the host.
+ *
+ * `shortenPath` keeps the last segment, which is the right answer for a file —
+ * `…/Component.tsx` is what the user is looking for. It is the wrong answer for
+ * a URL: `https://nextjs.org/docs/app/building-your-application/routing` is 61
+ * characters, so the old rule showed `…/routing` and threw away the host, which
+ * is the one part of a URL that says WHERE the model went. Added 2026-12-09 with
+ * `web_fetch`, whose argument is always a URL.
+ */
+function shortenUrl(value: string): string | undefined {
+  let host: string;
+  let rest: string;
+  try {
+    const u = new URL(value);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return undefined;
+    host = u.host;
+    rest = u.pathname === "/" ? "" : u.pathname;
+  } catch {
+    return undefined;
+  }
+  if (value.length <= 48) return value;
+  // Host first, then as much of the tail of the path as fits beside it.
+  const room = 44 - host.length;
+  if (room <= 3) return host;
+  return rest.length <= room ? `${host}${rest}` : `${host}/…${rest.slice(-(room - 2))}`;
+}
+
 function describeArg(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   if (!trimmed) return undefined;
+  const asUrl = shortenUrl(trimmed);
+  if (asUrl !== undefined) return asUrl;
   if (trimmed.includes("/") || /\.\w{1,10}$/.test(trimmed)) return shortenPath(trimmed);
   return trimmed.length <= 48 ? `"${trimmed}"` : `"${trimmed.slice(0, 47)}…"`;
 }

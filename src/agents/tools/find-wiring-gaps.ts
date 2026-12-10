@@ -1,17 +1,15 @@
 
-import { analysisFiles } from "../analysis-files.js";
+import { loadAnalysisSource } from "../analysis-source.js";
 import { findWiringGaps, formatWiringGaps } from "../../verify/wiring.js";
 import { findFrameworkGaps, formatFrameworkGaps } from "../../verify/framework-rules.js";
 import { findPaymentGaps, formatPaymentGaps } from "../../verify/payment-rules.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
 export const findWiringGapsHandler: ToolHandler = async (args: Record<string, unknown>, ctx: ToolExecutionContext) => {
-      const files = analysisFiles(ctx);
+      const src = await loadAnalysisSource(ctx);
+      const files = src.files;
       if (Object.keys(files).length === 0) {
-        return (
-          "There are no files to analyse yet. Call this once the pages and controls exist, " +
-          "not before."
-        );
+        return `Nothing was analysed. ${src.scope}`;
       }
       // Three questions, one answer, because they are the same question asked
       // at three depths and splitting them across three tools would mean the
@@ -32,6 +30,6 @@ export const findWiringGapsHandler: ToolHandler = async (args: Record<string, un
       const sections = [formatWiringGaps(findWiringGaps(files))];
       if (framework.length > 0) sections.push(formatFrameworkGaps(framework));
       if (payments.length > 0) sections.push(formatPaymentGaps(payments));
-      return sections.join("\n\n");
+      return `Analysed: ${src.scope}\n\n${sections.join("\n\n")}`;
     
 };

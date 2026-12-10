@@ -77,7 +77,7 @@ import { RECOVERABLE_BUILD_STATUSES, hasRecoverableAppEntrypoint } from "../../v
 import { uploadProjectFiles, downloadProjectFiles, signPreviewScreenshot,
   uploadPreviewScreenshot, persistFilesAsWritten } from "../../storage/project-files.js";
 import { classifyBuild, type BuildClassification } from "../../agents/build-classifier.js";
-import { shouldPlan, planBuild, formatPlanForPrompt, formatBuildShapeForPrompt, inferExistingDatabase, shouldUseFullstackEdit, type PlanningBuildShape } from "../../agents/build-planner.js";
+import { formatBuildShapeForPrompt, inferExistingDatabase, shouldUseFullstackEdit, type PlanningBuildShape } from "../../agents/build-planner.js";
 import { findDeadCode, formatDeadCode, tallyDeadCode, type DeadCodeKind } from "../../verify/dead-code.js";
 import { diffBrokenImports, findBrokenImports, formatBrokenImports,
   importRepairSentence } from "../../verify/import-graph.js";
@@ -1385,9 +1385,11 @@ export async function runFastBuild(
 ` +
         `- read_file: Read a specific file from the project.
 ` +
-        `- list_files: List files currently in the project.
+        `- glob: Find files by name pattern, e.g. "**/*.tsx" or "app/**/route.ts".
 ` +
-        `- search_code: Search for terms/code across the project files.
+        `- grep: Search the files' contents for a regular expression. Default mode lists the files that match; ask for output_mode "content" on the few that matter.
+` +
+        `- web_fetch: Read a public documentation page, changelog or README as text, when a search result is not enough to answer from.
 ` +
         `- review_code: Review code quality or check for bugs.
 ` +
@@ -2038,15 +2040,51 @@ export async function runFastBuild(
         ]
       : requirements;
 
-    // ── Planning pass — agentic new builds and existing-project edits ───────
-    // The planner creates the product blueprint and proposed file map before
-    // generation. It receives the same trusted build shape that the generator
-    // receives below, so an existing backend edit is not mislabelled frontend-
-    // only and a missing user DB connection is not misread as localStorage.
-    // Never throws — a build must not fail because its optional planning pass did.
-    let buildPlan: BuildPlan | null = null;
-    let planCostUsd = 0;
-
+    // ── The build shape — trusted facts, not a plan ─────────────────────────
+    // What this build IS: which framework, which database, which runtime, and
+    // whether auth is required. Derived here from the classifier and the
+    // existing files, never from the model, so an existing backend edit is not
+    // mislabelled frontend-only and a missing user DB connection is not misread
+    // as localStorage. It goes into the builder's prompt below.
+    //
+    // ── WHAT USED TO BE HERE: the planning pass. Removed 2026-12-09. ────────
+    //
+    // A separate cheap dispatch ran before the build, returned a product
+    // blueprint plus a file-by-file map, and that map went into the builder's
+    // prompt. The owner's instruction is that the MODEL should plan, and that a
+    // separate planning system was never asked for.
+    //
+    // It is the right call on the evidence, not only on the instruction. Three
+    // things were wrong with it:
+    //
+    //  - The planner planned BLIND. It ran before any file was read, so on an
+    //    existing project it proposed a file map for a codebase it had not
+    //    looked at — and the builder, which could read, was then handed that map
+    //    as the shape to execute against. When the two disagreed the builder had
+    //    to spend rounds disagreeing with its own prompt.
+    //  - A failed planner made a GOOD build partial. `planningUnverified` was a
+    //    term in `buildIncomplete`, so a planner that returned unparsable JSON
+    //    marked a build that rendered, compiled and passed its tests as "scope
+    //    not fully verified". An optional pass could downgrade a finished app.
+    //  - It bought what the model does better anyway. Planning genuinely helps
+    //    — that is why the pass existed — but the planning that helps is the
+    //    model's own, done with the files in front of it. That is now step 1 of
+    //    HOW TO BUILD in `prompt-builder.ts`: look with glob and grep, read what
+    //    you will touch, then decide the shape before the first write, and put
+    //    anything worth keeping in `note_finding` so round twenty still has it.
+    //    The user does not lose sight of it: the model's reasoning streams to
+    //    them as thinking rows, so they watch the real plan instead of a
+    //    separate pass's summary of a guess.
+    //
+    // What went with it: the `Plan: N file(s)` preview line, the `plan/ready`
+    // event on new builds, the `buildPlan` write to `build_sessions`, and
+    // `planned`/`plannedFiles` on new `build_outcome` rows. The columns and the
+    // projection case all remain, because rows written before today hold real
+    // values and must still read back (bite 28: an absent key means the row is
+    // from the other side of the change, and that has to stay legible).
+    //
+    // `build-planner.ts` keeps the shape helpers and loses `planBuild`,
+    // `shouldPlan`, `parsePlan` and `formatPlanForPrompt`.
     const planningShape: PlanningBuildShape = hasExistingCode
       ? {
           projectMode: "existing-project",
@@ -2078,66 +2116,6 @@ export async function runFastBuild(
             auth: "not-applicable",
             existingBackendArtifacts: false,
           };
-
-    const planningRequired = shouldPlan({ prompt, hasExistingCode, agenticBuild });
-    let planningUnverified = false;
-    let planningFailureReason = "";
-    if (planningRequired) {
-      server?.emitToRoom(sessionId, "build:preview_log", {
-        sessionId,
-        line: hasExistingCode
-          ? "Working out what this change needs…"
-          : "Planning the file layout…",
-      });
-      const planned = await planBuild({
-        dispatcher, prompt, sessionId, userId, projectId, provider,
-        ...(hasExistingCode ? { existingFiles } : {}),
-        shape: planningShape,
-      });
-      buildPlan = planned.plan;
-      planCostUsd = planned.costUsd;
-      if (buildPlan) {
-        // Only when a plan was really produced: "planned" and "tried to plan
-        // and got nothing" are different facts, and the projection reads the
-        // presence of this event as the first one.
-        recorder.record({ type: "plan/ready", files: buildPlan.files.map((f) => f.path) });
-        console.log(
-          `[build] planned ${buildPlan.files.length} file(s) session=${sessionId} ` +
-          `cost=$${planCostUsd.toFixed(4)}`,
-        );
-        // Stored before the build runs, not after. The point of the plan is to
-        // survive a build that does not finish — writing it at the end would
-        // lose it in exactly the case it exists for.
-        await db
-          .update(buildSessions)
-          .set({ buildPlan })
-          .where(eq(buildSessions.id, sessionId))
-          .catch((err: unknown) => {
-            logger.warn({ sessionId, err }, "[planner] could not store the plan");
-          });
-        server?.emitToRoom(sessionId, "build:preview_log", {
-          sessionId,
-          // A read-only plan has no files, and "Plan: 0 file(s)" reads like a
-          // planner that failed rather than one that decided correctly.
-          line: buildPlan.files.length > 0
-            ? `Plan: ${buildPlan.files.length} file(s) — ${buildPlan.summary}`
-            : `Plan: no file changes needed — ${buildPlan.summary}`,
-        });
-      } else {
-        // A file list alone is not a product plan. Continue so the user still
-        // gets a preview, but never record this build as fully successful.
-        planningUnverified = true;
-        planningFailureReason = planned.reason ?? "the planner did not return a complete product blueprint";
-        logger.warn(
-          { sessionId, reason: planningFailureReason },
-          "[build] product blueprint unverified — delivering preview as partial",
-        );
-        server?.thinking(sessionId, {
-          sessionId,
-          text: "I could not validate a complete product plan before coding. I will still provide the preview, but I will not mark the build fully complete.",
-        });
-      }
-    }
 
     // ── Completion audit, pass 1 of 2: the user's own words ─────────────────
     // Started here and awaited at the very end, so its latency hides behind the
@@ -2354,7 +2332,6 @@ export async function runFastBuild(
         description:
           taskDescription +
           formatBuildShapeForPrompt(planningShape) +
-          (buildPlan ? formatPlanForPrompt(buildPlan) : "") +
           acceptanceBlock +
           connectedDataRule +
           (threatBlock ? `\n\n${threatBlock}` : ""),
@@ -2380,7 +2357,7 @@ export async function runFastBuild(
       // model precise, targeted context directly, so they don't opt in.
       // cumulativeUsd is 0 here: this is the first dispatch of the build.
       enableTools: true,
-      costGuard: { cumulativeUsd: planCostUsd + extractedCriteria.costUsd, maxUsd: MAX_BUILD_COST_USD },
+      costGuard: { cumulativeUsd: extractedCriteria.costUsd, maxUsd: MAX_BUILD_COST_USD },
       agenticBuild,
       userPrompt: prompt,
       // Only this loop knows the ORDER of its rounds, tool calls, gate verdicts
@@ -2434,8 +2411,6 @@ export async function runFastBuild(
       staleCheckPage: result.gateResults.writesAfterCheckPage ?? 0,
       staleCheckTypes: result.gateResults.writesAfterCheckTypes ?? 0,
       staleCheckTests: result.gateResults.writesAfterCheckTests ?? 0,
-      planned: buildPlan !== null,
-      plannedFiles: buildPlan?.files.length ?? 0,
       churn: result.churn,
       deadCodeCalled: result.deadCode.called,
       ...(result.review.called
@@ -2450,7 +2425,7 @@ export async function runFastBuild(
             },
           }
         : {}),
-      costUsd: result.costUsd + planCostUsd + result.review.costUsd + extractedCriteria.costUsd,
+      costUsd: result.costUsd + result.review.costUsd + extractedCriteria.costUsd,
       durationMs: Date.now() - buildStartedMs,
     };
 
@@ -2461,7 +2436,7 @@ export async function runFastBuild(
     // always fires regardless of cost — there is nothing to check it against yet.
     // The planning pass counts: it is a model call this build paid for, and
     // leaving it out would understate every planned build's cost.
-    let cumulativeCostUsd = result.costUsd + planCostUsd + result.review.costUsd + extractedCriteria.costUsd;
+    let cumulativeCostUsd = result.costUsd + result.review.costUsd + extractedCriteria.costUsd;
 
     // ── Check for cancellation ──────────────────────────────────────────────
     if (cancelledSessions.has(sessionId)) {
@@ -6227,14 +6202,14 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     const buildIncomplete =
       gatesFailed || testsFailed || pageUnverified || typesUnverified ||
       result.turnsExhausted || result.budgetExhausted ||
-      planningUnverified || auditIncomplete || hollowControls > 0 ||
+      auditIncomplete || hollowControls > 0 ||
       dataLayerIncomplete || stillStale.length > 0 || postBuildOverran || journeyIncomplete;
     if (buildIncomplete) {
       console.log(
         `[build] honest-status session=${sessionId} status=completed ` +
         `page=${outcome.checkPage} ${pageFailureLine(outcome.pageFailure ?? null)} ` +
         `types=${outcome.checkTypes} testsFailed=${testsFailed} ` +
-        `planUnverified=${planningUnverified} auditUnresolved=${auditUnresolvedCount} ` +
+        `auditUnresolved=${auditUnresolvedCount} ` +
         `auditUnavailable=${auditUnavailable}${auditUnavailableRecord ? `(${auditUnavailableRecord.reason})` : ""} ` +
         `hollowControls=${hollowControls} ` +
         `dataLayerFindings=${dataLayerFindings.length} stale=${stillStale.length} ` +
@@ -6305,7 +6280,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     if (
       pageFailed || typesFailed || pageUnverified || typesUnverified ||
       result.turnsExhausted || result.budgetExhausted ||
-      planningUnverified || auditIncomplete || hollowControls > 0 ||
+      auditIncomplete || hollowControls > 0 ||
       dataLayerIncomplete || stillStale.length > 0 || postBuildOverran || journeyIncomplete
     ) {
       closingLines.push("Before anything else — this build is NOT finished:");
@@ -6339,11 +6314,6 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       if (result.budgetExhausted) {
         closingLines.push(
           "• The build budget was reached while the agent still had work to do. The app may be partially built; continue with a follow-up build before treating it as ready.",
-        );
-      }
-      if (planningUnverified) {
-        closingLines.push(
-          `• The planning pass did not produce a complete product blueprint (${planningFailureReason}). The preview is available, but the requested scope is not fully verified.`,
         );
       }
       if (auditUnavailable) {

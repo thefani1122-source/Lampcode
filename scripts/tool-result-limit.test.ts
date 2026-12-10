@@ -55,7 +55,12 @@ ok("the default is applied when none is given", capToolResult(huge).length <= DE
   ok("it names the tool", out.includes("read_file"));
   ok("it says how much went", out.includes("elided"));
   ok("it says the content is recoverable", out.includes("call the tool again"));
-  ok("it points at the cheaper route", out.includes("search_code"));
+  // Named the tool, not the behaviour: `search_code` was replaced by `grep` on
+  // 2026-12-09. The property is that the marker tells the model how to get the
+  // part it needs without re-reading the whole file — a marker that only says
+  // "truncated" leaves it to either guess or pay again.
+  ok("it points at a cheaper route than re-reading the whole file",
+     out.includes("grep") || out.includes("code_intel"));
 }
 
 // ── a limit too small to be useful is raised, not honoured ─────────────────

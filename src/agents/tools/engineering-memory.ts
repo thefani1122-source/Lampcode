@@ -6,6 +6,25 @@
  */
 
 import { EngineeringMemoryManager, type ChangeType } from "../../context/engineering-memory.js";
+
+/**
+ * Shorten one field of a LIST entry, and say that it was shortened.
+ *
+ * This file's own header calls itself "metadata-first retrieval" and the search
+ * handler did not do it: it printed `userRequirement` (up to 12,000 chars) and
+ * `rationale` whole, for up to ten records. That was harmless only while every
+ * rationale was the same one-line constant. From 2026-12-10 the rationale is
+ * the model's own notes — up to 3,000 characters a record — so ten records
+ * would be ~30,000 characters against `AGENTIC_TOOL_RESULT_CHARS` (20,000),
+ * and the cap would cut the list off mid-record. A severed sentence reads as a
+ * complete reason, which is worse than a short one, so the shortening happens
+ * HERE where it can be labelled and the full text stays one call away.
+ */
+function clipForList(value: string, max: number): string {
+  const text = value.trim();
+  if (text.length <= max) return text;
+  return `${text.slice(0, max)} […${text.length - max} more characters; call get_engineering_decision for the full text]`;
+}
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
 
@@ -34,15 +53,27 @@ export const searchEngineeringDecisionsHandler: ToolHandler = async (
   });
 
   if (records.length === 0) {
-    return "No engineering decisions matched the search criteria.";
+    // An empty search and an unsearchable project are different findings.
+    return (
+      "No engineering decision matched the search criteria. This project's memory was searched " +
+      "and held nothing matching — it is not that the memory could not be read. Try a broader " +
+      "`query`, or search by `file_path` or `tag` instead."
+    );
   }
 
   const lines = [
-    `Found ${records.length} engineering decision(s) for this project:`,
+    `Found ${records.length} engineering decision(s) for this project.`,
+    `Each entry below is SHORTENED. Call get_engineering_decision with an ID for the whole record.`,
     ...records.map((r) => {
       const statusTag = r.verificationStatus === "verified" ? "[VERIFIED]" : `[${r.verificationStatus.toUpperCase()}]`;
       const supersededTag = r.supersededBy ? ` (SUPERSEDED by ${r.supersededBy})` : "";
-      return `- ID: ${r.id} | Type: ${r.changeType} | ${statusTag}${supersededTag}\n  Requirement: ${r.userRequirement}\n  Decision: ${r.decision}\n  Rationale: ${r.rationale}\n  Root Cause: ${r.rootCause ?? "unknown"}`;
+      return (
+        `- ID: ${r.id} | Type: ${r.changeType} | ${statusTag}${supersededTag}` +
+        `\n  Requirement: ${clipForList(r.userRequirement, 240)}` +
+        `\n  Decision: ${clipForList(r.decision, 240)}` +
+        `\n  Rationale: ${clipForList(r.rationale, 400)}` +
+        `\n  Root Cause: ${r.rootCause ?? "unknown"}`
+      );
     }),
   ];
 
@@ -108,7 +139,10 @@ export const getSymbolHistoryHandler: ToolHandler = async (
 
   const history = await EngineeringMemoryManager.getSymbolHistory(ctx.projectId, target);
   if (history.length === 0) {
-    return `No historical engineering decisions found affecting "${target}".`;
+    return (
+      `This project's memory was searched and holds no past decision affecting "${target}". ` +
+      `That is an empty result, not a failure to look.`
+    );
   }
 
   return [

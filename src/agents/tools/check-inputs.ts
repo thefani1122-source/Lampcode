@@ -27,7 +27,7 @@ export const checkInputsHandler: ToolHandler = async (
   if (exchanges.length === 0) {
     return (
       "No API traffic has been recorded, so there is nothing to mutate and nothing was checked.\n" +
-      "This probe works from the ids and query parameters the app actually sent: run check_page " +
+      "This probe works from the ids and query parameters the app actually sent: open the app " +
       "first, and drive the flows that load data with browser_interact if they are behind a login " +
       "or a button."
     );

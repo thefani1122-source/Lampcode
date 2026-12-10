@@ -75,19 +75,61 @@ if (failedOpen) {
      /reason:/.test(failedOpen[0]) && /err instanceof Error/.test(failedOpen[0]));
 }
 
-// ── 4. the model-facing tools pass the cause on ────────────────────────────
-for (const [tool, file] of [
-  ["check_page", "src/agents/tools/check-page.ts"],
-  ["check_types", "src/agents/tools/check-types.ts"],
+// ── 4. what the model reads still carries the cause ───────────────────────
+//
+// This section used to read `src/agents/tools/check-page.ts` and
+// `check-types.ts`. Both were deleted on 2026-12-09 with the gate tools (see
+// the note in `tools.ts`), and the cases would have been deleted with them — so
+// the property they protected moved rather than went away, and this is where it
+// moved to.
+//
+// The property, unchanged: when a check could not run, the model is told WHY in
+// words, and told the cause is infrastructure rather than its own code. Without
+// both halves it rewrites working files to chase a gate outage, which is bite
+// 32 — a build that spent a production build, a type check, the suite and a
+// browser journey on a one-sentence failure, then said so itself.
+//
+// There are now two paths that can tell it, and both are checked:
+//  - the page sweep, which rides along with every write and is the ONLY page
+//    evidence the model gets now that no tool opens the browser on request;
+//  - `shell`, which is how it runs the compiler and the suite, and which has to
+//    say the same thing when there is no sandbox to run them in.
+for (const [what, file] of [
+  ["the automatic page sweep", "src/agents/tools/write-files.ts"],
+  ["shell, when there is no sandbox", "src/agents/tools/shell.ts"],
 ] as const) {
   const src = readFileSync(file, "utf8");
-  ok(`${tool} destructures reason`, /reason/.test(src));
-  ok(`${tool} puts it in what the model reads`, /Why: /.test(src));
   ok(
-    `${tool} tells the model this is infrastructure, not its code`,
+    `${what} tells the model this is infrastructure, not its code`,
     /infrastructure, not your code/.test(src),
-    "  without this the model rewrites working files to chase a gate outage",
+    "  without this the model rewrites working files to chase an outage",
   );
+}
+
+// The sweep is the one that has a cause to pass on, so it owes the extra two.
+{
+  const writeFiles = readFileSync("src/agents/tools/write-files.ts", "utf8");
+  ok("the sweep's unavailable branch names the cause", /Why: \$\{swept\.unavailable\}/.test(writeFiles));
+  ok(
+    "and says outright that nothing is verified",
+    /NOTHING about/.test(writeFiles),
+    "  silence here reads to a model as \"and everything was fine\"",
+  );
+  // The cause has to exist before it can be shown. `checkRender` returned a
+  // bare `ran: false` until the tools were deleted; a reason that is never set
+  // makes the assertion above pass on an empty string.
+  const e2bSrc = readFileSync("src/preview/e2b-service.ts", "utf8");
+  const render = e2bSrc.match(/export async function checkRender\([\s\S]*?\n\}/);
+  ok("checkRender still exists", render !== null);
+  if (render) {
+    const exits = [...render[0].matchAll(/ran:\s*false/g)].length;
+    const reasons = [...render[0].matchAll(/reason:/g)].length;
+    ok(
+      "every one of its could-not-run exits carries a reason",
+      exits > 0 && reasons >= exits,
+      `  ${exits} exit(s) with ran:false, ${reasons} reason(s) — an exit without one is a silent unknown`,
+    );
+  }
 }
 
 // ── 5. the sandbox itself: one attempt used to decide every gate ──────────

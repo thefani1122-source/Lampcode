@@ -28,6 +28,32 @@ import { readFileSync } from "node:fs";
 
 const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
 
+/**
+ * The same source with its comments removed, for the assertions that must be
+ * about CODE.
+ *
+ * Needed the moment an assertion says something is ABSENT. Every other case
+ * here looks for a fragment that is present, and a comment mentioning it is
+ * harmless. "Nothing reads this flag any more" is the opposite: the note
+ * explaining why the flag is gone contains the flag's name, so the check fails
+ * on its own documentation. That happened on 2026-12-09, in the case below,
+ * written the same hour — bite 27 in both of its directions, and it still
+ * caught the author out.
+ *
+ * LINE BY LINE, never `/\/\*[\s\S]*?\*\//`. This file carries prompt text with
+ * glob patterns like `app/**\/route.ts` in string literals, so a `/*` inside one
+ * string pairs with a `*\/` thousands of lines later and everything between is
+ * eaten: measured at 361,155 chars down to 118,054, with six source assertions
+ * going green on code that had simply vanished.
+ */
+const buildCode = build
+  .split("\n")
+  .filter((line) => {
+    const t = line.trim();
+    return !(t.startsWith("//") || t.startsWith("/*") || t.startsWith("*"));
+  })
+  .join("\n");
+
 let checks = 0;
 function check(name: string, condition: boolean): void {
   checks++;
@@ -255,12 +281,27 @@ check(
 );
 
 // The row has to agree with the gates, not with the model's summary.
+//
+// Asserted against the TERMS of the expression, each one independently, rather
+// than against three quoted fragments of it. The middle fragment used to read
+// "planningUnverified || auditIncomplete || hollowControls > 0" and went red on
+// 2026-12-09 when the planning pass was deleted — a change that removed one
+// term and left the other nine exactly where they were. Quoting a run of terms
+// makes every neighbour load-bearing, so the case fails for edits that cannot
+// break what it protects, and the next person's cheapest way out is to re-quote
+// whatever the line now says, which proves nothing.
+const incomplete = build.match(/const buildIncomplete =([\s\S]*?);/)?.[1] ?? "";
+for (const term of [
+  "gatesFailed", "testsFailed", "pageUnverified", "typesUnverified",
+  "result.turnsExhausted", "result.budgetExhausted", "auditIncomplete",
+  "hollowControls > 0", "dataLayerIncomplete", "stillStale.length > 0",
+  "postBuildOverran", "journeyIncomplete",
+]) {
+  check(`buildIncomplete still counts ${term}`, incomplete.includes(term));
+}
 check(
   "a failing gate is not recorded as success",
-  /const buildIncomplete =\s*gatesFailed/.test(build) &&
-    build.includes("planningUnverified || auditIncomplete || hollowControls > 0") &&
-    build.includes("dataLayerIncomplete || stillStale.length > 0 || postBuildOverran || journeyIncomplete") &&
-    build.includes('status: buildIncomplete ? "completed" : "success"'),
+  incomplete.length > 0 && build.includes('status: buildIncomplete ? "completed" : "success"'),
 );
 check(
   "missing or unavailable mandatory page/type gates are not success",
@@ -276,10 +317,29 @@ check(
   build.includes("const auditUnavailable = shouldAudit() && completionAudit === null") &&
     build.includes("const auditIncomplete = auditUnavailable || auditUnresolvedCount > 0"),
 );
+// WAS: "a missing product blueprint keeps the build partial", asserting
+// `let planningUnverified = false` and its place in `buildIncomplete`.
+//
+// Deleted 2026-12-09 with the separate planning pass, and NOT replaced — unlike
+// every other case touched that day, which moved to wherever its property went.
+// This one has no property left to protect, and that is the point of the
+// change: a planner returning unparsable JSON used to mark a build that
+// rendered, compiled and passed its tests as "scope not fully verified". An
+// optional pass could downgrade a finished app, which is the opposite of an
+// honest status. The reasoning is in the long note in `build.ts` where the pass
+// used to run.
+//
+// What replaces it is in `planner.test.ts`: an assertion that the pass has not
+// come back, paired with one that the trusted build shape still reaches the
+// builder's prompt. The second is there because the cheap way to satisfy the
+// first is to delete the shape as well.
 check(
-  "a missing product blueprint keeps the build partial",
-  build.includes("let planningUnverified = false") &&
-    build.includes("planningUnverified || auditIncomplete"),
+  "stripping comments leaves most of build.ts — otherwise an absence check is vacuous",
+  buildCode.length > build.length * 0.6,
+);
+check(
+  "the planning pass is gone and nothing in the route still reads its flag",
+  !buildCode.includes("planningUnverified") && !buildCode.includes("planBuild("),
 );
 check(
   "hollow controls and unresolved data-layer issues keep the build partial",

@@ -13,8 +13,13 @@ import type { TaskCategory } from "../context/orchestrator.js";
 export const QUERY_MODE_READONLY_TOOL_NAMES = new Set([
   "read_file",
   "read_project_file",
-  "list_files",
-  "search_code",
+  "glob",
+  "grep",
+  // Reading a public page is read-only in the strongest sense: it writes
+  // nothing of the user's, and a question about a library or an error is
+  // exactly the kind of thing a query turn is asked. It cannot reach
+  // localhost or any private address (isFetchableReferenceUrl).
+  "web_fetch",
   "review_code",
   "code_intel",
   "check_api",

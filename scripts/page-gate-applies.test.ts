@@ -14,6 +14,7 @@
  * below is about why it cannot be used as one.
  */
 import { readFileSync } from 'node:fs'
+import { execSync } from 'node:child_process'
 import { pageGateApplies, wroteRenderableSurface, noteWrite } from '../src/agents/tools/shared.js'
 import { classifyPromptIntent } from '../src/agents/prompt-intent.js'
 import { buildChecksCard } from '../src/verify/checks-card.js'
@@ -199,13 +200,34 @@ ok(
   !/checkTypes\?: PageGateOutcome;/.test(toolsSrc) && !/checkTypes\?: PageGateOutcome;/.test(dispatchSrc),
 )
 
-// Both sweep callers obey the predicate. Guarding only check_page would have
-// left the automatic sweep — the one that actually ran on 2026-12-05, because
-// the model never asked for the check — still running it.
+// The sweep obeys the predicate.
+//
+// There used to be TWO callers and this asserted both — bite 23's "guard every
+// caller, not the obvious one", written because the sweep that actually ran on
+// 2026-12-05 was the automatic one in `write-files.ts`, not `check_page`, since
+// the model never asked for the check.
+//
+// `check_page` was deleted on 2026-12-09 (the note in `tools.ts`), so there is
+// one caller again — and the one that remains is the one that was the bug. That
+// makes this case MORE load-bearing than it was, not less: it is now the only
+// thing standing between an analysis task and a page failure recorded against a
+// build that was never meant to produce a page.
+//
+// So the second half is replaced rather than dropped: nothing may call the
+// sweep without the predicate. A future third caller fails here.
 const writeFilesSrc = readFileSync(new URL('../src/agents/tools/write-files.ts', import.meta.url), 'utf8')
-const checkPageSrc = readFileSync(new URL('../src/agents/tools/check-page.ts', import.meta.url), 'utf8')
 ok('the automatic sweep obeys the predicate', /!pageGateApplies\(ctx\)/.test(writeFilesSrc))
-ok('the explicit check obeys it too', /!pageGateApplies\(ctx\)/.test(checkPageSrc))
+
+const sweepCallers = execSync(
+  "grep -rln 'runPageSweep(' src/ | sort",
+  { encoding: 'utf8' },
+).trim().split('\n').filter(Boolean)
+// A new caller fails here, and the message is the caller list itself, so
+// whoever hits it can see which file is missing the predicate (bite 23).
+ok(
+  `the sweep's only callers are shared.ts and write-files.ts — found: ${sweepCallers.join(', ')}`,
+  sweepCallers.join(',') === 'src/agents/tools/shared.ts,src/agents/tools/write-files.ts',
+)
 
 console.log(failures === 0 ? '\nAll page-gate cases passed.' : `\n${failures} case(s) failed.`)
 // This file MUST exit explicitly, unlike every other suite here.

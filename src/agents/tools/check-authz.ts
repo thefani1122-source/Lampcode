@@ -44,7 +44,7 @@ export const checkAuthzHandler: ToolHandler = async (
     return (
       "No API traffic has been recorded, so there is nothing to replay and NOTHING was checked " +
       "about who can read this app's data.\n" +
-      "The probe works from calls the app actually made: run check_page first, and if the reads " +
+      "The probe works from calls the app actually made: open the app first (any write does that), and if the reads " +
       "that matter are behind a login or a button, drive that flow with browser_interact so they " +
       "are recorded. An unprobed app is not a safe one."
     );

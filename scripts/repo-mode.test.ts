@@ -53,14 +53,68 @@ function ok(name: string, condition: boolean, detail = ""): void {
 const toolSrc = (name: string): string =>
   readFileSync(new URL(`../src/agents/tools/${name}.ts`, import.meta.url), "utf8");
 
-for (const name of [
-  "code-intel", "impact-analysis", "find-dead-code", "find-wiring-gaps",
-  "search-code", "review-code", "read-file", "list-files",
-]) {
+for (const name of ["code-intel", "impact-analysis", "read-file"]) {
   const src = toolSrc(name);
   ok(`${name} reads the analysed files`, /analysisFiles\(ctx\)/.test(src));
   ok(`${name} no longer reaches past it`, !/currentProjectFiles\(ctx\./.test(src),
      "a read that bypasses analysisFiles answers about the wrong project");
+}
+
+// ── the three analysers moved to DISK on 2026-12-10 ───────────────────────
+//
+// `find-dead-code`, `find-wiring-gaps` and `review-code` were in the list above
+// until then. They answered from the build's own RECORD of the project, so a
+// file a shell command wrote was invisible and "no dead code" meant "none in
+// the part I held" — the same defect that got `search_code` and `list_files`
+// deleted the day before, left behind in the three tools that analyse.
+//
+// They go through `loadAnalysisSource` now, and the boundary still has to hold:
+// that function is the one place that chooses disk-vs-repo, so the case is that
+// they call it, that it honours `inRepoMode`, and that neither they nor it
+// reach past the decision.
+for (const name of ["find-dead-code", "find-wiring-gaps", "review-code"]) {
+  const src = toolSrc(name);
+  ok(`${name} reads the disk-backed analysis source`, /loadAnalysisSource\(ctx\)/.test(src));
+  ok(`${name} no longer reads the in-memory map itself`, !/analysisFiles\(/.test(src),
+     "the record of what this build wrote is not the project");
+  ok(`${name} does not reach past the decision`, !/currentProjectFiles\(ctx\./.test(src));
+}
+{
+  const src = readFileSync(new URL("../src/agents/analysis-source.ts", import.meta.url), "utf8");
+  ok("the analysis source asks whether a repository is ingested", /inRepoMode\(ctx\)/.test(src),
+     "without this the three analysers would answer about the generated app after ingest_repo");
+  ok("an ingested repository short-circuits the disk read",
+     /if \(inRepoMode\(ctx\)\)[\s\S]{0,400}?return \{/.test(src),
+     "a clone is already a complete file map; going to the sandbox for it would answer about the wrong project");
+  ok("and its own fallback goes through analysisFiles", /analysisFiles\(ctx\)/.test(src));
+}
+
+// ── the two tools that read the DISK have to follow the repository too ──────
+//
+// `search-code` and `list-files` were on the list above until 2026-12-09, when
+// they were replaced by `grep` and `glob` (the note in `tools.ts`). The new pair
+// is the stronger tool precisely because it does NOT read `analysisFiles` first:
+// it walks the real filesystem, so it sees the template's own files and anything
+// a shell command wrote, which is what the old pair was blind to.
+//
+// That strength is what makes this case necessary. `runShellCommand` prefixes
+// `cd ${PROJECT_DIR}`, so a disk search goes to the project the build is
+// writing — right on an ordinary build, wrong after `ingest_repo`, where every
+// other read answers about the clone and `ingest_repo`'s own result text
+// promises that these two do as well. Without the `cd`, that text is a lie the
+// user only finds out about when a grep of their repository finds nothing.
+//
+// So the boundary holds for them in a different shape: pick the root from
+// `inRepoMode`, and use `analysisFiles` for the no-sandbox fallback so the
+// fallback follows the repository as well.
+for (const name of ["glob", "grep"]) {
+  const src = toolSrc(name);
+  ok(`${name} asks whether a repository is ingested`, /inRepoMode\(ctx\)/.test(src),
+     "without this a disk search answers about the project while every other read answers about the repo");
+  ok(`${name} searches the checkout when one is`, /REPO_DIR/.test(src));
+  ok(`${name} falls back through analysisFiles, which follows the repository`,
+     /analysisFiles\(ctx\)/.test(src));
+  ok(`${name} does not reach past it in the fallback`, !/currentProjectFiles\(ctx\./.test(src));
 }
 for (const name of [
   "write-files", "edit-file", "delete-file", "checkpoint", "revert", "diff-since", "deploy-app",

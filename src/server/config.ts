@@ -263,23 +263,22 @@ const envSchema = z.object({
   // the real budget limit; this is the belt-and-braces stop so a model that
   // never says "done" can't spin.
   AGENTIC_MAX_TURNS: z.coerce.number().int().positive().default(12),
-  // One cheap dispatch before a LONG new build, producing a file-by-file plan
-  // the build then executes against. Only ever runs for big new builds (see
-  // shouldPlan in build-planner.ts) — a small app does not need a plan and
-  // should not pay for one. Set to "false" to switch it off entirely.
-  // Same explicit-string parsing as AGENTIC_BUILD_ENABLED above, and for the
-  // same reason: z.coerce.boolean() would read "false" as true.
-  BUILD_PLANNING_ENABLED: z
-    .string()
-    .optional()
-    .transform((v) => v === undefined || v === "" ? true : v === "true" || v === "1")
-    .pipe(z.boolean()),
-  // A LOW bar that only screens out one-liners — not a complexity test.
-  // Measured on 2026-10-03: across the twenty eval prompts, word count cannot
-  // separate the tiers (hard 41-62, core 38-51, smoke 29-50 words overlap), and
-  // the old 60 let only 1 of 5 hard builds plan. 38 is where the smoke tier
-  // ends and core begins; shouldPlan's own signals force a plan for a terse but
-  // multi-screen or logic-heavy prompt regardless of this.
+  // ── WHAT USED TO BE HERE: BUILD_PLANNING_ENABLED and its word-count bar. ──
+  //
+  // Removed 2026-12-09 with the separate planning pass itself (the note at the
+  // top of `src/agents/build-planner.ts` gives the three measured reasons).
+  // Both were already DEAD by then, not merely unused: the flag had no reader
+  // left anywhere in `src/`, and the bar's own field had gone while its comment
+  // stayed behind explaining a number nothing read — which is how a config file
+  // starts describing a product that no longer exists.
+  //
+  // A value still set on the host is harmless: zod strips a key the schema does
+  // not declare, so an old `BUILD_PLANNING_ENABLED=false` on Railway neither
+  // fails the boot (bite 30 is about the opposite case, a declared key left
+  // empty) nor switches anything off. Planning is the model's own now, inside
+  // the build loop, and there is no flag for it because there is nothing
+  // separate left to disable.
+  //
   // The outside check on whether the build did what was asked — two cheap
   // dispatches that cannot write a file (src/verify/completion-audit.ts).
   // Same explicit-string parsing as the two flags above, same reason.

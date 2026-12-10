@@ -161,11 +161,27 @@ async function serverAccountOfFailure(projectId: string): Promise<string> {
   }
 }
 
+/**
+ * What a page sweep came back with.
+ *
+ * Two members, never a bare null, because "every page rendered" and "I could
+ * not look at any page" are opposite findings and the caller has to say which
+ * to the model. This used to be `string | null`, and the null was the whole
+ * problem: `write-files.ts` answered it with a fixed sentence that named no
+ * cause, which is the shape of failure bite 32 was about.
+ */
+export type PageSweepResult =
+  /** The sweep ran. `text` is what the model should be shown about the pages. */
+  | { text: string }
+  /** It did not run, and this is why — in words a model can act on, or at
+   *  least report honestly instead of guessing at. */
+  | { unavailable: string };
+
 export async function runPageSweep(
   ctx: ToolExecutionContext,
   projectId: string,
   trigger: "asked" | "never" | "stale",
-): Promise<string | null> {
+): Promise<PageSweepResult> {
   const files = currentProjectFiles(ctx.projectFiles, ctx.generatedFiles, ctx.deletedFiles);
   const declared = new Set<string>();
   for (const code of Object.values(files)) {
@@ -173,13 +189,19 @@ export async function runPageSweep(
   }
   const routes = routesToVisit([...declared]);
 
-  const { report, ran } = await checkRender(
+  const { report, ran, reason } = await checkRender(
     projectId,
     routes,
     ctx.requireInitialContent ?? true,
     ctx.requireCollectionSurface ?? false,
   );
-  if (!ran || !report) return null;
+  // Could not look. Returning the REASON rather than a bare null, because the
+  // caller has to tell the model why — see the long note on `checkRender`.
+  // `gateResults` is deliberately left alone here: "the sweep could not run" is
+  // not a verdict, and writing one would be the unknown-vs-none mistake this
+  // codebase is built around. build.ts records it as unverified from the
+  // absence.
+  if (!ran || !report) return { unavailable: reason ?? "no reason was reported" };
 
   if (ctx.gateResults) {
     const passed = allRoutesOk(report);
@@ -357,6 +379,6 @@ export async function runPageSweep(
     `unreachable=${report.unreachable.length} ` +
     `repeat=${previous !== null} chars=${out.length}`,
   );
-  return out;
+  return { text: out };
 }
 

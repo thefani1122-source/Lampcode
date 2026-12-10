@@ -250,10 +250,20 @@ export type BuildOutcome = {
    *  "app-build". */
   taskKind?: "app-build" | "analysis";
   /** Whether a planning pass ran and produced a usable plan, and how many
-   *  files it planned. Recorded so the eval can compare planned builds against
-   *  unplanned ones instead of the question being settled by opinion. */
-  planned: boolean;
-  plannedFiles: number;
+   *  files it planned.
+   *
+   *  OPTIONAL SINCE 2026-12-09, and absent on every row written after it: the
+   *  separate planning dispatch is gone (the long note where it used to run, in
+   *  `build.ts`) and the model plans in its own reasoning instead, which leaves
+   *  nothing here to count. The fields stay because rows written BEFORE that
+   *  date hold real values and the eval still reads them.
+   *
+   *  So absent means "this build had no separate planning pass", and
+   *  `planned: false` means "it had one and the planner returned nothing
+   *  usable". Those are different facts and the type keeps them apart —
+   *  bite 25: an absence has to say why it is there. */
+  planned?: boolean;
+  plannedFiles?: number;
   /** How much code the build added and removed. `filesWritten` counted FILES
    *  and nothing counted SIZE, so "do repeated edits grow a project without
    *  cutting anything?" was not a question the data could answer — and the

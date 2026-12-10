@@ -7,8 +7,13 @@
  * (CLAUDE.md bite 17). That is correct for output and wrong for a CONCLUSION:
  * what the model worked out in round 3 could not survive to round 20, and it
  * had no way to write it down — the engineering memory tools it is offered are
- * read-only, and the only writer runs after the dispatch is over, with the
+ * read-only, and the only writer ran after the dispatch was over, with the
  * rationale "no separate design rationale was emitted".
+ *
+ * That last clause stopped being true on 2026-12-10: the notes a build records
+ * now BECOME that writer's rationale, so they outlive the build. The section at
+ * the end of this file guards it, and the measurement that forced it is in
+ * HISTORY — eight rows in the live table, one distinct rationale between them.
  *
  * The first case below is the one that matters. Everything else can be
  * rewritten; if that one goes red, a note is not durable and this feature is a
@@ -19,8 +24,10 @@ import { readFileSync } from "node:fs";
 import {
   BuildNotes,
   renderNoteBlock,
+  notesAsRationale,
   NOTE_MAX_CHARS,
   NOTE_MAX_COUNT,
+  RATIONALE_MAX_CHARS,
   type BuildNote,
 } from "../src/agents/build-notes.js";
 import { ContextCompactor, type ConversationMessage } from "../src/agents/context-compactor.js";
@@ -238,7 +245,17 @@ function ok(name: string, got: unknown, want: unknown): void {
   const gates = [{ gate: "page" as const, state: "failing" as const }];
 
   const first = gateNudgeMessage(gates, undefined, 1) ?? "";
-  ok("the first nudge asks for a fix and a fresh verdict", first.includes("re-run the check that failed"), true);
+  // The property, not the sentence. It used to match "re-run the check that
+  // failed", which was an instruction to call `check_page` — a tool deleted on
+  // 2026-12-09 (the note in `tools.ts`). The checks now re-measure themselves
+  // when a file is written, so the first nudge asks for the FIX and names the
+  // commands that produce the evidence.
+  ok("the first nudge asks for a fix", /Fix the cause/.test(first), true);
+  ok(
+    "and tells the model how to get fresh evidence",
+    /tsc --noEmit/.test(first) && /read_logs/.test(first) && /curl/.test(first),
+    true,
+  );
   ok("and does not yet call itself the last", first.includes("last time"), false);
 
   const last = gateNudgeMessage(gates, undefined, MAX_GATE_NUDGES) ?? "";
@@ -259,9 +276,14 @@ function ok(name: string, got: unknown, want: unknown): void {
     dispatcher.includes("gateNudges < MAX_GATE_NUDGES"),
     true,
   );
+  // The property, not the call's punctuation: the SECOND case in this repo to
+  // pin the exact argument list of this one call, and the second to go red on
+  // 2026-12-10 when a fourth argument was added while every property it
+  // protects still held. Two suites asserting the same string is how one change
+  // breaks two unrelated files.
   ok(
     "and tells the message which attempt this is",
-    dispatcher.includes("gateNudgeMessage(objections, gateResults.pageFailure, gateNudges + 1)"),
+    /gateNudgeMessage\([\s\S]{0,200}?gateNudges \+ 1/.test(dispatcher),
     true,
   );
 }
@@ -287,6 +309,116 @@ function ok(name: string, got: unknown, want: unknown): void {
     true,
   );
   ok("the tail is bounded", shared.includes("FAILURE_LOG_CHARS"), true);
+}
+
+// ── THE NOTES OUTLIVE THE BUILD ─────────────────────────────────────────────
+//
+// Measured against the live `engineering_decisions` table on 2026-12-10: eight
+// rows, ONE distinct rationale, ONE distinct decision, `root_cause` "unknown"
+// on every one of them. So the memory persisted, indexed and searched exactly
+// as designed, and carried no information — a model asking what was decided on
+// this project before got eight copies of "no separate design rationale was
+// emitted". The notes are the answer and they cost nothing: the model already
+// writes them, and they already sit in the same scope as the record.
+
+console.log("\n— notes become the project's stored reasoning —");
+{
+  const notes = new BuildNotes();
+  notes.record(3, "root-cause", "The dev server listens on 3000 because the template is Next.js, not 5173.");
+  notes.record(7, "decision", "Kept the existing Supabase client rather than adding a second one.");
+  const out = notesAsRationale(notes.list());
+  ok("notes produce a rationale", "rationale" in out, true);
+  if ("rationale" in out) {
+    ok("it carries the model's own words", out.rationale.includes("listens on 3000"), true);
+    ok("and every note, not just the first", out.rationale.includes("second one"), true);
+    ok("each one says which round it came from", /round 3/.test(out.rationale), true);
+    ok("and its tag, which is what a later build searches by", /root-cause/.test(out.rationale), true);
+    ok("a note tagged as a cause becomes the root cause", out.rootCause?.includes("Next.js"), true);
+    ok("the count is reported", out.noteCount, 2);
+  }
+}
+{
+  // An untagged note must not be promoted to a diagnosis. The manager stores a
+  // root cause as FACT on a verified record, and an agent's aside is not one.
+  const notes = new BuildNotes();
+  notes.record(1, "progress", "Wrote the invoice list component.");
+  const out = notesAsRationale(notes.list());
+  ok("an untagged note is not treated as a root cause", "rationale" in out && out.rootCause, null);
+}
+{
+  // Bite 25. "No reasoning was recorded" and "the reasoning was lost" lead a
+  // later build to opposite conclusions, so the absence has to say which.
+  const out = notesAsRationale([]);
+  ok("no notes gives a named absence, not an empty rationale", "absent" in out, true);
+  if ("absent" in out) {
+    ok("which says nothing was recorded", /wrote no notes/.test(out.absent), true);
+    ok("and refuses to be read as a decision", /not a decision/.test(out.absent), true);
+  }
+}
+{
+  // 30 notes x 600 chars is 18,000, and ten of those in one search result is
+  // 180,000 against a 20,000 cap — the row would arrive severed, and a severed
+  // sentence reads as a whole reason.
+  const notes = new BuildNotes();
+  for (let i = 0; i < NOTE_MAX_COUNT; i++) notes.record(i, `t${i}`, "x".repeat(NOTE_MAX_CHARS));
+  const out = notesAsRationale(notes.list());
+  ok("a long build's rationale is bounded", "rationale" in out && out.rationale.length <= RATIONALE_MAX_CHARS + 200, true);
+  ok(
+    "and says how many notes did not fit, rather than dropping them silently",
+    "rationale" in out && /further note\(s\).*did not fit/.test(out.rationale),
+    true,
+  );
+}
+
+{
+  const dispatcher = readFileSync("src/agents/dispatcher.ts", "utf8")
+    .split("\n")
+    .filter((line) => {
+      const t = line.trim();
+      return !(t.startsWith("//") || t.startsWith("/*") || t.startsWith("*")) && !/^import\b/.test(t);
+    })
+    .join("\n");
+  ok("the constant rationale is gone from the dispatcher", /no separate design rationale/.test(dispatcher), false);
+  ok("the record's rationale comes from the notes", /notesAsRationale\(buildNotes\.list\(\)\)/.test(dispatcher), true);
+  ok("and the absence is stored when there are none", /noteRationale\.absent/.test(dispatcher), true);
+  ok(
+    "a row with no reasoning is filterable by tag",
+    /"no-findings"/.test(dispatcher) && /"has-findings"/.test(dispatcher),
+    true,
+  );
+  // Nothing extra may be dispatched for this: the notes are already in hand,
+  // and a second model call to summarise them would be the owner's money spent
+  // on something already written down.
+  const window = dispatcher.slice(
+    dispatcher.indexOf("notesAsRationale(buildNotes.list())"),
+    dispatcher.indexOf("EngineeringMemoryManager.recordDecision"),
+  );
+  ok("and no new dispatch is made to produce it", /dispatch\(|complete\(/.test(window), false);
+}
+
+{
+  // A memory nobody is told to read is a memory nobody reads.
+  const prompt = readFileSync("src/agents/prompt-builder.ts", "utf8");
+  ok("the prompt tells the model to search past decisions", prompt.includes("search_engineering_decisions"), true);
+  ok("it names the project's own past builds", prompt.includes("this project's own past builds"), true);
+  ok("tells it to look before changing, not after", prompt.includes("change it, and get_engineering_decision"), true);
+  ok("and says an empty search is an answer too", prompt.includes("is an answer too"), true);
+
+  const defs = readFileSync("src/agents/tools.ts", "utf8");
+  ok("note_finding says the notes outlive the build", defs.includes("the NEXT build on this project"), true);
+  ok("and names the tag a later build searches for", defs.includes("Tag a note root-cause"), true);
+
+  // This file calls itself metadata-first; it has to actually be.
+  const mem = readFileSync("src/agents/tools/engineering-memory.ts", "utf8");
+  // Per FIELD, asserted per field. `mem.includes("clipForList")` passed while
+  // the rationale — the one field that grew from a one-line constant to 3,000
+  // characters — was printed whole, because the helper was still used on the
+  // two short fields beside it. Found by this file's own canary run.
+  ok("the requirement is shortened in a list entry", /Requirement: \$\{clipForList\(r\.userRequirement/.test(mem), true);
+  ok("the decision too", /Decision: \$\{clipForList\(r\.decision/.test(mem), true);
+  ok("and the rationale, which is the field that grew", /Rationale: \$\{clipForList\(r\.rationale/.test(mem), true);
+  ok("and says where the full record is", mem.includes("get_engineering_decision for the full text"), true);
+  ok("an empty search says it looked and found nothing", mem.includes("is not that the memory could not be read"), true);
 }
 
 console.log(failures === 0 ? "\nAll build-notes cases passed." : `\n${failures} case(s) failed.`);
