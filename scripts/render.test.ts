@@ -433,7 +433,22 @@ ok("the browser sweep measures mobile horizontal overflow", RENDER_SCRIPT.includ
 ok("the browser sweep receives the app's first-run content policy from structured input", RENDER_SCRIPT.includes("input.requireInitialContent !== false"));
 ok("the browser sweep receives the separate collection-surface policy", RENDER_SCRIPT.includes("input.requireCollectionSurface === true"));
 ok("the collection-surface check measures semantic content rather than sample-record counts", RENDER_SCRIPT.includes("semanticBlocks") && RENDER_SCRIPT.includes("meaningfulGroups") && RENDER_SCRIPT.includes("contentIssue"));
-ok("the content policy is passed into the evaluated page", /INITIAL_EMPTY_STATE_RE\.source, REQUIRE_INITIAL_CONTENT/.test(RENDER_SCRIPT));
+// This case used to read `/INITIAL_EMPTY_STATE_RE\.source, REQUIRE_INITIAL_CONTENT/`
+// — the POSITIONAL spelling, which is the very thing that broke the page gate
+// for a month (page.evaluate takes one argument; four were passed). So it went
+// red on the fix and would have stayed green for ever on the bug: the sixth
+// time this month a case pinned HOW instead of WHAT. The property is that all
+// four policy values reach the page; how many arguments carry them is guarded
+// generically, for every caller, in scripts/page-evaluate-args.test.ts.
+ok(
+  "every content-policy value reaches the evaluated page",
+  ["MAX_TEXT", "INITIAL_EMPTY_STATE_RE.source", "REQUIRE_INITIAL_CONTENT", "REQUIRE_COLLECTION_SURFACE"]
+    .every((v) => RENDER_SCRIPT.includes(v)),
+);
+ok(
+  "and they arrive bound to the callback's own parameters",
+  /page\.evaluate\(\(\{[^}]*\brequireCollectionSurface\b[^}]*\}\)\s*=>/.test(RENDER_SCRIPT),
+);
 ok("the script reads configuration from a JSON input file", RENDER_SCRIPT.includes('readFile(process.argv[2], "utf8")'));
 ok("the script closes the browser in a finally", /finally\s*\{[\s\S]*browser\.close/.test(RENDER_SCRIPT));
 

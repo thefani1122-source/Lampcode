@@ -408,7 +408,16 @@ ${TRAFFIC_RECORDER_JS}
         return text.replace(/\s+/g, " ").trim().slice(0, 500)
       })
 
-      const pageContent = await page.evaluate((cap, emptyStatePattern, requireInitialContent, requireCollectionSurface) => {
+      // page.evaluate() accepts exactly ONE argument. Four were passed here
+      // from 2026-11-08, so Playwright threw "Too many arguments. If you need
+      // to pass more than 1 argument to the function wrap them in an object."
+      // on EVERY route of EVERY build. The throw landed in the route catch
+      // below, which reported the page "unreachable" -- so the page gate has
+      // been failing for a month on apps that rendered perfectly. Measured on
+      // build 88b79822 (2026-12-10): the pre-flight GET answered 200 in 56ms
+      // and the recorded reason was that exact sentence. One object, which is
+      // what the error itself tells you to do.
+      const pageContent = await page.evaluate(({ cap, emptyStatePattern, requireInitialContent, requireCollectionSurface }) => {
         const body = document.body
         const fullText = (body?.innerText || "").replace(/\s+/g, " ").trim()
         const emptyState = requireInitialContent
@@ -458,7 +467,12 @@ ${TRAFFIC_RECORDER_JS}
           emptyState,
           contentIssue,
         }
-      }, MAX_TEXT, INITIAL_EMPTY_STATE_RE.source, REQUIRE_INITIAL_CONTENT, REQUIRE_COLLECTION_SURFACE)
+      }, {
+        cap: MAX_TEXT,
+        emptyStatePattern: INITIAL_EMPTY_STATE_RE.source,
+        requireInitialContent: REQUIRE_INITIAL_CONTENT,
+        requireCollectionSurface: REQUIRE_COLLECTION_SURFACE,
+      })
 
       const desktopLayout = await inspectLayout()
       await page.setViewportSize({ width: 390, height: 844 })

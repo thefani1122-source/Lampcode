@@ -10,7 +10,7 @@ import { requireAuth } from "../../auth/middleware.js";
 import { AppError } from "../middleware/error-handler.js";
 import { encrypt, decrypt } from "../env-crypto.js";
 import { logger } from "../logger.js";
-import { listSupabaseMcpTools, fetchSupabaseProjectCreds } from "../../mcp/supabase-mcp.js";
+import { listSupabaseMcpTools, fetchSupabaseProjectCreds, resolveSupabaseProjectRef, projectRefProblem } from "../../mcp/supabase-mcp.js";
 import { getProvider } from "../../mcp/providers/index.js";
 import { getMcpProvider, resolveServerUrl } from "../../mcp/registry.js";
 import { resolveCustomMcpAuth, resolveMcpAuth, safeRemoteUrl } from "../../mcp/connection.js";
@@ -612,8 +612,24 @@ export async function getUserSupabasePreviewCreds(
       if (creds?.url && creds?.anonKey) {
         return { url: creds.url, anonKey: creds.anonKey };
       }
+      if (mcpAuth.projectRef && creds?.anonKey) {
+        return { url: `https://${mcpAuth.projectRef}.supabase.co`, anonKey: creds.anonKey };
+      }
       if (mcpAuth.projectRef) {
-        return { url: `https://${mcpAuth.projectRef}.supabase.co`, anonKey: creds?.anonKey ?? "" };
+        // This used to return the URL with `anonKey: ""`. A non-null result
+        // means "connected with credentials" everywhere upstream — it is what
+        // sets `databaseSetupState` to "user-connected" and
+        // `build_outcome.fullstack.databaseConnected` to true — while
+        // `writePreviewEnv` tests `if (url && anon)` and so wrote NOTHING,
+        // silently. The model was then told the database was connected, wrote
+        // code that reads the env, and the preview rendered a "connect
+        // Supabase" setup state. A credential that cannot authenticate is not
+        // a credential; say so and let the caller report it.
+        logger.warn(
+          { userId, projectRef: mcpAuth.projectRef },
+          "Supabase project is known but no anon key could be read, so the preview gets no credentials",
+        );
+        return null;
       }
     } catch (err) {
       logger.warn({ userId, err }, "Failed to resolve Supabase project creds from MCP auth");
@@ -907,7 +923,45 @@ export async function getUserSupabaseMcpAuth(
       const token = pat || oauthToken || undefined;
       if (token) {
         const projectRef = typeof creds["projectRef"] === "string" ? creds["projectRef"].trim() : "";
-        return { accessToken: token, ...(projectRef ? { projectRef } : {}) };
+        if (projectRef) return { accessToken: token, projectRef };
+
+        // No project on the row. Five of the six insert sites into this table
+        // take a generic provider slug and none of them asks Supabase which
+        // project the token can see, so an OAuth-door connection arrives
+        // unscoped — and everything downstream then fails in a way that reads
+        // like a token problem (bite 33). Ask, once, and WRITE IT BACK, so the
+        // next build and every other door read it off the row instead of
+        // paying for the lookup again. Resolved here, at the read every door
+        // already goes through, rather than at one point of use: the lesson
+        // from bite 33 was that a guard on one door is no guard at all.
+        const resolved = await resolveSupabaseProjectRef({ accessToken: token }).catch(() => null);
+        if (resolved?.kind === "resolved") {
+          const nextCreds = { ...creds, projectRef: resolved.projectRef };
+          try {
+            const enc = encrypt(JSON.stringify(nextCreds));
+            await db.update(userMcpConnections).set({
+              encryptedCreds: enc.encrypted,
+              encryptedCredsIv: enc.iv,
+              encryptedCredsTag: enc.tag,
+              // Mirrored into meta as well, unencrypted, because it is not a
+              // secret and a connection nobody can diagnose without the
+              // decryption key is the reason this took a month to find.
+              meta: { ...(mcpRow.meta ?? {}), projectRef: resolved.projectRef },
+            }).where(eq(userMcpConnections.id, mcpRow.id));
+          } catch (err) {
+            // Non-fatal: the ref is right either way, it just has to be asked
+            // for again next time. Never fail the connection over a cache.
+            logger.warn({ userId, err }, "[mcp] could not store the resolved Supabase project ref");
+          }
+          logger.info({ userId, projectRef: resolved.projectRef }, "[mcp] resolved the Supabase project ref from the token");
+          return { accessToken: token, projectRef: resolved.projectRef };
+        }
+        if (resolved) {
+          // Said out loud, with what to do about it. The alternative is the
+          // raw ZodError that reached a user's build receipt.
+          logger.warn({ userId, kind: resolved.kind, problem: projectRefProblem(resolved) }, "[mcp] Supabase is connected but no project could be settled on");
+        }
+        return { accessToken: token };
       }
     } catch {
       logger.warn({ userId, provider: "supabase", stage: "credential_decrypt" }, "Supabase MCP credential could not be read");
