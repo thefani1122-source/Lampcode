@@ -240,7 +240,11 @@ console.log("\n— the driver —");
   const defs = readFileSync(new URL("../src/agents/tools.ts", import.meta.url), "utf8");
   ok("the tool is offered to agentic builds", defs.indexOf('name: "browser_interact"') > defs.indexOf("export const AGENTIC_BUILD_TOOLS"));
   ok("it requires a sandbox", defs.includes('"shell", "browser_interact"'));
-  ok("its description says what check_page cannot do", defs.includes("check_page asks whether a page"));
+  // The page SWEEP, not `check_page`: the tool was deleted on 2026-12-09, the
+  // server-side sweep that produces the same verdict was not. The property is
+  // that the description draws the line between "a page rendered" and "a
+  // feature works", which is why this tool exists.
+  ok("its description says what the page sweep cannot do", defs.includes("The page sweep asks whether a page"));
   ok("and that state carries between steps", defs.includes("still there in step 5"));
 
   const registry = readFileSync(new URL("../src/agents/tools/registry.ts", import.meta.url), "utf8");

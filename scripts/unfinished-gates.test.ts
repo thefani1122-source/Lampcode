@@ -312,9 +312,21 @@ ok(
 
 // The last nudge must differ from the first, or the bound just means the model
 // is asked the same thing twice and then allowed to finish regardless.
+//
+// Written as the PROPERTY, not as the call's shape. The first version matched
+// `gateNudgeMessage(objections, gateResults.pageFailure, gateNudges + 1)`
+// exactly and went red on 2026-12-10 when a fourth argument was added — the
+// attempt number still being passed, every property this case protects still
+// held. CLAUDE.md names that mistake four times; this is the fifth, and the
+// rule is the same: assert that the counter reaches the message, not the
+// punctuation around it.
 ok(
   "the message is told which attempt it is",
-  /gateNudgeMessage\(objections, gateResults\.pageFailure, gateNudges \+ 1\)/.test(dispatcher),
+  /gateNudgeMessage\([\s\S]{0,200}?gateNudges \+ 1/.test(dispatcher),
+);
+ok(
+  "and the objections and the page detail reach it too",
+  /gateNudgeMessage\(\s*objections,\s*gateResults\.pageFailure,/.test(dispatcher),
 );
 
 // Without the model's own turn replayed, the nudge is a second consecutive

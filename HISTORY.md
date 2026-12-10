@@ -7844,3 +7844,129 @@ defaults to false. Giving them the tool surface was on the list and was rejected
 
 Verified: `npm run typecheck` 0, `npm test` 0 with **4,950 cases across 133 suites** reaching
 `brain-snapshot.test.ts`, `npm run build` 0 (1.72 MB).
+
+## The three analysers were reading the build's own record, not the project — 2026-12-10
+
+Two changes, both answers to the same instruction: *"yeh gates na hon balki actual me model ki
+help kare"* and *"deterministic repair loops … ye saare checks tools hone chahiye jo main loop ke
+andar chalein, taake model natija dekhe aur khud theek kare — alag andhi dispatches nahi jo baad
+mein chalein."*
+
+### 1. `find_dead_code`, `find_wiring_gaps` and `review_code` never looked at the disk
+
+All three called `analysisFiles(ctx)`, which is `currentProjectFiles(projectFiles,
+generatedFiles, deletedFiles)` — the build's own RECORD. On a new build `projectFiles` is
+undefined (`build.ts:2371` passes it only `if (hasExistingCode)`), so the set is exactly what
+this build wrote. Anything a `shell` command produced, anything a generator scaffolded, anything
+the template baked: invisible.
+
+That is the same defect that got `list_files` and `search_code` deleted the day before — they
+answered from an in-memory snapshot and told the model code did not exist while it sat on disk.
+The deletion fixed the two readers and left it in the three analysers, which is worse, because
+their output is a CONCLUSION. "No dead code" meant "none in the part I happened to hold", and it
+said the first thing. `glob` and `grep` had been reading the real filesystem since the day they
+were written; these three were the only read tools still on the snapshot.
+
+`src/agents/analysis-source.ts` is the fix. `loadAnalysisSource(ctx)` reads the project off the
+sandbox with one `find`-and-`cat`, returns the file map, and returns a SENTENCE naming what it
+read and what it left out. Every one of the three prints that sentence with its answer. Bounded
+in three places, because `tool-result-limit.ts` caps what enters the conversation and this runs
+below that cap: 400 files, 200 KB per file (by `find`, before any transfer), 600,000 characters
+in total — and a file that does not fit is COUNTED in the sentence rather than dropped.
+
+Four decisions worth keeping:
+
+* **The scope sentence matters most when there are no findings.** A clean answer with no
+  denominator is the one a model is likeliest to take as proof. Bite 25, again.
+* **It fails soft and never silently.** No sandbox, a shell that cannot run, an image without
+  the `find` flags — each falls back to the in-memory set and the sentence says so: *"from this
+  build's own record, NOT from disk … files a shell command wrote are missing from this set, so
+  a finding here is real but an absence proves less than it looks."* An empty set says *"nothing
+  was looked at — this is not the same as the project being empty"*, which is the unknown-vs-none
+  doctrine applied to a file read.
+* **An ingested repository short-circuits the disk read.** A clone is already a complete map, and
+  going to the sandbox for it would answer about the generated app instead. `repo-mode.test.ts`
+  now asserts the three are in the DISK group with `glob` and `grep`, not the in-memory group.
+* **The last file's trailing newline.** `printf` writes a newline before each marker, so every
+  chunk but the last carries one that is not the file's. Stripping unconditionally — the first
+  version — ate the real newline of the last file and left one entry in the map subtly unlike
+  every other. Caught by this suite's own case.
+
+Two claims in the tool descriptions had to go with it: both said *"It is free, needs no
+sandbox"*, which stopped being true the moment they read the disk.
+
+### 2. The free deterministic checks now run INSIDE the tool loop
+
+`findWiringGaps` and `findDeadCode` cost nothing — no model call, no sandbox, no network — and
+their findings reached the model only through `build.ts`'s repair dispatches AFTER the loop had
+ended. Those dispatches run blind: no tools, no project, one prompt each. Bite 29 is the record
+of what that produces — a repair asked to return complete files while being shown a list of
+export names, asking the USER to paste a file into a dispatch no user can answer.
+
+`deterministicObjection(files)` in `unfinished-gates.ts` runs them at the `break; // model is
+done` site, and the findings go into the existing gate nudge. The model sees its own broken
+wiring while it still has its tools and its context.
+
+**The line between an objection and a report is: does this make the app fail to do what the user
+asked?** A button that calls nothing does. An unused import does not. So:
+
+| | kinds |
+|---|---|
+| objection | `dead-handler`, `button-no-handler`, `form-no-submit`, `hardcoded-dev-host`, `dead-link`, `missing-endpoint`, `never-rendered`, `orphan-stylesheet` |
+| never an objection — fix is a product decision (bite 22) | `orphan-endpoint`, `placeholder-text` |
+| never an objection — real, trivial, on nearly every build | `unused-import`, `unreferenced-export` |
+
+**No new budget.** This shares `MAX_GATE_NUDGES`, so the worst case is unchanged at two extra
+rounds. Bite 28's reasoning holds word for word: bounded beats forbidden when the downside is the
+owner's money — and the alternative here is not free either, it is a blind dispatch that costs
+more per finding and has no context.
+
+One ordering bug found by the suite and worth recording: the char budget was applied to the
+whole detail block AFTER the "and N more" line was appended, so twelve long findings overran the
+budget, the truncation cut the tail, and the line it cut was the one saying how many were not
+shown. A long list silently became a short one. The budget is spent on the quoted lines now and
+the remainder line is appended after it.
+
+### 3. The deleted tools were still being advertised to the model
+
+Found while doing the above, and the worst of the three. Fourteen places in model-facing text
+told the model to call tools that no longer exist: `write_files` said *"After writing, verify
+with check_page"*; `check_inputs`, `check_authz` and `check_api` each ended *"Call it after
+check_page"*; `code_intel` said *"Prefer this over search_code"*; `web_search` said *"`search_code`
+finds text in these files"*; `ingest_repo` listed `search_code` and `list_files` among the tools
+that would answer about the repository; and `prompt-builder.ts` — read on EVERY build — told it
+to *"read the rest with list_files and read_file"*.
+
+An instruction to call a tool that does not exist is worse than no instruction: it costs a round
+and teaches nothing. Each now names the thing that actually produces that evidence — the page
+sweep, `npx tsc --noEmit`, `npx vitest run`, `grep`, `glob`. `search_code` survives in three
+places as the GitHub MCP's own operation name, which is a different thing with a live
+implementation behind it, and the suite asserts every surviving mention is that one.
+
+### Three cases that pinned HOW instead of WHAT
+
+`gateNudgeMessage` gained a fourth argument, and three suites went red while every property they
+protect still held:
+
+* `unfinished-gates.test.ts` and `build-notes.test.ts` BOTH matched the exact string
+  `gateNudgeMessage(objections, gateResults.pageFailure, gateNudges + 1)`. Two suites asserting
+  the same punctuation is how one change breaks two unrelated files. Both rewritten to the
+  property: the counter reaches the message.
+* `journey.test.ts`, `web-search.test.ts` and `self-tools.test.ts` asserted on description text
+  naming the deleted tools — so the suite was holding the stale instructions IN PLACE. That is
+  the fifth, sixth and seventh time this month a case pinned the shape rather than the property
+  (CLAUDE.md names four).
+
+### Verification
+
+`npm run typecheck` 0. `npm test` **exit 0, 5,051 ✔, 0 ✘**, chain reaches
+`brain-snapshot.test.ts`. `npm run build` 0, 1.73 MB. Canary on `scripts/analysis-scope.test.ts`:
+**17 reverts, 17 red** — one hole on the first run (`/deterministicObjection\(/` matched the
+declaration while the result was computed and then not passed to the nudge), fixed and re-run red.
+
+### Not done
+
+No real build has exercised the sandbox-side read: `loadAnalysisSource`'s `find`-and-`cat` has
+never run against a live E2B sandbox, only against synthetic output in the suite. That costs
+money and needs the owner's go-ahead. The parser, the bounds, the merge and the fallback are all
+covered; what is unproven is the one `find` invocation on a real image.

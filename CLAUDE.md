@@ -105,6 +105,27 @@ top of `src/agents/build-planner.ts` and inside `src/server/routes/build.ts` hol
 reasoning; `BuildPlan` stays in `schema.ts` and `plan/ready` in `outcome-projection.ts` so
 older rows still read back.
 
+**The three analysers read the DISK, and say what they read** (2026-12-10).
+`find_dead_code`, `find_wiring_gaps` and `review_code` went through `analysisFiles(ctx)` — the
+build's own RECORD of the project, which on a new build is only what this build wrote. Anything
+a `shell` command produced was invisible, so "no dead code" meant "none in the part I held" and
+said the first thing: the same defect that got `list_files` and `search_code` deleted the day
+before, left behind in the three tools whose output is a conclusion. They go through
+`loadAnalysisSource` (`src/agents/analysis-source.ts`) now, which reads the project off the
+sandbox and returns a sentence naming the file count and what was excluded. Every one of them
+prints that sentence with its answer, because a clean report with no denominator is the one a
+model is likeliest to take as proof. It fails soft and never silently — no sandbox means the
+in-memory set WITH the sentence saying so.
+
+**The free deterministic checks run INSIDE the tool loop** (2026-12-10).
+`deterministicObjection` in `unfinished-gates.ts` runs `findWiringGaps` and `findDeadCode` at
+the `break; // model is done` site and puts the findings in the gate nudge, so the model fixes
+its own broken wiring while it still has tools — instead of a blind repair dispatch paying for
+it after the turn ends (bite 29). An objection is only something that makes the app fail to do
+what the user asked: `orphan-endpoint` and `placeholder-text` are excluded because their fix is
+a product decision (bite 22), and `unused-import` because spending a round of the owner's money
+on tidiness is the wrong trade. It shares `MAX_GATE_NUDGES`, so no new rounds.
+
 **The deterministic repair loops run on BOTH paths**, after the agent finishes — they are gated
 on the build's shape, not on the flag. Nothing there is scheduled for deletion. The
 fence-parsing fallback protects the agentic path, not the old one; deleting it reintroduces a
@@ -1083,7 +1104,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # tsc --noEmit, src/ and scripts/
-npm test             # ~4,950 cases across 133 suites, costs nothing, needs no credentials
+npm test             # ~5,050 cases across 134 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

@@ -35,7 +35,13 @@ import {
   type TestGateOutcome,
 } from "./tools.js";
 import { pageGateApplies } from "./tools/shared.js";
-import { unfinishedGates, gateNudgeMessage, MAX_GATE_NUDGES } from "./unfinished-gates.js";
+import { currentProjectFiles } from "./file-deletion.js";
+import {
+  unfinishedGates,
+  gateNudgeMessage,
+  deterministicObjection,
+  MAX_GATE_NUDGES,
+} from "./unfinished-gates.js";
 import {
   classifyMcpServers,
   buildWriteProxyDefinitions,
@@ -50,7 +56,7 @@ import { resolveDispatchModel } from "./model-routing.js";
 import { EngineeringMemoryManager, type ChangeType, type VerificationStatus } from "../context/engineering-memory.js";
 import { getWebSocketServer } from "../websocket/server.js";
 import { logger } from "../server/logger.js";
-import { BuildNotes, renderNoteBlock, type BuildNote } from "./build-notes.js";
+import { BuildNotes, renderNoteBlock, notesAsRationale, type BuildNote } from "./build-notes.js";
 import type { LayoutFinding, PageFailureSummary } from "../verify/page-failure.js";
 import { config } from "../server/config.js";
 import { deductUsage } from "../build/credits.js";
@@ -1106,7 +1112,26 @@ export class AgentDispatcher {
             }),
             wrote: Object.keys(generatedFiles).length > 0,
           });
-          const nudge = gateNudgeMessage(objections, gateResults.pageFailure, gateNudges + 1);
+          // The free checks, run HERE rather than only in build.ts's repair
+          // dispatches after the loop. They cost nothing — no model call, no
+          // sandbox, no network — so this runs on the in-memory file set
+          // synchronously, at the one moment the model can still act on the
+          // answer. A finding from a partial set is still a real finding; it is
+          // an ABSENCE that a partial set cannot prove, and nothing here reads
+          // the absence as anything (see analysis-source.ts for the version of
+          // this argument that the tools needed).
+          const freeFindings =
+            Object.keys(generatedFiles).length > 0
+              ? deterministicObjection(
+                  currentProjectFiles(options.projectFiles, generatedFiles, deletedFiles),
+                )
+              : null;
+          const nudge = gateNudgeMessage(
+            objections,
+            gateResults.pageFailure,
+            gateNudges + 1,
+            freeFindings,
+          );
           if (nudge) {
             gateNudges += 1;
             logger.warn(
@@ -1115,6 +1140,7 @@ export class AgentDispatcher {
                 agentType,
                 round,
                 gates: objections.map((g) => `${g.gate}:${g.state}`).join(","),
+                freeFindings: freeFindings?.count ?? 0,
                 nudge: `${gateNudges + 1}/${MAX_GATE_NUDGES}`,
               },
               "Tool loop: the model finished while a gate it ran disagrees — nudging",
@@ -1483,6 +1509,21 @@ export class AgentDispatcher {
         `Changed ${changedMemoryPaths.length - deletedMemoryPaths.length} file(s)` +
         (deletedMemoryPaths.length ? `; deleted ${deletedMemoryPaths.length} file(s)` : "") +
         `: ${changedMemoryPaths.join(", ")}`;
+      // The WHY on this record is the model's own notes.
+      //
+      // It used to be a constant string, and the cost of that was measured on
+      // 2026-12-10 against the live table: eight rows, ONE distinct rationale,
+      // ONE distinct decision, `root_cause` "unknown" on all eight. The memory
+      // persisted, indexed and searched perfectly and held no information, so
+      // `search_engineering_decisions` answered every question with eight
+      // copies of "no separate design rationale was emitted".
+      //
+      // `buildNotes` is in scope here (declared at the top of this dispatch)
+      // and the model has been writing to it all build through `note_finding`.
+      // Nothing extra is dispatched and nothing extra is spent — the notes
+      // were simply being dropped when the loop ended.
+      const noteRationale = notesAsRationale(buildNotes.list());
+      const haveNotes = "rationale" in noteRationale;
       try {
         await EngineeringMemoryManager.recordDecision({
           projectId,
@@ -1492,17 +1533,24 @@ export class AgentDispatcher {
           observedFailure: gateFailures.length
             ? `Verification findings: ${gateFailures.map(([name, status]) => `${name}=${status}`).join(", ")}`
             : null,
-          // A root cause is intentionally omitted unless a dedicated verified
-          // diagnosis was captured; the manager stores "unknown" otherwise.
-          rationale: "Automatically captured from dispatcher execution; no separate design rationale was emitted.",
-          decision: "Applied requested project changes through the existing build workflow.",
+          // Only a note the model TAGGED as a diagnosis, and the manager keeps
+          // it only on a verified record — an agent hypothesis must not become
+          // a stored fact a later build trusts.
+          rootCause: haveNotes ? noteRationale.rootCause : null,
+          rationale: haveNotes ? noteRationale.rationale : noteRationale.absent,
+          decision: haveNotes
+            ? `${changeType}: ${changedMemoryPaths.length} file(s) changed, with ${noteRationale.noteCount} recorded finding(s). ${gateSummary}`
+            : `${changeType}: ${changedMemoryPaths.length} file(s) changed, no findings recorded. ${gateSummary}`,
           implementation: implementationSummary,
           affectedFiles: changedMemoryPaths,
           verificationResult: `${gateSummary}; stale_evidence=${staleEvidence}; turns_exhausted=${turnsExhausted}; budget_exhausted=${budgetExhausted}`,
           verificationStatus,
           confidence: fullyVerified ? "high" : "low",
           provenance: "dispatcher_auto_capture",
-          tags: ["auto-captured", changeType, verificationStatus],
+          // "no-notes" is filterable on purpose: a row with no reasoning is a
+          // different thing from a row whose reasoning is thin, and the search
+          // tool takes a tag.
+          tags: ["auto-captured", changeType, verificationStatus, haveNotes ? "has-findings" : "no-findings"],
         });
       } catch (err) {
         logger.warn({ err, projectId, sessionId }, "Engineering memory capture failed; build result is unchanged");

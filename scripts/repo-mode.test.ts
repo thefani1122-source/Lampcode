@@ -53,14 +53,40 @@ function ok(name: string, condition: boolean, detail = ""): void {
 const toolSrc = (name: string): string =>
   readFileSync(new URL(`../src/agents/tools/${name}.ts`, import.meta.url), "utf8");
 
-for (const name of [
-  "code-intel", "impact-analysis", "find-dead-code", "find-wiring-gaps",
-  "review-code", "read-file",
-]) {
+for (const name of ["code-intel", "impact-analysis", "read-file"]) {
   const src = toolSrc(name);
   ok(`${name} reads the analysed files`, /analysisFiles\(ctx\)/.test(src));
   ok(`${name} no longer reaches past it`, !/currentProjectFiles\(ctx\./.test(src),
      "a read that bypasses analysisFiles answers about the wrong project");
+}
+
+// ── the three analysers moved to DISK on 2026-12-10 ───────────────────────
+//
+// `find-dead-code`, `find-wiring-gaps` and `review-code` were in the list above
+// until then. They answered from the build's own RECORD of the project, so a
+// file a shell command wrote was invisible and "no dead code" meant "none in
+// the part I held" — the same defect that got `search_code` and `list_files`
+// deleted the day before, left behind in the three tools that analyse.
+//
+// They go through `loadAnalysisSource` now, and the boundary still has to hold:
+// that function is the one place that chooses disk-vs-repo, so the case is that
+// they call it, that it honours `inRepoMode`, and that neither they nor it
+// reach past the decision.
+for (const name of ["find-dead-code", "find-wiring-gaps", "review-code"]) {
+  const src = toolSrc(name);
+  ok(`${name} reads the disk-backed analysis source`, /loadAnalysisSource\(ctx\)/.test(src));
+  ok(`${name} no longer reads the in-memory map itself`, !/analysisFiles\(/.test(src),
+     "the record of what this build wrote is not the project");
+  ok(`${name} does not reach past the decision`, !/currentProjectFiles\(ctx\./.test(src));
+}
+{
+  const src = readFileSync(new URL("../src/agents/analysis-source.ts", import.meta.url), "utf8");
+  ok("the analysis source asks whether a repository is ingested", /inRepoMode\(ctx\)/.test(src),
+     "without this the three analysers would answer about the generated app after ingest_repo");
+  ok("an ingested repository short-circuits the disk read",
+     /if \(inRepoMode\(ctx\)\)[\s\S]{0,400}?return \{/.test(src),
+     "a clone is already a complete file map; going to the sandbox for it would answer about the wrong project");
+  ok("and its own fallback goes through analysisFiles", /analysisFiles\(ctx\)/.test(src));
 }
 
 // ── the two tools that read the DISK have to follow the repository too ──────

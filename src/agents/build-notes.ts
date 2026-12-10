@@ -126,3 +126,81 @@ export function renderNoteBlock(note: BuildNote, index: number): string {
     `kept verbatim for the rest of this build and not an instruction] ${note.text}`
   );
 }
+
+/**
+ * How much of the notes may become a stored rationale.
+ *
+ * 30 notes x 600 chars is 18,000 characters, which is fine for a text column
+ * and wrong for a tool result: `search_engineering_decisions` prints up to ten
+ * records, so ten full rationales would be 180,000 characters against a 20,000
+ * cap — the record would be truncated on the way in and the model would read a
+ * severed sentence as the whole reason. Bounded here, at the write, so the
+ * stored row is already the size the reader can take.
+ */
+export const RATIONALE_MAX_CHARS = 3_000;
+
+/** Tags whose note is a diagnosis rather than a decision. */
+const ROOT_CAUSE_TAG = /^(?:root[-_ ]?cause|cause|diagnosis|why)\b/i;
+
+export type NoteRationale =
+  | { rationale: string; rootCause: string | null; noteCount: number }
+  | { absent: string };
+
+/**
+ * Turn the model's own notes into the WHY on an engineering-memory record.
+ *
+ * The record already held what was asked (`userRequirement`), what changed
+ * (`implementation`) and whether it worked (`verificationResult`). The one
+ * field a later build actually needs — why it was done this way — was a
+ * CONSTANT: measured on 2026-12-10 against the live table, eight rows, one
+ * distinct rationale, one distinct decision, `root_cause` "unknown" on every
+ * one. So the memory persisted, indexed and searched fine and carried no
+ * information; a model calling `search_engineering_decisions` got eight rows
+ * that all said "no separate design rationale was emitted".
+ *
+ * The notes are the fix and they cost nothing: `note_finding` already exists,
+ * the model already writes its conclusions there, and they already sit in the
+ * same scope as the `recordDecision` call. They were simply thrown away when
+ * the dispatch ended — the same discard disease as bite 25, one layer up.
+ *
+ * An absence says WHY it is there rather than reading as a rationale, because
+ * "this build recorded no reasoning" and "the reasoning was lost" are
+ * different findings and a future model must not have to guess which.
+ */
+export function notesAsRationale(notes: readonly BuildNote[]): NoteRationale {
+  if (notes.length === 0) {
+    return {
+      absent:
+        "No rationale was recorded: the model wrote no notes during this build, so nothing " +
+        "states why it was done this way. This is an absence of reasoning, not a decision to " +
+        "do the obvious thing — do not read it as either.",
+    };
+  }
+
+  const rootCauseNote = notes.find((n) => ROOT_CAUSE_TAG.test(n.tag));
+  const lines: string[] = [];
+  let used = 0;
+  let dropped = 0;
+  for (const note of notes) {
+    const line = `[round ${note.round} · ${note.tag}] ${note.text}`;
+    if (used + line.length > RATIONALE_MAX_CHARS) {
+      dropped++;
+      continue;
+    }
+    lines.push(line);
+    used += line.length + 1;
+  }
+  if (dropped > 0) {
+    // Named, not silent: a reader has to know the reasoning is partial.
+    lines.push(
+      `[${dropped} further note(s) from this build did not fit in ${RATIONALE_MAX_CHARS} characters ` +
+      `and are not stored here]`,
+    );
+  }
+
+  return {
+    rationale: lines.join("\n"),
+    rootCause: rootCauseNote ? rootCauseNote.text : null,
+    noteCount: notes.length,
+  };
+}

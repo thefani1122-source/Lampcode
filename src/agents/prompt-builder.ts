@@ -71,7 +71,7 @@ const MIN_USER_MESSAGE_CHARS = 4_000;
  * starts dropping things that are NOT regenerable, which is the wrong trade in
  * every direction: the security contract and the RLS skill bodies cannot be
  * recovered by the model, while both of these can (memory is rewritten after
- * every build, and the file structure is readable with list_files/read_file).
+ * every build, and the file structure is readable with glob/read_file).
  *
  * The head is kept in both cases. memory-generator puts the user's own prompts
  * first — "their words beat any summary of their words" — and that heading is
@@ -2663,6 +2663,15 @@ export class PromptBuilder {
         "for one — a few sentences of thinking here is what stops a half-built app from being " +
         "discovered in round twelve. Where a decision could go either way, write down the one " +
         "you took with note_finding, so round twenty still has it.\n" +
+        "   ON AN EDIT TO AN EXISTING APP, ASK WHAT WAS ALREADY DECIDED HERE. " +
+        "search_engineering_decisions holds this project's own past builds — what was asked, " +
+        "what changed, and the reason, written by whoever built it. Search it by the file you " +
+        "are about to touch (file_path) or by what you are about to change (query) BEFORE you " +
+        "change it, and get_engineering_decision gives the whole record for an ID the search " +
+        "returns. A choice that looks arbitrary is often one somebody made deliberately, and " +
+        "undoing it is how an edit breaks a working app. If the search comes back empty, that " +
+        "is an answer too: nothing was recorded, so decide it yourself and write the reason " +
+        "down.\n" +
         "2. Write the files you need. For a file that already exists, reach for edit_file and " +
         "change just the part that differs — rewriting a whole file to alter a few lines is " +
         "slow, expensive, and risks losing the rest of it. Use write_files for new files, and " +
@@ -2792,7 +2801,7 @@ export class PromptBuilder {
       : "";
 
     const manifestBlock = task.projectManifest
-      ? `\n## Current File Structure\n${capGeneratedBlock(task.projectManifest, MAX_PROJECT_MANIFEST_CHARS, "read the rest with list_files and read_file")}\n`
+      ? `\n## Current File Structure\n${capGeneratedBlock(task.projectManifest, MAX_PROJECT_MANIFEST_CHARS, "read the rest with glob and read_file")}\n`
       : "";
 
     const projectMemoryBlock = task.projectMemory

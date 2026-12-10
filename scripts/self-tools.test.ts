@@ -604,8 +604,13 @@ const parsed = (over: Record<string, unknown> = {}): ToolManifest => {
   ok("and says the user approves such a tool before it runs, in the same breath",
      /pauses[\s\S]{0,80}approval/.test(authorDesc),
      "naming the capability without naming the gate is how a model learns to promise something it cannot do");
+  // `grep`, since `search_code` was deleted on 2026-12-09. The point of the
+  // clause is that a self-authored script earns its place only where the
+  // ordinary read tools cannot answer in one pass, so it has to name tools that
+  // still exist.
   ok("author_tool names understanding this codebase as the other reason",
-     /Understanding THIS codebase/.test(authorDesc) && /search_code/.test(authorDesc));
+     /Understanding THIS codebase/.test(authorDesc) && /`grep`/.test(authorDesc));
+  ok("and does not point at a deleted tool", !/search_code/.test(authorDesc));
   ok("and a credential is still only ever a NAME in that guidance",
      /NAME of a credential/.test(authorDesc) && !/paste/i.test(authorDesc));
 

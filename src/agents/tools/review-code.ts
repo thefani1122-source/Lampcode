@@ -1,12 +1,13 @@
 
-import { analysisFiles } from "../analysis-files.js";
+import { loadAnalysisSource } from "../analysis-source.js";
 import { reviewProject, formatReview } from "../../verify/code-review.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
 export const reviewCodeHandler: ToolHandler = async (args: Record<string, unknown>, ctx: ToolExecutionContext) => {
-      const files = analysisFiles(ctx);
+      const src = await loadAnalysisSource(ctx);
+      const files = src.files;
       if (Object.keys(files).length === 0) {
-        return "There is no code to review yet.";
+        return `There is no code to review. ${src.scope}`;
       }
       if (!ctx.dispatcher || !ctx.userId) {
         return "Error: the review pass is not available in this build.";
@@ -41,7 +42,10 @@ export const reviewCodeHandler: ToolHandler = async (args: Record<string, unknow
         ctx.review.dropped = result.droppedUncorroborated;
         ctx.review.costUsd = result.costUsd;
       }
-      return formatReview(result);
+      // This one costs model calls per unit, so what it did NOT read is the
+      // difference between a review and a reassurance. `formatReview` already
+      // reports its own coverage; this says what the coverage was taken from.
+      return `Analysed: ${src.scope}\n\n${formatReview(result)}`;
     
 };
 

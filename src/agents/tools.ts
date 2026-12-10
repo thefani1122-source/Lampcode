@@ -320,8 +320,9 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
       "gone. To change one line of a file, send the complete file with that line changed — " +
       "never send only the changed part.\n" +
       "Files you do not write are untouched. Call it as many times as you need; a later " +
-      "write to the same path replaces the earlier one. After writing, verify with " +
-      "check_page before you finish.\n" +
+      "write to the same path replaces the earlier one. Every write re-opens the app and " +
+      "reports what rendered, the console errors and the servers' own output in the result of " +
+      "THIS call — read it rather than writing again on top of it.\n" +
       "Some files belong to the project template and cannot be written — src/styles.css, " +
       "package.json, vite.config.ts, tsconfig.json, index.html. For custom CSS (keyframes, " +
       "animations, anything styles.css doesn't cover) create your OWN stylesheet, e.g. " +
@@ -398,7 +399,9 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
       "you cannot see that from one file — reachability is a property of the whole project, " +
       "which is why this is a tool and not something to reason about. Two implementations of " +
       "one feature means the next edit has to guess which one is live.\n" +
-      "It is free, needs no sandbox, and takes no arguments. The analysis is textual rather " +
+      "It costs no model call and takes no arguments. It reads the project off the sandbox's " +
+      "real filesystem and tells you how many files that was — so when it reports nothing, you " +
+      "can see what it looked at. The analysis is textual rather " +
       "than a compiler, so confirm anything surprising with read_file before deleting it.",
     input_schema: { type: "object", properties: {}, required: [] },
   },
@@ -409,10 +412,10 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
       "handler, handlers wired to an empty body, forms that submit nowhere, links to routes " +
       "nothing declares, and fetches against endpoints the backend never defined.\n" +
       "Call this before you say a multi-page app or anything with a backend is done. " +
-      "check_page proves a page rendered, check_types proves it compiles, and run_tests " +
-      "proves a module behaves — none of them proves a control the user can see will respond " +
-      "when clicked, because a test imports a module directly whether or not the app ever " +
-      "wires it in. This is the question those three cannot answer.\n" +
+      "The page sweep proves a page rendered, `npx tsc --noEmit` proves it compiles, and " +
+      "`npx vitest run` proves a module behaves — none of them proves a control the user can " +
+      "see will respond when clicked, because a test imports a module directly whether or not " +
+      "the app ever wires it in. This is the question those three cannot answer.\n" +
       "It also reports the bugs that are only bugs BECAUSE of the framework, and the four " +
       "that cost real money. A `process.env` secret read in a \"use client\" file is " +
       "`undefined` in the browser, so the feature silently does nothing; auth mounted with " +
@@ -422,7 +425,9 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
       "a webhook with no signature check lets anyone POST \"paid\"; a webhook that writes " +
       "without keying on the event id credits a retried delivery twice. None of these fail a " +
       "type check or a test, and most of them look right while reading the file.\n" +
-      "It is free, needs no sandbox, and takes no arguments. Each finding is marked `exact` " +
+      "It costs no model call and takes no arguments. It reads the project off the sandbox's " +
+      "real filesystem and says how many files that was, because an empty report means nothing " +
+      "without knowing what was read. Each finding is marked `exact` " +
       "or `likely`: `exact` means the code cannot do what it looks like it does, `likely` " +
       "means part of the evidence is a name, Python indentation, or the absence of a guard " +
       "that might live elsewhere — confirm a `likely` one with read_file before changing it. " +
@@ -453,8 +458,8 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
       "what is wrong with COVERAGE stated — how many files got a real look and how many did " +
       "not.\n" +
       "Call this when the person asks for a review, or asks you to find bugs in code that " +
-      "already exists. Do NOT call it on your own fresh work: check_page, check_types and " +
-      "run_tests answer that faster and for far less.\n" +
+      "already exists. Do NOT call it on your own fresh work: the page sweep, " +
+      "`npx tsc --noEmit` and `npx vitest run` answer that faster and for far less.\n" +
       "It reads every file, ranks them by how many other files depend on them and whether " +
       "anything tests them, then looks at them ONE AT A TIME — which is why it finds things a " +
       "single pass over forty files does not. It costs real money and takes a while, so call " +
@@ -601,8 +606,8 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
       "Ask what a symbol IS and who uses it, resolved by the TypeScript compiler rather than " +
       "by text matching. Give `symbol` for its definition and every real reference, or `path` " +
       "for what that file exports.\n" +
-      "Prefer this over search_code whenever the question is about MEANING — \"where does this " +
-      "come from\", \"who calls this\", \"what does this file give me\". search_code finds the " +
+      "Prefer this over `grep` whenever the question is about MEANING — \"where does this " +
+      "come from\", \"who calls this\", \"what does this file give me\". `grep` finds the " +
       "word in comments and strings too; this finds the actual thing. Use it BEFORE renaming " +
       "or changing a signature, so you change every caller rather than the one you were " +
       "looking at.\n" +
@@ -630,7 +635,7 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
       "READ-ONLY: no POST, PUT, PATCH or DELETE is ever replayed, because in a generated app that " +
       "could fire an email, call a webhook or start a payment. It says so in its report rather " +
       "than letting you assume those were covered.\n" +
-      "Call it after check_page.",
+      "Call it once the app is running and its pages have been loaded at least once.",
     input_schema: { type: "object", properties: {} },
   },
   {
@@ -646,7 +651,7 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
       "then also answers for neighbouring ids is the exact shape of the largest API breaches on " +
       "record: a sequential identifier with no check on who is asking.\n" +
       "It never replays a POST, PUT or DELETE — a probe that changes the data it measures is not " +
-      "a probe. Call it after check_page, and after browser_interact if the reads that matter are " +
+      "a probe. Call it once the app is running, and after browser_interact if the reads that matter are " +
       "behind a login. It states plainly what it could NOT check: proving one signed-in user " +
       "cannot read another's rows needs two accounts, which it does not have.",
     input_schema: { type: "object", properties: {} },
@@ -654,11 +659,11 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
   {
     name: "check_api",
     description:
-      "What contract this app ACTUALLY has, taken from the requests it made while check_page " +
-      "loaded its pages.\n" +
-      "This answers the one question the other checks cannot. check_page sees that a page " +
-      "appeared. check_types never crosses from the backend's types into the frontend's — they " +
-      "are separate programs. run_tests passes because a test imports its module directly and " +
+      "What contract this app ACTUALLY has, taken from the requests it made while the page " +
+      "sweep loaded its pages.\n" +
+      "This answers the one question the other checks cannot. The sweep sees that a page " +
+      "appeared. `npx tsc --noEmit` never crosses from the backend's types into the frontend's — " +
+      "they are separate programs. A test passes because it imports its module directly and " +
       "never goes over HTTP. So a frontend reading `res.data.items` from a backend that answers " +
       "`{ results: [...] }` is GREEN on all three and broken for the user.\n" +
       "You get, per endpoint: the statuses it returned, the shape it was sent, and the shape it " +
@@ -666,7 +671,7 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
       "body is not JSON (almost always a route the backend never defined, answered by the dev " +
       "server's page fallback), a field present in some responses and not others, or an endpoint " +
       "that was called and never once succeeded.\n" +
-      "Call it after check_page. An endpoint missing from the report was never called, which " +
+      "Call it once the pages have been loaded. An endpoint missing from the report was never called, which " +
       "says nothing about whether it works — exercise it first.",
     input_schema: { type: "object", properties: {} },
   },
@@ -679,7 +684,7 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
       "read. Reading it a file at a time through github_query does not finish: that costs one " +
       "turn per file and you have a few dozen.\n" +
       "After it succeeds, `code_intel`, `impact_analysis`, `find_dead_code`, " +
-      "`find_wiring_gaps`, `search_code`, `review_code`, `read_file` and `list_files` all " +
+      "`find_wiring_gaps`, `grep`, `glob`, `review_code` and `read_file` all " +
       "answer about that repository. The whole checkout is also on disk at /home/user/repo, so " +
       "`shell` can grep the tree, type-check it and run its tests — ONE grep across every file " +
       "costs one call.\n" +
@@ -796,7 +801,7 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
       "back separately. Put the COMPLETE user journey in ONE call (up to 20 steps); do not split " +
       "each click/type/expect into separate tool calls. The same journey is not run again until " +
       "you have changed project files.\n" +
-      "This is the only way to check that a FEATURE works. check_page asks whether a page " +
+      "This is the only way to check that a FEATURE works. The page sweep asks whether a page " +
       "rendered; this asks whether adding an item, reloading, and finding it still there " +
       "actually happens. Use it on the thing the user asked for, once you believe it is " +
       "finished — especially anything that saves, signs in, or changes what another screen " +
@@ -824,7 +829,14 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
   {
     name: "note_finding",
     description:
-      "Write down something you worked out, so you still have it later in this build.\n" +
+      "Write down something you worked out, so you still have it later in this build — and, " +
+      "for a reason or a cause, so the NEXT build on this project still has it.\n" +
+      "Where the notes go afterwards: when this build ends they are stored as the project's " +
+      "engineering record, which a later build reads back with search_engineering_decisions. " +
+      "That record used to carry no reasoning at all, so a model picking this project up again " +
+      "could see which files changed and never why. Your notes are now the only thing that " +
+      "answers it. Tag a note root-cause when it states the cause of a failure you have " +
+      "actually confirmed, because that tag is what a later build searches for.\n" +
       "Older tool output in this conversation gets SHORTENED as the build goes on — a file you " +
       "read in an early round, a log you tailed, a sweep you ran. Conclusions you record here " +
       "do not: they are kept word for word until the build ends. So record the things that " +
@@ -910,8 +922,8 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
     description:
       "LOOK at the page you built — a screenshot, which you will see in the next message.\n" +
       "Use this when the problem is visual: layout, spacing, contrast, something overlapping or " +
-      "cut off, or a design the user described that you want to compare against. check_page reads " +
-      "the DOM and the console, so it catches a blank page or a crash but can never see that the " +
+      "cut off, or a design the user described that you want to compare against. The page sweep " +
+      "reads the DOM and the console, so it catches a blank page or a crash but can never see that the " +
       "header sits on top of the hero.\n" +
       "Expensive in tokens — an image is not cheap. Call it when you have a visual question, not " +
       "after every write. If it tells you the model cannot see images, believe it and stop.",
@@ -923,7 +935,7 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
       "Look something up on the web. Use this ONLY when you need information you do not " +
       "already have: an unfamiliar package's real API, the meaning of an error message you " +
       "have not seen before, or whether a library still works the way you remember.\n" +
-      "Do NOT use it for anything about THIS project — `search_code` finds text in these " +
+      "Do NOT use it for anything about THIS project — `grep` finds text in these " +
       "files, `code_intel` says what a symbol is and who uses it, and `impact_analysis` says " +
       "what a change would break. Those are free and exact; the web knows nothing about this " +
       "codebase.\n" +
@@ -952,7 +964,7 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
     description:
       "Read recent output from the running dev server and, if the app has one, its backend. " +
       "This is where the real reason for a broken page usually is — a failed import, a " +
-      "compile error, a crashed server — in wording check_page cannot show you. Read this " +
+      "compile error, a crashed server — in wording the page sweep cannot show you. Read this " +
       "when something is wrong and you don't yet know why.",
     input_schema: { type: "object", properties: {}, required: [] },
   },
@@ -1273,7 +1285,7 @@ export const SELF_AUTHORED_TOOLS: ToolDefinition[] = [
       "has already stored — is usually a better answer than telling them to buy one. The build pauses " +
       "for their approval before such a tool ever runs.\n" +
       "(2) Understanding THIS codebase. A script that maps, counts or traces something `read_file` and " +
-      "`search_code` cannot answer in one pass, so a later build asks the question instead of reading " +
+      "`grep` cannot answer in one pass, so a later build asks the question instead of reading " +
       "the same files again.\n" +
       "Declare what it may touch FIRST: `capabilities.network` is a list of exact " +
       "hosts ([] for none), `capabilities.secrets` is a list of credential NAMES — never values, never " +
@@ -1388,7 +1400,7 @@ export interface ToolExecutionContext {
   /** Existing application source root, scanned separately from the capped context snapshot. */
   projectSkillDir?: string | undefined;
   /** The project's existing files on a follow-up edit, as build.ts already
-   *  loaded them. read_file/list_files serve from here first, so the model can
+   *  loaded them. read_file serves from here first, so the model can
    *  see the real project without depending on a sandbox that may still be
    *  warming — and write_files writes these alongside its own output, so the
    *  sandbox holds the WHOLE project and check_page tests the real thing
@@ -1400,7 +1412,7 @@ export interface ToolExecutionContext {
    *
    * Separate from `projectFiles` on purpose, and the separation is the safety
    * boundary. Read-only analysis (code_intel, impact_analysis, find_dead_code,
-   * find_wiring_gaps, search_code, review_code, read_file, list_files) prefers
+   * find_wiring_gaps, grep, glob, review_code, read_file) prefers
    * this when it is present, because the question is about the user's code.
    * Every WRITE path — write_files, edit_file, delete_file, checkpoint, revert,
    * diff_since, deploy_app — deliberately ignores it and keeps working on the
