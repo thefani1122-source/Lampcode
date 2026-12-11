@@ -15,7 +15,12 @@ export type BuildOutcome = {
   budgetExhausted?: boolean;
   filesWritten: number;
   toolCalls: Record<string, number>;
-  checkPage: "pass" | "fail" | "unavailable" | "never";
+  /** Carries `not-applicable` because `schema.ts` does (bite 23): an analysis
+ *  task has no page, so its gate never applies. `scoreChecks` only fails on
+ *  "fail" and "unavailable", so a row in that state was never mis-scored —
+ *  but a type that cannot hold a value the database writes is the drift this
+ *  harness exists to catch, one release away from a reader that does compare. */
+  checkPage: "pass" | "fail" | "unavailable" | "never" | "not-applicable";
   checkTypes: "pass" | "fail" | "unavailable" | "never";
   /** Optional, unlike in schema.ts: rows written before run_tests existed have
    *  no such key, and the harness has to read those runs too. */

@@ -8187,3 +8187,49 @@ not a real preview. The remaining way to be wrong is something about the sandbox
 Playwright version, and `e2b-template/template.ts` installs `playwright` unpinned. The ambiguous
 project case is detected, named and refused but there is no UI yet for choosing between them;
 the sentence tells the owner to reconnect and choose, which the Integrations door does support.
+
+## The screenshot was reaching the model all along, and the eval already existed — 2026-12-11
+
+Four small findings from answering four of the owner's questions. None of them needed a build to
+be run; three of them corrected something I had assumed.
+
+**`check_page` is still visible because the GATE kept the TOOL's name.** The owner saw
+`check_page` in the product after the 2026-12-09 deletion and reasonably read it as the tool
+having survived. It has not: `registry.ts` holds no such entry. What he saw is the server-side
+page sweep's LABEL, spelled as the deleted tool in three places —
+`brain/snapshot.ts:320` (`Page renders (check_page)`), `completion-audit.ts:697` (the auditor's
+own gate list) and the `build_outcome.checkPage` field. Note the auditor's case is NOT drift:
+`GATE_EVIDENCE` accepts a citation of those three strings precisely because lines 697-699 hand
+them to the auditor as the gate names, so the set and the prompt still agree. Only the
+user-facing label is wrong, and only in wording.
+
+**The model HAS been seeing the page. I assumed it had not, and the database says otherwise.**
+`visionSupported()` returns true only on an explicit `LLM_SUPPORTS_IMAGES === true`, which made
+"the screenshot never reaches the model" a comfortable hypothesis — `look_at_page` was called
+four times on build `88b79822` and `capturePreviewScreenshot` has a refusal path for exactly
+this. It is wrong. `build_messages` seq 27 of that session carries
+*"Screenshot taken — it is attached to the next message"*, which is the SUCCESS string; the
+variable is set on Railway and `gpt-6-astra` accepted the image. The three later calls store an
+empty `resultText` because of `STORED_RESULT_ROWS` (20, bite 24), not because they failed. So of
+the two halves of "the model cannot verify", the eye worked and the measuring tape — the DOM
+sweep, broken by bite 36's `page.evaluate` misuse — did not. **Check the stored tool result
+before blaming a capability gate; the refusal path existing is not evidence it fired.**
+
+**"Supabase tools never reached the model" is also not what happened.** That build's `toolCalls`
+holds `supabase_query: 1`. The tools arrived; the SESSION was unscoped, which is bite 33/36. The
+distinction decides where the fix goes, and getting it wrong would have sent someone into the
+MCP tool plumbing instead of the connection record.
+
+**The golden-path eval was already built, and one type had drifted.** Before adding anything,
+`scripts/eval/` turned out to hold 23 tasks (6 smoke, 11 core, 6 hard), `score.ts` with the
+gates and `unverifiedCount`, and `report.ts` with a pass-rate percentage and `--diff` across two
+runs. Its own suites are green. The one real drift: `BuildOutcome.checkPage` could not hold
+`"not-applicable"`, which `schema.ts:213` has carried since bite 23. `scoreChecks` only fails on
+`"fail"` and `"unavailable"`, so nothing was ever mis-scored — but a type in the measuring
+harness that cannot hold a value the database writes is one reader away from being a real bug,
+and this harness exists to catch exactly that class. Widened, with the reasoning in place.
+
+**Not done, and why.** The eval cannot be run from this container: `EVAL_EMAIL`,
+`EVAL_PASSWORD`, `EVAL_SUPABASE_ANON_KEY` and `EVAL_BASE_URL` are all unset here and there is no
+`.env`, so a baseline needs either the owner's own machine or one small build run through the
+product. Six smoke builds is roughly $2-5 of real Azure credit and was not started unasked.
