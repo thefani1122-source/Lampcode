@@ -8233,3 +8233,117 @@ and this harness exists to catch exactly that class. Widened, with the reasoning
 `EVAL_PASSWORD`, `EVAL_SUPABASE_ANON_KEY` and `EVAL_BASE_URL` are all unset here and there is no
 `.env`, so a baseline needs either the owner's own machine or one small build run through the
 product. Six smoke builds is roughly $2-5 of real Azure credit and was not started unasked.
+
+## Four discarded reasons, one advisory signal, and why the model never wrote a note — 2026-12-11
+
+All four found from ONE build: `build_sessions` **fc514b16-0375-4d37-bbe6-70813bcbde3a**
+(2026-12-11 01:02:19Z, prompt *"mujhe ik daily habbit tracker bana k do jo habbits save bhi
+krta ho"*, 11 rounds, $0.7382, 6 files, `turnsExhausted: false`). The owner's report was
+precise: the frontend came out clean, the model was honest about what was missing, **and
+something is left incomplete in verification every single time.** That last part was not the
+model.
+
+The row: `checkPage: "fail"` with **`pageFailure: null`**, `checkTypes: "pass"`,
+`checkTests: "fail"`, journey `ran: false, stepsRun: 0, stepsExpected: 11`,
+`toolCalls` with **`note_finding` zero**, and an `engineering_decisions` row written at
+01:07:48 saying **`page=pass`**. One build, two records, opposite verdicts.
+
+### 1. `revalidateStaleGates` recorded the verdict and threw the report away
+
+The causal chain, complete: the sweep during the loop passed → `pageFailure` cleared, by
+design in `tools/shared.ts` → the Brain snapshot wrote `page=pass` → more files were written
+→ the gate went stale → `revalidateStaleGates` re-ran `checkRender` → **fail** → it recorded
+the verdict through the event fold and discarded `page.report`, which is where the reason
+was. The fold owns verdicts; `pageFailure` rides on `outcomeDraft`, which nothing there
+touched. So the receipt fell back to `checks-card.ts`'s generic sentence — *"the page is
+blank, missing expected first-run content, or reports a browser error"* — a three-way guess
+printed in place of a measurement we had in hand. Bite 32 in a **third** place.
+
+It now writes the reason from the same report that decided the verdict, cleared on a pass and
+never left blank on a fail, exactly as `tools/shared.ts` does it; and it refreshes the
+advisory findings from that fresh report too, since the stale ones describe the page before
+the repair. The generic sentence was reworded to say what it actually knows: *"the page did
+not open correctly, and this build recorded no reason for it."*
+
+### 2. The first-run empty state was failing complete apps
+
+`INITIAL_EMPTY_STATE_RE` matches `add your first (habit|task|item|…)`. The screenshot the
+owner sent reads **"Add your first habit and start building a routine that sticks."** —
+correct, deliberate, working copy on a habit tracker whose type check passed, whose
+localStorage persistence the completion audit **proved** on `components/habit-dashboard.tsx`,
+and whose own R1 note said *"On first use, seedHabits returns no habits, so there is no habits
+list to show until the user creates one."* The model was right and the gate was wrong.
+
+Whether a first run ships seeded sample rows is a **product decision**, which is bite 22's
+line exactly, and `layoutIssues` had already been moved across it for the same reason. So
+`emptyState` is out of a route's `ok`, out of `routeFailureReasons`, and out of
+`describeProblem` — that last one mattered more than it looks: it was the **first** branch, so
+a route that broke on a `TypeError` was described to the model as showing an empty state
+"instead of populated sample content", with the real cause nowhere in the sentence.
+
+Bite 22's second half is that advisory is one sentence from deleted, so the finding is
+produced (`summariseEmptyStateFindings`), persisted (`build_outcome.emptyStateFindings`,
+threaded through all three `gateResults` declarations), shown as a `warn` row quoting the copy
+the user read, and reported to the model as a note worded as a question rather than an
+instruction — seeding rows into a real database would be inventing somebody's data. Nine
+canaries, nine red, including both directions: a real error beside the same note must still
+fail, and must still be explained by itself.
+
+`contentIssue` is deliberately NOT relaxed with it. A promised workspace that shipped a
+heading and a button is hollow whoever is asked.
+
+### 3. The journey runner could not say why nothing ran
+
+`journey.reason` read *"the app was never exercised: not one of the 11 journey step(s)
+executed, **and the runner gave no cause**"*. Every failure path inside the driver carries a
+reason, so a reasonless report means the driver never got that far — and `parseJourneyReport`
+returned a blank report with **no reason at all** in four distinct situations (no output,
+unparseable output, a last line that is not JSON, JSON that is not a report), while
+`runJourney` read `r.stdout` and dropped `r.exitCode` and `r.stderr` on the floor. The one
+description of a driver that died before its first line was discarded. Bite 25, again.
+
+Each of the four now names itself and carries the process's exit code and the tail of its
+error output, redacted with that sandbox's own secrets first, because a node stack trace
+prints the command line and this sandbox holds a live Supabase URL and key. A runner that
+said nothing AND exited silently reads as *"there is nothing further to go on"*, which is a
+different and stranger failure from a stack trace and must not arrive looking the same.
+
+### 4. Why the model never wrote a note — the answer to the owner's question
+
+`note_finding` works, is well described, and is named twice in the system prompt. It was
+called **zero** times on this build. The reason is not the tool: **nothing ever asked for a
+note at a moment that mattered.** The one place that asks for exactly a note's content — the
+final gate nudge in `unfinished-gates.ts` — directed it to *"write it into your report in
+plain words"*, i.e. chat prose that is shown once and then gone. So the engineering record
+kept writing `no-findings` / `root_cause: unknown` on builds where the model had diagnosed a
+cause and said it out loud, and the next build on the project started from nothing.
+
+The final nudge now asks for **both**, and says why they differ: a
+`note_finding({ tag: "root-cause" })` because that becomes the project's engineering record
+and the next build reads it back with `search_engineering_decisions`, and the same thing in
+the report for the person reading this build. Fixing the cause is still offered first, and
+the FIRST nudge deliberately does not ask for a note — a build that can still fix its gate
+should spend its round fixing it.
+
+### Not done, and why
+
+- **The `/v1/responses` transport.** Measured: Railway logs at 2026-12-11T01:02:34Z carry
+  *"Provider refused function tools with reasoning_effort — resending with 'none' and
+  remembering it"* on `gpt-6-sol`, and the same line appears on 2026-12-06 (x2), 2026-12-08
+  (x2) and 2026-12-10. **`gpt-6-sol` refuses tools-with-reasoning on `/chat/completions`
+  exactly like `gpt-6-astra`**, so `MODAL_REASONING_EFFORT=low` buys nothing and
+  `/v1/responses` is the only route to reasoning on this deployment. The gateway handled it
+  gracefully — 11 rounds, no failure. Bigger piece of work; not started.
+- **CLAUDE.md's model section is stale**: the deployment is `gpt-6-sol` ($2/$10), not
+  `gpt-6-astra` ($10/$50). `token-budget.ts` has said *"measured 2026-11-29 against Azure
+  `gpt-6-sol`"* the whole time. The drift survived because **`build_outcome` records no model
+  name** — there is no row that could have contradicted the file.
+- `REQUIRED_VARS` is not provider-aware, so every boot logs a missing `ANTHROPIC_API_KEY`
+  that `LLM_PROVIDER_MODE=openai` will never use.
+- The `check_page` naming leftover in three user-visible labels
+  (`brain/snapshot.ts:320`, `completion-audit.ts:697`, the `build_outcome.checkPage` field).
+- The eval cannot run from this container: `EVAL_EMAIL`, `EVAL_PASSWORD`,
+  `EVAL_SUPABASE_ANON_KEY` and `EVAL_API_BASE` are all unset and there is no `.env`.
+
+Verified: `npx tsc --noEmit` 0, `npm test` 0 (5,161 passing, reached `brain-snapshot.test.ts`),
+`npm run build` 0.

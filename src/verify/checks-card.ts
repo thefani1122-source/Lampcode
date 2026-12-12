@@ -1,4 +1,4 @@
-import type { LayoutFinding, PageFailureSummary } from "./page-failure.js";
+import type { EmptyStateFinding, LayoutFinding, PageFailureSummary } from "./page-failure.js";
 import type { NoCriteriaReason } from "./completion-audit.js";
 /**
  * The build's own verdict on itself, in the user's words.
@@ -125,6 +125,7 @@ export interface ChecksInput {
    *  either way there is no row, because a row saying "no layout problems"
    *  would claim a sweep that may never have happened. */
   layoutFindings?: LayoutFinding[] | null | undefined;
+  emptyStateFindings?: EmptyStateFinding[] | null | undefined;
   /** WHY there is no audit, when there is none. Without this the card went
    *  silent: `audit` null means `missing` is empty, and an empty "what you
    *  asked for that is not there" list reads as "everything you asked for is
@@ -194,7 +195,13 @@ function gateRow(id: string, label: string, gate: Gate, passDetail: string, fail
  *  or reports a browser error" is three guesses. */
 function pageFailureDetail(summary: PageFailureSummary | null): string {
   if (summary === null || summary.routes.length === 0) {
-    return "the page is blank, missing expected first-run content, or reports a browser error";
+    // Three guesses, and since 2026-12-11 one of them is no longer even a
+    // thing this gate can fail on: a first-run empty state is a warn row of
+    // its own now. Every path that records a failure also records a reason
+    // (`tools/shared.ts` and `revalidateStaleGates`, both of which write a
+    // "no-reason-recorded" summary rather than nothing), so this is the
+    // last-resort wording for a row written before those paths existed.
+    return "the page did not open correctly, and this build recorded no reason for it";
   }
   const parts = summary.routes.map((r) => {
     const why = r.reasons[0] ?? "no reason was recorded";
@@ -210,7 +217,10 @@ export function buildChecksCard(input: ChecksInput): ChecksCard {
       "opens",
       "The app opens and shows its main content",
       input.checkPage,
-      "no page errors or initial empty-state placeholders",
+      // No longer "…or initial empty-state placeholders": an app that opens on
+      // an empty first run PASSES this gate as of 2026-12-11, and claiming
+      // otherwise in the pass wording would describe a check we stopped making.
+      "the page opens with no errors and shows its main content",
       pageFailureDetail(input.pageFailure ?? null),
     ),
     gateRow("compiles", "The code compiles", input.checkTypes, "no type errors", "there are type errors"),
@@ -238,6 +248,31 @@ export function buildChecksCard(input: ChecksInput): ChecksCard {
     rows.push({
       id: "layout",
       label: "The layout fits the screens it was checked at",
+      status: "warn",
+      detail,
+    });
+  }
+
+  // The second advisory row, and the one that used to be a FAILURE. Until
+  // 2026-12-11 `emptyState` was a term in a route's `ok`, so a complete,
+  // working habit tracker whose first run read "Add your first habit" was
+  // reported as a page failure while its type check passed and every control
+  // was wired (build fc514b16). Whether a first run should ship seeded sample
+  // rows is a product decision, so it is a note — but it is still SHOWN,
+  // because bite 22's second half is that making something advisory is one
+  // sentence away from deleting it.
+  const emptyStates = input.emptyStateFindings;
+  if (emptyStates && emptyStates.length > 0) {
+    const first = emptyStates[0];
+    const rest = emptyStates.length - 1;
+    const detail =
+      first === undefined
+        ? `${emptyStates.length} route(s) opened on an empty state`
+        : `${first.route}: ${first.copy}` +
+          (rest > 0 ? ` (and ${rest} more ${rest === 1 ? "route" : "routes"})` : "");
+    rows.push({
+      id: "empty-state",
+      label: "The app opens with content, not an empty state",
       status: "warn",
       detail,
     });

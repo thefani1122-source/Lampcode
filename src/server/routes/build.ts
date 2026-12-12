@@ -104,7 +104,12 @@ import {
 import { tallyInteractions, formatInteractionsForUser } from "../../verify/interactions.js";
 import type { StorageSnapshot } from "../../verify/storage.js";
 import { allRoutesOk, routesToVisit, shouldRequireInitialContent, shouldRequireCollectionSurface, shouldRequireCoreJourney } from "../../verify/render.js";
-import { pageFailureLine } from "../../verify/page-failure.js";
+import {
+  pageFailureLine,
+  summariseEmptyStateFindings,
+  summariseLayoutFindings,
+  summarisePageFailure,
+} from "../../verify/page-failure.js";
 import { parseJourney, MAX_JOURNEY_STEPS } from "../../verify/journey.js";
 import { formatPreviewEmailConfirmationGuidance } from "../../verify/preview-auth-guidance.js";
 import {
@@ -2403,6 +2408,11 @@ export async function runFastBuild(
       ...(result.gateResults.layoutFindings === undefined
         ? {}
         : { layoutFindings: result.gateResults.layoutFindings }),
+      // First-run empty states, spread identically. Same absent-means-unknown
+      // rule: an empty array would claim the sweep looked and found none.
+      ...(result.gateResults.emptyStateFindings === undefined
+        ? {}
+        : { emptyStateFindings: result.gateResults.emptyStateFindings }),
       // Always written, unlike the two above: a row must say which kind of
       // task it was, so a row whose page gate did not apply can be audited for
       // why, and so the two kinds can be counted separately. Absent only on
@@ -5163,11 +5173,62 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
           }),
         ).catch(() => null);
         if (page?.ran && page.report) {
+          const pagePassed = allRoutesOk(page.report);
           recorder.record({
             type: "verification/result",
             gate: "page",
-            status: allRoutesOk(page.report) ? "pass" : "fail",
+            status: pagePassed ? "pass" : "fail",
           });
+          // The REASON, from the same report that decided the verdict.
+          //
+          // This site recorded the verdict and dropped the report on the
+          // floor. The fold owns `checkPage`, `pageFailure` rides on
+          // `outcomeDraft`, and nothing here touched the draft — so a build
+          // whose page PASSED during the loop (which clears the reason, by
+          // design in shared.ts) and then failed this re-run ended with
+          // `checkPage: "fail"` beside `pageFailure: null`, and the receipt
+          // fell back to "the page is blank, missing expected first-run
+          // content, or reports a browser error": a three-way guess shown to
+          // the user in place of the measurement we had in hand.
+          //
+          // Measured on build fc514b16 (2026-12-11, the habit tracker): the
+          // row carried exactly that pair, while the engineering record
+          // written mid-build said `page=pass`. One build, two records, and
+          // the only thing that could have told them apart was discarded
+          // here. Bite 32 in a third place.
+          //
+          // Written the same way as `tools/shared.ts` does it so the two can
+          // never diverge: cleared on a pass, and on a fail never left blank —
+          // a summary that comes back null is itself recorded, because "the
+          // gate failed and the summary found nothing" is a finding about US.
+          if (outcomeDraft) {
+            if (pagePassed) {
+              delete outcomeDraft.pageFailure;
+            } else {
+              outcomeDraft.pageFailure = summarisePageFailure(page.report) ?? {
+                routes: [{
+                  route: "(unknown)",
+                  kinds: ["no-reason-recorded"],
+                  reasons: ["the page was re-checked after a repair and failed, but the sweep summary found nothing to report"],
+                }],
+                routesOmitted: 0,
+                kindCounts: { "no-reason-recorded": 1 },
+                failingRoutes: 1,
+                routesChecked: page.report.routes.length,
+              };
+            }
+            // The advisory findings come from the fresh report too, for the
+            // same reason the reason does: the stale ones describe the page
+            // before the repair. Both are overwritten whatever the verdict,
+            // because an absence here means "this re-run saw none", which is
+            // true, rather than "the sweep never ran".
+            const layout = summariseLayoutFindings(page.report);
+            if (layout) outcomeDraft.layoutFindings = layout;
+            else delete outcomeDraft.layoutFindings;
+            const empties = summariseEmptyStateFindings(page.report);
+            if (empties) outcomeDraft.emptyStateFindings = empties;
+            else delete outcomeDraft.emptyStateFindings;
+          }
           revalidated.push("page");
         } else stillStale.push("page");
       }
@@ -6107,6 +6168,9 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     // note is exactly the thing worth keeping on a PASSING build. Adding it
     // to the condition above would silently throw away every finding on every
     // build that passed — which is all of the ones worth reading.
+    // `emptyStateFindings` is exempt for the same reason, and more strongly:
+    // since 2026-12-11 it cannot cause a failure at all, so a build that
+    // carries one is nearly always a build that PASSED.
 
     // ── What used to work, and does not now ─────────────────────────────────
     // The card is built HERE rather than at the emit below, for one reason:
@@ -6137,6 +6201,9 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       // Advisory `warn` row. Null keeps the row off entirely rather than
       // printing a clean bill of health for a sweep that may not have run.
       layoutFindings: outcome.layoutFindings ?? null,
+      // The other advisory row. Null for the same reason: a sweep that did not
+      // run must not read as "nothing to report".
+      emptyStateFindings: outcome.emptyStateFindings ?? null,
       checkTypes: outcome.checkTypes,
       checkTests: outcome.checkTests,
       turnsExhausted: outcome.turnsExhausted,

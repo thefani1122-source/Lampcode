@@ -25,6 +25,7 @@ import { readFileSync } from "node:fs";
 import {
   unfinishedGates,
   gateNudgeMessage,
+  MAX_GATE_NUDGES,
   NUDGE_FAILURE_CHARS,
   type GateSnapshot,
   type UnfinishedGate,
@@ -272,6 +273,44 @@ ok(
   "the message leaves the model a way to disagree",
   (pageMsg ?? "").includes("do not simply") || (pageMsg ?? "").includes("say why"),
 );
+
+// ── the last nudge must ask for a DURABLE record, not only for prose ───────
+// Investigated 2026-12-11, from the owner's question about why the model never
+// uses the notes mechanism. `note_finding` is well described and is named twice
+// in the system prompt, and on build fc514b16 it was called ZERO times — while
+// the model diagnosed the cause of its own failing gate and said so out loud.
+// Nothing ever asked for a note at a moment that mattered, and the one place
+// that asked for exactly a note's CONTENT sent it to the chat report instead:
+// "write it into your report in plain words". A report is shown once and then
+// gone, so the engineering record kept writing `no-findings` / root_cause
+// unknown on builds where the cause was known.
+{
+  const last = gateNudgeMessage([{ gate: "page", state: "failing" }], failure, MAX_GATE_NUDGES) ?? "";
+  ok("the final nudge asks for a note_finding by name", last.includes("note_finding"));
+  ok(
+    "and tells the model which tag a later build searches for",
+    last.includes("root-cause"),
+  );
+  ok(
+    "and says why the note outlives the report",
+    /engineering record/.test(last) && /search_engineering_decisions/.test(last),
+  );
+  // Both, not either: the note is for the next build, the report is for the
+  // person reading this one. Dropping the report would take the honesty the
+  // owner values about this model away from the only reader who acts on it now.
+  ok("the report is still asked for as well", /in your report/.test(last));
+  ok(
+    "fixing the cause is still the first thing offered",
+    last.indexOf("you can still fix the cause") < last.indexOf("note_finding"),
+  );
+
+  // The opposite direction, and the one that would be cheap to break: an
+  // earlier nudge must NOT ask for a note. A build that can still fix its gate
+  // should spend its round fixing it, not writing about it.
+  const first = gateNudgeMessage([{ gate: "page", state: "failing" }], failure, 1) ?? "";
+  ok("the first nudge does not ask for a note", !first.includes("note_finding"));
+  ok("it asks for the fix instead", /Fix the cause/.test(first));
+}
 
 // ── the bound, read from the dispatcher ──────────────────────────────────────
 

@@ -153,15 +153,107 @@ export function parseJourney(raw: unknown): { steps: JourneyStep[] } | { error: 
   return { steps };
 }
 
-/** Parse the driver's single JSON line. Never throws. */
-export function parseJourneyReport(stdout: string): JourneyReport {
-  const empty: JourneyReport = { ran: false, steps: [], consoleErrors: [], finalUrl: "" };
-  if (typeof stdout !== "string") return empty;
+/**
+ * What the sandbox said when it ran the driver — for the cases where the driver
+ * itself said nothing.
+ *
+ * The driver prints one JSON line and every failure path inside it carries a
+ * reason, so a report with no reason means the driver never got that far: it
+ * crashed before its first line, was killed, or printed something else. That
+ * is exactly when `exitCode` and `stderr` hold the only description of what
+ * happened, and until 2026-12-11 they were discarded — `runJourney` read
+ * `r.stdout` and nothing else. The result reached the user as "the app was
+ * never exercised: not one of the 11 journey step(s) executed, and the runner
+ * gave no cause" (build fc514b16), which is a true statement about US, not
+ * about the app. Bite 25: an absence has to say why it is there.
+ *
+ * `stderr` is passed ALREADY REDACTED. The preview sandbox is given a live
+ * Supabase URL and key, and a node stack trace prints the command line it was
+ * started with, so the caller runs it through `redactShellOutput` with that
+ * sandbox's own secrets before it comes anywhere near a report the user reads.
+ */
+export type JourneyRunnerDiagnostics = {
+  exitCode?: number | undefined;
+  /** Redacted by the caller. */
+  stderr?: string | undefined;
+  /** Redacted by the caller. The tail is what matters on a crash. */
+  stdout?: string | undefined;
+};
+
+/** How far a journey report's own line got, when it did not arrive. */
+const NO_REPORT: Record<"no-output" | "empty-output" | "not-json" | "not-an-object", string> = {
+  "no-output": "the journey driver returned nothing at all — not even an empty line",
+  "empty-output": "the journey driver printed no output before it stopped",
+  "not-json": "the journey driver's last line of output was not JSON",
+  "not-an-object": "the journey driver printed JSON that was not a report",
+};
+
+const DIAG_CHARS = 300;
+
+/** The tail of a stream, which is where a crash puts its message. */
+function tail(value: string | undefined): string {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (trimmed === "") return "";
+  return trimmed.length > DIAG_CHARS ? `…${trimmed.slice(-DIAG_CHARS)}` : trimmed;
+}
+
+/**
+ * The sentence the user and the model get instead of "no cause".
+ *
+ * Deliberately says when there is nothing to report either: a driver that
+ * exited 0, printed nothing and wrote nothing to stderr is a different and
+ * much stranger failure than one that died with a stack trace, and the two
+ * must not arrive looking the same.
+ */
+export function noReportReason(
+  kind: keyof typeof NO_REPORT,
+  diag?: JourneyRunnerDiagnostics,
+): string {
+  const head = NO_REPORT[kind];
+  const parts: string[] = [];
+  if (typeof diag?.exitCode === "number") parts.push(`it exited with code ${diag.exitCode}`);
+  const err = tail(diag?.stderr);
+  if (err !== "") parts.push(`its error output ended: ${err}`);
+  else if (kind !== "no-output" && kind !== "empty-output") {
+    const out = tail(diag?.stdout);
+    if (out !== "") parts.push(`what it did print ended: ${out}`);
+  }
+  if (parts.length === 0) {
+    return `${head}, and it reported no error output or exit code either, so there is nothing further to go on`;
+  }
+  return `${head} (${parts.join("; ")})`;
+}
+
+/**
+ * Parse the driver's single JSON line. Never throws.
+ *
+ * `diag` is what the sandbox said about the process itself, and it is the only
+ * evidence available on the four paths that return no report — see
+ * `JourneyRunnerDiagnostics`. It is optional so the pure cases can drive this
+ * function on a string alone.
+ */
+export function parseJourneyReport(stdout: string, diag?: JourneyRunnerDiagnostics): JourneyReport {
+  const blank = (kind: keyof typeof NO_REPORT): JourneyReport => ({
+    ran: false,
+    steps: [],
+    consoleErrors: [],
+    finalUrl: "",
+    completed: false,
+    totalSteps: 0,
+    reason: noReportReason(kind, diag),
+  });
+  if (typeof stdout !== "string") return blank("no-output");
   const line = stdout.trim().split(/\r?\n/).filter(Boolean).at(-1);
-  if (!line) return empty;
+  if (!line) return blank("empty-output");
+  let value: Partial<JourneyReport>;
   try {
-    const value = JSON.parse(line) as Partial<JourneyReport>;
-    if (typeof value !== "object" || value === null) return empty;
+    value = JSON.parse(line) as Partial<JourneyReport>;
+  } catch {
+    return blank("not-json");
+  }
+  {
+    if (typeof value !== "object" || value === null) return blank("not-an-object");
     const steps = Array.isArray(value.steps)
       ? value.steps.filter((s): s is JourneyStepResult =>
           !!s && typeof s === "object" && typeof (s as JourneyStepResult).did === "string")
@@ -187,8 +279,6 @@ export function parseJourneyReport(stdout: string): JourneyReport {
       // distinguishable from a journey that made no requests.
       ...(exchanges.length > 0 ? { exchanges } : {}),
     };
-  } catch {
-    return empty;
   }
 }
 

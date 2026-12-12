@@ -1,5 +1,5 @@
 import type { Exchange } from "../verify/http-shape.js";
-import type { LayoutFinding, PageFailureSummary } from "../verify/page-failure.js";
+import type { EmptyStateFinding, LayoutFinding, PageFailureSummary } from "../verify/page-failure.js";
 import { randomUUID } from "node:crypto";
 import { describeTier } from "../mcp/tiers.js";
 import { logger } from "../server/logger.js";
@@ -1476,6 +1476,10 @@ export interface ToolExecutionContext {
          *  still reach the owner, or making them advisory would just delete
          *  the check. */
         layoutFindings?: LayoutFinding[] | undefined;
+        /** The first-run empty state each route showed. Advisory for the
+         *  same reason layout notes are: a product decision, never a
+         *  defect, so it is reported and never ANDed into the gate. */
+        emptyStateFindings?: EmptyStateFinding[] | undefined;
       }
     | undefined;
   /**

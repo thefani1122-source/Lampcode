@@ -36,6 +36,7 @@ import type { InteractionFinding } from "../verify/interactions.js";
 import { RENDER_SCRIPT, parseRenderReport } from "../verify/render.js";
 import { STORAGE_SCRIPT } from "../verify/storage-script.js";
 import { JOURNEY_SCRIPT, parseJourneyReport, type JourneyReport, type JourneyStep } from "../verify/journey.js";
+import { redactShellOutput } from "../verify/shell-policy.js";
 import type { Exchange } from "../verify/http-shape.js";
 import {
   AUTHZ_PROBE_SCRIPT,
@@ -1521,7 +1522,19 @@ export async function runJourney(
       sandbox, "lampcode-journey.mjs", JOURNEY_SCRIPT,
       { base: `http://localhost:${devPort(framework)}`, steps }, 90_000,
     );
-    return parseJourneyReport(r.stdout);
+    // The process's own account of itself travels with its output. On every
+    // path where the driver prints no usable report, this is the ONLY evidence
+    // of what happened — and it used to be dropped here, which is how a build
+    // told its owner the journey ran zero of eleven steps "and the runner gave
+    // no cause" (build fc514b16, 2026-12-11). Redacted first: a node stack
+    // trace prints the command line, and this sandbox was handed a live
+    // Supabase URL and key.
+    const secrets = [...(sandboxSecrets.get(projectId) ?? [])];
+    return parseJourneyReport(r.stdout, {
+      exitCode: typeof r.exitCode === "number" ? r.exitCode : undefined,
+      stderr: redactShellOutput(r.stderr ?? "", secrets).text,
+      stdout: redactShellOutput(r.stdout ?? "", secrets).text,
+    });
   } catch (err) {
     logger.warn({ projectId, err }, "[e2b] journey could not run");
     return {
