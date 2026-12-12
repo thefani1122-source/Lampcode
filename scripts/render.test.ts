@@ -19,6 +19,7 @@ import {
   shouldRequireCoreJourney,
 } from "../src/verify/render.js";
 import type { RenderReport, RouteRender } from "../src/verify/render.js";
+import { summariseEmptyStateFindings } from "../src/verify/page-failure.js";
 
 let failures = 0;
 function check(name: string, got: unknown, want: unknown): void {
@@ -178,13 +179,67 @@ const emptyFirstRun = parseRenderReport(line({
   }],
   unreachable: [],
 }));
-ok("a visible first-run empty state is not a page pass", emptyFirstRun?.routes[0]?.ok === false);
+// ── the first-run empty state is ADVISORY, as of 2026-12-11 ────────────────
+// It was a term in a route's `ok` until a complete, working habit tracker was
+// failed on the words "Add your first habit" while its type check passed and
+// every control was wired (build fc514b16). Whether a first run ships seeded
+// sample rows is a product decision, so it is a note — bite 22, the same
+// treatment `layoutIssues` already had, for the same reason.
+//
+// Bite 22's second half is what the rest of these cases are for: advisory is
+// one sentence from deleted, so the finding must still be PRODUCED, must still
+// REACH the owner, and a genuine failure beside it must still fail.
+ok("a visible first-run empty state alone is not a page failure", emptyFirstRun?.routes[0]?.ok === true);
 ok("the empty-state copy survives parsing", emptyFirstRun?.routes[0]?.emptyState === "No habits yet");
-ok("allRoutesOk rejects the empty first-run screen", allRoutesOk(emptyFirstRun!) === false);
+ok("allRoutesOk accepts a working app that opens empty", allRoutesOk(emptyFirstRun!) === true);
 ok(
-  "the model is told to populate the empty first-run screen",
+  "the model is still told what the empty first run says",
   formatRenderForAgent(emptyFirstRun!).includes("initial empty state") &&
     formatRenderForAgent(emptyFirstRun!).includes("No habits yet"),
+);
+ok(
+  "and it is told the empty state is not the failure",
+  formatRenderForAgent(emptyFirstRun!).includes("not a failure"),
+);
+ok(
+  "the finding reaches the owner through summariseEmptyStateFindings",
+  (summariseEmptyStateFindings(emptyFirstRun!) ?? [])[0]?.copy === "No habits yet",
+);
+ok(
+  "a page with no empty state produces no finding, rather than an empty list",
+  summariseEmptyStateFindings(parseRenderReport(line({
+    routes: [{ route: "/", blank: false, errors: [], text: "Habit Tracker Monday 3 of 4 done" }],
+    unreachable: [],
+  }))!) === null,
+);
+
+// The other direction, and the one that matters: a REAL failure standing beside
+// the same advisory note must still fail, and must still be described by its
+// own cause rather than by the note. Before 2026-12-11 `describeProblem` tested
+// `emptyState` FIRST, so this route would have been reported to the model as
+// showing an empty state "instead of populated sample content" — with the
+// TypeError that actually broke it nowhere in the sentence.
+const emptyAndBroken = parseRenderReport(line({
+  routes: [{
+    route: "/",
+    blank: false,
+    errors: ["TypeError: habits.map is not a function"],
+    text: "Habit Tracker No habits yet",
+    emptyState: "No habits yet",
+  }],
+  unreachable: [],
+}));
+ok("a real error beside an empty state still fails the route", emptyAndBroken?.routes[0]?.ok === false);
+ok("and allRoutesOk still rejects it", allRoutesOk(emptyAndBroken!) === false);
+ok(
+  "and the model is given the real cause, not the empty state",
+  formatRenderForAgent(emptyAndBroken!).includes("habits.map is not a function"),
+);
+ok(
+  "the empty state is not quoted as the reason the page is broken",
+  !/page\(s\) are broken:[\s\S]*?instead of populated sample content/.test(
+    formatRenderForAgent(emptyAndBroken!),
+  ),
 );
 
 const shellOnly = parseRenderReport(line({

@@ -188,7 +188,7 @@ export type VerifyReport = {
  * prompt or the harness a matter of opinion, which is how both of yesterday's
  * prompt changes were judged, on one build each.
  */
-import type { LayoutFinding, PageFailureSummary } from "../verify/page-failure.js";
+import type { EmptyStateFinding, LayoutFinding, PageFailureSummary } from "../verify/page-failure.js";
 import type { NoCriteriaReason } from "../verify/completion-audit.js";
 
 export type BuildOutcome = {
@@ -243,6 +243,10 @@ export type BuildOutcome = {
    *  a generated app has — a data table and a centred auth card — failed the
    *  page gate with nothing wrong in the markup. Reported, not enforced. */
   layoutFindings?: LayoutFinding[];
+  /** The first-run empty state each route showed. Advisory, like
+   *  `layoutFindings`: present on PASSING builds too, and never the reason a
+   *  gate failed. Absent means none was seen OR the sweep never ran. */
+  emptyStateFindings?: EmptyStateFinding[];
   /** What kind of task this build was, as classified from the user's prompt
    *  BEFORE the build ran. Recorded so a row that skipped the page gate can be
    *  audited for WHY, and so the rate of each kind is measurable. Absent on

@@ -57,7 +57,7 @@ import { EngineeringMemoryManager, type ChangeType, type VerificationStatus } fr
 import { getWebSocketServer } from "../websocket/server.js";
 import { logger } from "../server/logger.js";
 import { BuildNotes, renderNoteBlock, notesAsRationale, type BuildNote } from "./build-notes.js";
-import type { LayoutFinding, PageFailureSummary } from "../verify/page-failure.js";
+import type { EmptyStateFinding, LayoutFinding, PageFailureSummary } from "../verify/page-failure.js";
 import { config } from "../server/config.js";
 import { deductUsage } from "../build/credits.js";
 import { isFallbackCode, fallbackDelayMs, RATE_LIMIT_MAX_ATTEMPTS } from "./retry-policy.js";
@@ -273,6 +273,11 @@ export interface DispatchResult {
      *  this shape is declared three times and a case keeps them in step. */
     pageFailure?: PageFailureSummary | undefined;
     layoutFindings?: LayoutFinding[] | undefined;
+    /** First-run empty-state copy from the same sweep. Advisory, exactly like
+     *  `layoutFindings` and for the same reason: whether a first run should
+     *  show seeded rows is a product decision (bite 22). It does NOT decide
+     *  `checkPage`, and it must still reach the owner. */
+    emptyStateFindings?: EmptyStateFinding[] | undefined;
   };
   /** Lines added and removed across this dispatch, and how the writes split
    *  between new files, whole-file replacements and surgical edits. `removed`
@@ -771,6 +776,7 @@ export class AgentDispatcher {
       writesAfterCheckTests?: number;
       pageFailure?: PageFailureSummary | undefined;
       layoutFindings?: LayoutFinding[] | undefined;
+      emptyStateFindings?: EmptyStateFinding[] | undefined;
     } = {};
     // Shared across every tool call in this dispatch, so the counters above
     // count the whole build rather than one round.

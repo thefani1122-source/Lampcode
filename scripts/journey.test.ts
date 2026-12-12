@@ -176,6 +176,80 @@ console.log("\n— the report —");
 }
 ok("garbage parses to not-run", !parseJourneyReport("not json").ran);
 ok("empty parses to not-run", !parseJourneyReport("").ran);
+
+// ── a report that never arrived must still say why ─────────────────────────
+// Four paths returned a report with ran:false, zero steps and NO reason, and
+// `runJourney` read only `r.stdout` — so the sandbox's exit code and stderr,
+// the only description of a driver that died before its first line, were
+// dropped. What reached the owner was "the app was never exercised: not one of
+// the 11 journey step(s) executed, and the runner gave no cause" (build
+// fc514b16, 2026-12-11). That sentence is true about US, not about the app.
+// Bite 25: an absence has to say why it is there.
+{
+  const kinds: Array<[string, () => string]> = [
+    ["no output at all", () => parseJourneyReport("", { exitCode: 1, stderr: "" }).reason ?? ""],
+    ["output that is not JSON", () => parseJourneyReport("npm warn whatever", { exitCode: 0 }).reason ?? ""],
+    ["JSON that is not a report", () => parseJourneyReport("42", { exitCode: 0 }).reason ?? ""],
+  ];
+  for (const [what, get] of kinds) {
+    const reason = get();
+    ok(`${what} produces a reason`, reason !== "");
+    ok(`and ${what} never reads as "no cause"`, !reason.includes("no cause"));
+  }
+
+  const crashed = parseJourneyReport("", {
+    exitCode: 1,
+    stderr: "node:internal/modules/esm/resolve ERR_MODULE_NOT_FOUND Cannot find package 'playwright'",
+  });
+  ok("the driver's exit code reaches the reason", (crashed.reason ?? "").includes("code 1"));
+  ok("and so does its error output", (crashed.reason ?? "").includes("ERR_MODULE_NOT_FOUND"));
+  ok("a report that never arrived is not a run", crashed.ran === false);
+  ok("and it is not complete", crashed.completed === false);
+  ok(
+    "zero steps expected, so nothing claims steps were planned and skipped",
+    crashed.totalSteps === 0,
+  );
+
+  // The honest end of the scale: the driver said nothing AND the sandbox said
+  // nothing. That is a different and stranger failure from a stack trace, and
+  // the two must not arrive looking the same.
+  const silent = parseJourneyReport("");
+  ok("a silent runner says there is nothing further to go on", (silent.reason ?? "").includes("nothing further"));
+  ok("and still gives a reason at all", (silent.reason ?? "") !== "");
+
+  // stderr is bounded, because it is shown to a person and a node stack trace
+  // is long. The tail is kept: that is where the message is.
+  const long = parseJourneyReport("", { exitCode: 1, stderr: `${"x".repeat(5000)}THE REAL CAUSE` });
+  ok("a long error output is clipped", (long.reason ?? "").length < 1000);
+  ok("and the tail is what survives", (long.reason ?? "").includes("THE REAL CAUSE"));
+
+  // The opposite direction: a real report must not be overwritten by any of
+  // this. The driver's own reason always wins, because it knows more.
+  const real = parseJourneyReport(
+    JSON.stringify({ ran: true, steps: [], consoleErrors: [], finalUrl: "", totalSteps: 3, reason: "the journey timed out" }),
+    { exitCode: 0, stderr: "some unrelated warning" },
+  );
+  ok("the driver's own reason is not replaced", real.reason === "the journey timed out");
+  ok("and its own step count survives", real.totalSteps === 3);
+}
+
+// The runner must actually PASS those diagnostics. A reason-building function
+// nothing feeds is the same bug one level up.
+{
+  const e2b = readFileSync(new URL("../src/preview/e2b-service.ts", import.meta.url), "utf8");
+  ok(
+    "runJourney hands the parser the process's exit code",
+    /parseJourneyReport\(r\.stdout, \{[\s\S]{0,400}?exitCode/.test(e2b),
+  );
+  ok(
+    "and its error output",
+    /parseJourneyReport\(r\.stdout, \{[\s\S]{0,400}?stderr/.test(e2b),
+  );
+  ok(
+    "redacted first, because this sandbox holds a live Supabase key",
+    /parseJourneyReport\(r\.stdout, \{[\s\S]{0,400}?redactShellOutput/.test(e2b),
+  );
+}
 ok("console errors are capped", parseJourneyReport(JSON.stringify({
   ran: true, steps: [], consoleErrors: Array.from({ length: 40 }, (_, i) => `e${i}`), finalUrl: "",
 })).consoleErrors.length <= 10);

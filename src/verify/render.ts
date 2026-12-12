@@ -637,7 +637,15 @@ export function parseRenderReport(stdout: string): RenderReport | null {
       // model to fix them during the build, and `layoutFindings` keeps them on
       // the checks card — what changed is only that a design note can no
       // longer claim the app does not open.
-      ok: !blank && !overlay && !emptyState && !contentIssue && errors.length === 0 && failedRequests.length === 0,
+      // `emptyState` is deliberately NOT a term here any more (2026-12-11).
+      // Whether a first run should show seeded sample rows is a product
+      // decision, so it is reported as an advisory finding and never fails the
+      // gate — bite 22, same treatment as `layoutIssues`, and for the same
+      // reason: a complete, working habit tracker was failed on the words
+      // "Add your first habit" while its type check passed and every control
+      // was wired. `contentIssue` STAYS: a promised workspace that shipped a
+      // heading and a button is hollow whoever is asked.
+      ok: !blank && !overlay && !contentIssue && errors.length === 0 && failedRequests.length === 0,
       blank,
       errors,
       ...(emptyState ? { emptyState } : {}),
@@ -800,9 +808,14 @@ function describeRequests(r: RouteRender): string {
 }
 
 function describeProblem(r: RouteRender): string {
-  if (r.emptyState) {
-    return `shows the initial empty state "${r.emptyState}" instead of populated sample content`;
-  }
+  // `emptyState` is deliberately NOT consulted here, and its removal from this
+  // function matters as much as its removal from `ok` (2026-12-11). It used to
+  // be the FIRST branch, so a route that failed on a console error while also
+  // showing "Add your first habit" was described to the model as showing an
+  // empty state "instead of populated sample content" — the real cause hidden
+  // behind an advisory note. Now that it cannot fail a route on its own, a
+  // failing route always has one of the causes below, and the empty state is
+  // reported separately as the note it is.
   if (r.contentIssue) return r.contentIssue;
   if (r.blank) {
     return r.errors.length > 0
@@ -876,6 +889,22 @@ export function formatRenderForAgent(report: RenderReport, previous?: RenderRepo
     ].filter(Boolean).join("; ");
     lines.push(`  ${r.route} layout audit: ${summary}`);
     for (const issue of r.layoutIssues ?? []) lines.push(`    UI FIX REQUIRED: ${issue}`);
+  }
+
+  // The first-run empty state, as a NOTE on whatever the route's verdict was.
+  // It is reported on passing routes too, which is the normal case for it, and
+  // it is worded as a question rather than an instruction: seeding sample rows
+  // into somebody's first run is a product decision, and on a real database it
+  // would be inventing their data. Reported because an advisory signal that
+  // stops being shown has been deleted, not relaxed (bite 22).
+  for (const r of report.routes) {
+    if (!r.emptyState) continue;
+    lines.push(
+      `  ${r.route} opens on the initial empty state "${r.emptyState}". That is not a ` +
+      `failure and nothing needs inventing in a real database — but check the screen ` +
+      `around it is a real workspace with its sections, counts and controls in place, ` +
+      `not just that sentence.`,
+    );
   }
 
   // The point of carrying the text back. A page can render, type-check and

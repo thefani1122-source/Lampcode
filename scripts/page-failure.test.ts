@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import {
   pageFailureLine,
   routeFailureReasons,
+  summariseEmptyStateFindings,
   summariseLayoutFindings,
   summarisePageFailure,
   type PageFailureSummary,
@@ -63,10 +64,21 @@ ok(
   routeFailureReasons(route({ ok: false, failedRequests: [{ url: '/api/weather', status: 500 }] }))
     .reasons.some((r) => r.includes('/api/weather') && r.includes('500')),
 )
+// Was: 'first-run empty-state copy is reported'. Since 2026-12-11 an empty
+// first run cannot fail the gate, so listing it among the gate's reasons would
+// be a false statement — and it used to come FIRST, ahead of the real cause.
 ok(
-  'first-run empty-state copy is reported',
-  routeFailureReasons(route({ ok: false, emptyState: 'No movies yet' }))
+  'first-run empty-state copy is NOT reported as a reason the gate failed',
+  !routeFailureReasons(route({ ok: false, emptyState: 'No movies yet' }))
     .reasons.some((r) => r.includes('No movies yet')),
+)
+ok(
+  'and a route that broke on an error beside one is still explained by the error',
+  routeFailureReasons(route({
+    ok: false,
+    emptyState: 'No movies yet',
+    errors: ['TypeError: movies.map is not a function'],
+  })).reasons[0]?.includes('movies.map is not a function') === true,
 )
 ok(
   'a content issue is reported',
@@ -164,7 +176,10 @@ const genericCard = buildChecksCard({
 })
 ok(
   'with no reason recorded the row keeps the generic wording rather than inventing one',
-  (genericCard.rows.find((r) => r.id === 'opens')?.detail ?? '').includes('the page is blank, missing expected'),
+  // Reworded 2026-12-11: the old sentence guessed between three causes, one of
+  // which ("missing expected first-run content") this gate no longer fails on.
+  (genericCard.rows.find((r) => r.id === 'opens')?.detail ?? '')
+    .includes('recorded no reason for it'),
 )
 
 // ── wiring: the verdict and the reason come from the same report ─────────────
@@ -298,6 +313,94 @@ ok(
   /layoutFindings: outcome\.layoutFindings \?\? null/.test(buildSrc),
 )
 
+// ── the first-run empty state, the SECOND advisory signal ───────────────────
+// Moved out of the page gate on 2026-12-11 (bite 22, render.ts). Every property
+// the layout findings above are held to applies to it, for the same reason, and
+// more strongly: it can no longer cause a failure at all, so if it is not
+// recorded on a PASSING build it is not recorded anywhere.
+const emptyReport = report({
+  routes: [
+    route({ route: '/', emptyState: 'Add your first habit' }),
+    route({ route: '/stats' }),
+  ],
+})
+const emptyFindings = summariseEmptyStateFindings(emptyReport)
+ok('an empty first run produces a finding', emptyFindings?.length === 1)
+ok('which names the route', emptyFindings?.[0]?.route === '/')
+ok('and quotes the copy the user saw', emptyFindings?.[0]?.copy === 'Add your first habit')
+ok('a sweep with no empty state reports null, not an empty list', summariseEmptyStateFindings(report()) === null)
+ok(
+  'the empty state is NOT named as a reason the page gate failed',
+  !routeFailureReasons(route({ ok: false, emptyState: 'Add your first habit', blank: true }))
+    .kinds.includes('empty-state'),
+)
+const manyEmpty = report({
+  routes: Array.from({ length: 12 }, (_, i) =>
+    route({ route: `/r${i}`, emptyState: `nothing in list ${i}` })),
+})
+ok('the list is capped like every other summary', (summariseEmptyStateFindings(manyEmpty)?.length ?? 99) <= 6)
+
+const emptyCard = buildChecksCard({
+  checkPage: 'pass', checkTypes: 'pass', checkTests: 'none',
+  turnsExhausted: false, budgetExhausted: false,
+  emptyStateFindings: [{ route: '/', copy: 'Add your first habit' }],
+})
+const emptyRow = emptyCard.rows.find((r) => r.id === 'empty-state')
+ok('an empty-state row appears on the card', emptyRow !== undefined)
+ok('it is a warn, not a fail', emptyRow?.status === 'warn')
+ok('the page gate is untouched by it', emptyCard.rows.find((r) => r.id === 'opens')?.status === 'pass')
+ok('the row quotes what the user would have read', emptyRow?.detail?.includes('Add your first habit') === true)
+ok(
+  'no finding means no row, rather than a clean bill of health',
+  buildChecksCard({
+    checkPage: 'pass', checkTypes: 'pass', checkTests: 'none',
+    turnsExhausted: false, budgetExhausted: false,
+  }).rows.find((r) => r.id === 'empty-state') === undefined,
+)
+ok(
+  'a second route is counted rather than dropped',
+  buildChecksCard({
+    checkPage: 'pass', checkTypes: 'pass', checkTests: 'none',
+    turnsExhausted: false, budgetExhausted: false,
+    emptyStateFindings: [
+      { route: '/', copy: 'Add your first habit' },
+      { route: '/tags', copy: 'No tags yet' },
+    ],
+  }).rows.find((r) => r.id === 'empty-state')?.detail?.includes('1 more') === true,
+)
+ok(
+  'emptyStateFindings is not reconciled away alongside pageFailure either',
+  !/checkPage !== "fail"[\s\S]{0,200}?delete outcome\.emptyStateFindings/.test(buildSrc),
+)
+ok(
+  'and it is persisted into the outcome draft',
+  /emptyStateFindings: result\.gateResults\.emptyStateFindings/.test(buildSrc),
+)
+ok(
+  'and handed to the card',
+  /emptyStateFindings: outcome\.emptyStateFindings \?\? null/.test(buildSrc),
+)
+
+// ── a repaired page re-records its reason AND its advisory findings ─────────
+// `revalidateStaleGates` re-ran the sweep, recorded the verdict and threw the
+// report away, so a build whose page passed during the loop (which clears the
+// reason by design) and failed the re-run ended with `checkPage: "fail"` beside
+// `pageFailure: null` — and the receipt printed a generic three-way guess.
+// Measured on build fc514b16, 2026-12-11.
+ok(
+  'the revalidation records the failure reason from the report it just read',
+  /outcomeDraft\.pageFailure = summarisePageFailure\(page\.report\)/.test(buildSrc),
+)
+ok(
+  'and clears it when the re-run passes',
+  /if \(pagePassed\) \{\s*delete outcomeDraft\.pageFailure;/.test(buildSrc),
+)
+ok(
+  'and refreshes the advisory findings from the same fresh report',
+  /summariseEmptyStateFindings\(page\.report\)/.test(buildSrc) &&
+    /summariseLayoutFindings\(page\.report\)/.test(buildSrc),
+)
+
 // ── the gate-results shape is declared three times; keep them in step ───────
 // tools.ts carries the note promising this case exists. Without it, a fourth
 // field added to one declaration and not the others compiles fine and silently
@@ -325,6 +428,10 @@ ok(
 ok(
   'and every one of them carries layoutFindings',
   declarations.length === 3 && declarations.every((d) => d.includes('layoutFindings')),
+)
+ok(
+  'and every one of them carries emptyStateFindings',
+  declarations.length === 3 && declarations.every((d) => d.includes('emptyStateFindings')),
 )
 
 console.log(failures === 0 ? '\nAll page-failure cases passed.' : `\n${failures} case(s) failed.`)

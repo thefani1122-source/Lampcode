@@ -1,7 +1,11 @@
 import { declaredRoutes } from "../../verify/wiring.js";
 import { currentProjectFiles } from "../file-deletion.js";
 import { routesToVisit, formatRenderForAgent, allRoutesOk } from "../../verify/render.js";
-import { summariseLayoutFindings, summarisePageFailure } from "../../verify/page-failure.js";
+import {
+  summariseEmptyStateFindings,
+  summariseLayoutFindings,
+  summarisePageFailure,
+} from "../../verify/page-failure.js";
 import {
   compareDeclaredObserved,
   formatApiProblems,
@@ -229,6 +233,11 @@ export async function runPageSweep(
     // Set on a PASS too, unlike the failure reason: a layout note is not a
     // failure, so a page that renders correctly can still carry one.
     ctx.gateResults.layoutFindings = summariseLayoutFindings(report) ?? undefined;
+    // Same treatment, same reason: an app that renders correctly and opens
+    // empty is the NORMAL case this describes, so it is recorded on a pass
+    // too. If it were only recorded on a failure it would be recorded never,
+    // since it no longer causes one (render.ts, 2026-12-11).
+    ctx.gateResults.emptyStateFindings = summariseEmptyStateFindings(report) ?? undefined;
   }
 
   // Only what moved since last time. The sweep costs the same either way; what

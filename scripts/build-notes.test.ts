@@ -261,7 +261,16 @@ function ok(name: string, got: unknown, want: unknown): void {
   const last = gateNudgeMessage(gates, undefined, MAX_GATE_NUDGES) ?? "";
   ok("the final nudge says it is the last", last.includes("last time"), true);
   ok("it asks what was measured", last.includes("what you measured"), true);
-  ok("it accepts 'I cannot clear this' as an answer", last.includes("Either is accepted"), true);
+  // Was `last.includes("Either is accepted")` and went red on 2026-12-11, when
+  // option 2 became two numbered parts and the sentence read "Either 1 or 2 is
+  // accepted" — every property this case protects still held. Same mistake
+  // CLAUDE.md names five times: assert WHAT, not the punctuation.
+  ok("it accepts 'I cannot clear this' as an answer", /is accepted/.test(last), true);
+  // And the diagnosis must be asked for where it is KEPT. Until 2026-12-11 it
+  // was asked for in the chat report alone, which is why `note_finding` was
+  // called zero times on build fc514b16 and the engineering record read
+  // root_cause unknown on a build whose cause the model had stated.
+  ok("the diagnosis is asked for as a note, not only as prose", last.includes("note_finding"), true);
   ok("and it still refuses a bare claim of completion", last.includes("recorded verdict is what the user is shown"), true);
 
   ok("no objections means no nudge, at any attempt", gateNudgeMessage([], undefined, 2), null);

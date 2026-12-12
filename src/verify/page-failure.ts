@@ -33,6 +33,13 @@ export type PageFailureKind =
   | "console-error"
   | "overlay"
   | "failed-request"
+  /** No longer PRODUCED, as of 2026-12-11: a first-run empty state stopped
+   *  being able to fail a route, so naming it as a reason the gate failed
+   *  would be false — exactly the reason layout findings were never listed
+   *  here. The member stays because stored rows written before that date
+   *  carry it in `kinds` and `kindCounts`, and a row that cannot be read back
+   *  is a row that has been deleted. It travels on its own now, through
+   *  `summariseEmptyStateFindings`. */
   | "empty-state"
   | "content"
   | "unreachable"
@@ -86,16 +93,15 @@ export function routeFailureReasons(r: RouteRender): { kinds: PageFailureKind[];
   for (const f of r.failedRequests ?? []) {
     add("failed-request", `the page requested ${f.url} and got HTTP ${f.status}`);
   }
-  if (r.emptyState !== undefined && r.emptyState.trim() !== "") {
-    add("empty-state", `the page showed first-run empty-state copy: ${r.emptyState}`);
-  }
   if (r.contentIssue !== undefined && r.contentIssue.trim() !== "") {
     add("content", r.contentIssue);
   }
-  // Layout findings are deliberately NOT listed here. They no longer make a
-  // route fail (see the comment on `ok` in render.ts), so naming one as a
-  // reason the gate failed would be false. They travel on their own, through
-  // `summariseLayoutFindings`.
+  // Layout findings and the first-run empty state are deliberately NOT listed
+  // here. Neither makes a route fail (see the comment on `ok` in render.ts), so
+  // naming one as a reason the gate failed would be false — and worse, the
+  // empty state would appear FIRST on a route that actually broke on a
+  // TypeError, which is how it read until 2026-12-11. They travel on their own,
+  // through `summariseLayoutFindings` and `summariseEmptyStateFindings`.
 
   // The honest case. A route marked failed with every reason field empty is
   // a gap in the sweep, not a healthy page, and it must read that way.
@@ -212,6 +218,42 @@ export function pageFailureLine(summary: PageFailureSummary | null): string {
   );
 }
 
+
+/** One route's first-run empty state — advisory, never a gate failure. */
+export interface EmptyStateFinding {
+  route: string;
+  copy: string;
+}
+
+/**
+ * The first-run empty-state copy across a sweep, or `null` when there is none.
+ *
+ * Separate from `PageFailureSummary` for the reason layout notes are: whether
+ * an app should open with seeded sample rows is a PRODUCT decision, not a
+ * correctness one. A habit tracker whose first screen says "Add your first
+ * habit" is behaving correctly; one that seeds three fake habits has made a
+ * different, equally defensible choice. Bite 22: a check whose fix is a
+ * judgement call gets a warn row, never a term in a gate's boolean.
+ *
+ * Measured on build fc514b16 (2026-12-11): the delivered habit tracker
+ * rendered a complete, styled dashboard, passed the type check, wired every
+ * control, and persisted to localStorage — and the page gate failed it on this
+ * one string, which was the correct first-run view of an app with no data yet.
+ *
+ * Note what is deliberately NOT relaxed with it: `contentIssue`, the
+ * collection-surface rule, stays in the verdict. That one fires when an app
+ * promising a workspace ships a heading and a button — a hollow app, which is
+ * a defect whoever is asked. The two were failing together and only one of
+ * them is a matter of taste.
+ */
+export function summariseEmptyStateFindings(report: RenderReport): EmptyStateFinding[] | null {
+  const out: EmptyStateFinding[] = [];
+  for (const r of report.routes ?? []) {
+    const copy = clip(r.emptyState ?? "");
+    if (copy !== "") out.push({ route: r.route, copy });
+  }
+  return out.length === 0 ? null : out.slice(0, MAX_ROUTES);
+}
 
 /** One route's layout notes — advisory, never a gate failure. */
 export interface LayoutFinding {
