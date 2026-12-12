@@ -77,11 +77,33 @@ export interface ImageContentBlock {
   type: "image";
   source: { type: "base64"; media_type: string; data: string };
 }
+/**
+ * The model's own chain of thought from a previous round, kept OPAQUE.
+ *
+ * Only the Responses API produces these, and only it consumes them. On that
+ * API the reasoning for a turn is a first-class output item that must be sent
+ * back with the next request or the model starts the follow-up round without
+ * the thinking that led to the tool call it just made — which, in a loop whose
+ * every round is a tool round-trip, is most of what reasoning buys. The API
+ * itself decides which items are still eligible and reports the ones it drops
+ * (`input_transformations`), so trimming is its job, not ours.
+ *
+ * `item` is the provider's object verbatim and is never inspected here. With
+ * `store: false` — this product's setting, so Azure retains nothing — its only
+ * readable part is `encrypted_content`, which means any attempt to understand
+ * or rebuild it silently discards the thinking while appearing to forward it.
+ *
+ * Every other gateway must SKIP this block rather than guess at it:
+ * `toOpenAiMessages` does, explicitly, because a Chat Completions endpoint has
+ * nowhere to put it and sending it raw would be a 400 on every round.
+ */
+export interface ReasoningItemContentBlock { type: "reasoning_item"; item: unknown }
 export type MessageContentBlock =
   | TextContentBlock
   | ToolUseContentBlock
   | ToolResultContentBlock
-  | ImageContentBlock;
+  | ImageContentBlock
+  | ReasoningItemContentBlock;
 
 export interface ChatMessage {
   role: ChatRole;
@@ -114,12 +136,25 @@ export interface GatewayRequest {
 }
 
 // Parsed chunk yielded to callers — same shape as before, stream-handler unchanged.
-export type StreamChunkType = "content" | "reasoning" | "tool_call" | "mcp_tool_call" | "usage" | "done";
+export type StreamChunkType =
+  | "content"
+  | "reasoning"
+  /** The provider's own reasoning OBJECT, for replay on the next request —
+   *  distinct from "reasoning", which is readable text for the user's thinking
+   *  panel. One round can produce both: the same item's summary is shown and
+   *  the item itself is kept. See ReasoningItemContentBlock. */
+  | "reasoning_item"
+  | "tool_call"
+  | "mcp_tool_call"
+  | "usage"
+  | "done";
 
 export interface StreamChunk {
   type: StreamChunkType;
   content?: string | undefined;
   reasoning?: string | undefined;
+  /** Opaque — forwarded to the next request, never read. */
+  reasoningItem?: unknown;
   toolCall?: { id: string; name: string; arguments: string } | undefined;
   // Unlike toolCall (a local tool we must execute and answer), an MCP tool call
   // is already fully resolved server-side by the time it reaches us — mcp_tool_use

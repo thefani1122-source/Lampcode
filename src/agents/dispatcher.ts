@@ -1188,6 +1188,21 @@ export class AgentDispatcher {
       // Replay the assistant's turn (text + the tool_use block(s) it made),
       // execute each tool, then supply the results as the next user turn.
       const assistantBlocks: MessageContentBlock[] = [];
+      // Reasoning items FIRST, and that order is not cosmetic. On the
+      // Responses API the reasoning for a turn is an output item of its own
+      // that precedes the message and the function_call it led to, and the API
+      // drops an item whose surrounding items no longer match the turn that
+      // produced it — reported back as `prefix_mismatch`. Putting them after
+      // the tool calls would be exactly that mismatch, which fails silently:
+      // the request succeeds, the thinking is simply gone.
+      //
+      // Empty on every other path, so no caller needs to know which transport
+      // ran. Durable across compaction BY CONSTRUCTION, for the reason bite 35
+      // names — but that argument now has a fourth block type to cover, so
+      // context-compactor.ts's case re-states it rather than inheriting it.
+      for (const item of streamResult.reasoningItems) {
+        assistantBlocks.push({ type: "reasoning_item", item });
+      }
       // Same reasoning as the pseudo-tool replay above: the assistant turn is
       // replayed with its thinking tags intact so the next round sees the
       // model's complete prior output, the way it wrote it.
