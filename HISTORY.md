@@ -8347,3 +8347,217 @@ should spend its round fixing it.
 
 Verified: `npx tsc --noEmit` 0, `npm test` 0 (5,161 passing, reached `brain-snapshot.test.ts`),
 `npm run build` 0.
+
+## The reasoning the model never got, and the transport that was the remedy all along — 2026-12-12
+
+### The measurement
+
+Railway's own logs, `lampcode-api`, production. The line:
+
+```
+Provider refused function tools with reasoning_effort — resending with 'none' and remembering it
+```
+
+2026-12-06 (×2), 2026-12-08 (×2), 2026-12-10, and 2026-12-11T01:02:34Z pid 13 with
+`model: "gpt-6-sol"`. Six occurrences across six days, every one on a tool-carrying dispatch.
+
+What that means, stated plainly: **every build this product has ever run reasoned at effort
+`none`.** The gateway's correction (bite 16b) is working exactly as designed — the provider
+refuses, the gateway takes its suggested remedy and resends — and the remedy costs the thing
+the model most needs in a 40-round agentic loop. `MODAL_REASONING_EFFORT` cannot change it:
+the pin is written from the provider's refusal, not from config, and it is written again on
+every new process.
+
+CLAUDE.md's table said `gpt-6-sol` was in the "tools work on /chat/completions" column. That
+is true and was never the question. It calls tools *there* only with reasoning off. The table's
+left column carries the note — *"needs `reasoning_effort: "none"` on every request that carries
+tools — which costs the planning quality reasoning would give, and is the price of this route"*
+— and the price had simply never been paid attention to, because the build still worked.
+
+The refusal names two remedies and the gateway only ever had one of them:
+
+> Function tools with reasoning_effort are not supported for gpt-6-astra in
+> /v1/chat/completions. **To function tools, use /v1/responses** or set reasoning_effort to
+> 'none'.
+
+The second was built on 2026-11-29. The first was written down in bite 16 as the thing we do
+not do, and a `GatewayError` even says *"or port the gateway to /v1/responses"*. This is that
+port.
+
+### What was verified before any code was written
+
+Microsoft's Azure Responses page (211,148 chars, read in full) plus OpenAI's streaming,
+function-calling and reasoning references, and the `POST /v1/responses` schema. Not recalled —
+three of these differ from Chat Completions in ways that fail silently or fail loudly, and
+guessing any of them would have cost a deploy each:
+
+- **Endpoint** `POST {resource}.openai.azure.com/openai/v1/responses`, i.e. exactly
+  `${LLM_ENDPOINT_URL}/v1/responses` given the variable already ends at `/openai`.
+  **No `api-version`.** `Authorization: Bearer` accepted.
+- **A tool definition is FLAT**: `{type, name, description, parameters}`. The Chat Completions
+  nesting under `function` is rejected — and it is what anyone copying the sibling gateway
+  writes.
+- **The conversation is `input`, a list of ITEMS.** A tool call is a `function_call` item; its
+  answer is a separate `function_call_output` item keyed by `call_id`. There is no
+  `role: "tool"` message, and sending one is accepted and ignored — so the model answers
+  having never seen the tool's result.
+- **`store` defaults to `true`**, which retains the request and response for ≥30 days. Every
+  one of ours carries the user's prompt and their generated code, so this is set to `false`
+  explicitly.
+- **`reasoning: {effort, summary}`**, and `summary` is what makes the thinking READABLE.
+  Without it the model still reasons and still bills for it while the user's panel stays empty.
+- **Reasoning is an output item** — `{id: "rs_…", type: "reasoning", summary: [...]}`, plus
+  `encrypted_content` under `store: false` — that must be sent BACK on the next request.
+  "Models released before GPT-5.6 use current-turn reasoning by default", and a tool
+  round-trip is WITHIN a turn, so the items from a function-call round are eligible in the
+  follow-up. That is our loop exactly.
+- **`input_transformations[]`** reports every item the API discarded and why
+  (`prefix_mismatch`, `end_user_mismatch`, `model_mismatch`, `organization_mismatch`,
+  `turn_boundary`). This is the only thing that says whether the round-trip worked.
+- **Errors can arrive IN-STREAM under HTTP 200**: `{"type":"error","error":{"type":
+  "too_many_requests"|"server_error"|"forbidden"|"user_error", …}}`.
+
+One thing checked and deliberately NOT claimed: the Responses API buys **no TPM headroom**.
+OpenAI: *"Even when using `previous_response_id`, all previous input tokens for responses in
+the chain are billed as input tokens."* Bite 17 already recorded that. This is about
+reasoning, not about quota.
+
+### What was built
+
+`src/agents/responses-transport.ts` — pure. Translation (`toResponsesTools`,
+`toResponsesInput`) and `ResponsesStreamReader`, a state machine fed one event at a time. No
+network, no config, no clock, so every path has a case for nothing: an error under a 200, a
+dropped reasoning item, a `done` event restating arguments already streamed.
+
+`src/agents/responses-gateway.ts` — the network half, same `AsyncGenerator<StreamChunk>`
+contract as `modalStream`, so the dispatcher, the stream handler and the cost accounting do not
+know which transport ran.
+
+`src/agents/gateway-shared.ts` — `sharedTokenBudget`, `estimateRequestTokens`,
+`parseRetryAfter`, `mapModalError`, extracted from `modal-gateway.ts`. The budget could not be
+duplicated: it is a rolling 60-second window over ONE deployment's quota, and two windows
+counting half the traffic each would pace neither — bite 31 with tokens instead of tool counts.
+Its own module rather than a mutual import, because the routing goes chat → responses and a
+`const` initialised at module load is what a cycle resolves to `undefined`.
+
+**Routing lives in `modalStream`, not in the dispatcher,** and that is a departure from this
+file's own header worth stating. Provider selection happens once, explicitly, at the dispatcher
+level — but this is not a provider. Same host, same key, same deployment, same bill; only the
+dialect differs, which is the same category of fact as "which spelling does this model want for
+the output cap". And the fallback *requires* it: only the gateway can try one dialect and then
+the other.
+
+`LLM_TRANSPORT` = `auto` | `chat` | `responses`, default **`auto`**.
+
+The default is the one real judgement call here. `chat` would have been the conservative
+choice and is wrong, because on this deployment the chat route is not merely different, it is
+**measurably degraded** — the six log lines above. `auto` tries `/v1/responses` and falls back
+to Chat Completions on a 404, remembering the refusal per model for the process, so a provider
+without the Responses API keeps today's behaviour at a cost of one wasted request. And
+`LLM_TRANSPORT=chat` is a one-variable rollback with no deploy, which is what makes the
+aggressive default affordable.
+
+**The fallback is legal only before the first chunk.** A generator that has already emitted
+cannot be replaced by another without the user seeing the answer twice, so `emitted` is
+checked, not assumed: a `ResponsesUnsupported` arriving late is re-thrown as the failure it
+then is. `ResponsesUnsupported` is deliberately NOT a `GatewayError` — a GatewayError is a
+real failure the dispatcher counts attempts against, and "this provider speaks the other
+dialect" is a routing fact.
+
+### The reasoning round-trip, and the fifth block type
+
+`ReasoningItemContentBlock` — `{type: "reasoning_item", item: unknown}` — joins
+`MessageContentBlock`. The stream handler collects the items per round
+(`StreamResult.reasoningItems`, empty on every other path), and the dispatcher pushes them onto
+`assistantBlocks` **before** the text and the tool calls.
+
+That order is not cosmetic. The API drops a reasoning item whose surrounding items no longer
+match the turn that produced it and reports it as `prefix_mismatch` — and the request still
+succeeds. Regrouping the turn by kind, which is the obvious tidy-up and which
+`toOpenAiMessages` is free to do, is exactly that mismatch, and its symptom is a model that
+appears not to think.
+
+`item` is opaque and never read. Under `store: false` its only readable part is
+`encrypted_content`, so anything that parses or rebuilds it discards the thinking while
+appearing to forward it. `toOpenAiMessages` **skips the block by name**, with the reason
+written down, rather than letting it fall off the end of an if-chain where the next reader
+cannot tell whether the omission was meant.
+
+**Bite 35's durability argument is re-made rather than inherited,** which is what bite 35 asks
+for. It rested on the compactor concerning itself with exactly three block types. The union is
+now five. For this block type the argument is different and stronger: `compactMessage` returns
+any message untouched unless `role === "user"`, and a reasoning item only ever sits on an
+assistant turn — it is never even inspected. `build-notes.test.ts`'s case is unchanged and
+still counts the compactor's three names; its comment now says where the fifth type argues its
+own case, so the two are not conflated.
+
+Trimming old reasoning items is the API's job, not ours, and that is documented rather than
+assumed: it removes the ineligible ones itself and reports each removal.
+
+**And the Anthropic path is guarded too**, which is the guard worth having even
+though it is unreachable. Content reaches that SDK untyped (`content: m.content as any` in
+`splitMessages`), so a block type it does not know is a 400 on the whole request rather than a
+field it ignores. Nothing can produce a reasoning item on that path today — only the Responses
+transport makes them, the provider is fixed for the length of a dispatch, and the repair loops
+build fresh messages — and that is exactly the situation bite 23 and bite 33 describe: guard
+every caller, not the obvious one. `stripReasoningItems` returns a string unchanged and a block
+array without one unchanged, so the common case allocates nothing.
+
+### Three corrections, in the shape the gateway already uses
+
+Each at most once, each remembered per model for the process, each triggered by the provider's
+own words rather than by its name — bite 16's rule.
+
+| refusal | correction |
+|---|---|
+| 404 / 400 naming the route | no Responses API here → fall back to chat for the process |
+| 400 about `include` | drop `include`, resend — reasoning will not survive the round-trip on this model |
+| 400 about the reasoning `summary` | drop `summary`, resend — reasoning still runs, the panel stays empty |
+
+The last two are explicitly NOT read as "no Responses API": falling back on them would abandon
+reasoning over a field we can simply drop. There is a case for each direction.
+
+A configured `MODAL_REASONING_EFFORT` of `"none"` is read here as "the default effort", because
+`none` is the Chat Completions escape hatch for models that refuse tools with reasoning and
+carrying it over would ask this transport to do the one thing it exists to avoid. `"off"` is
+still honoured.
+
+### Verification
+
+| check | result |
+|---|---|
+| `npx tsc --noEmit` | **0** |
+| `npx tsx scripts/responses-transport.test.ts` | **90 checks, 0 failed** |
+| `npm test` (redirected to a log) | **exit 0**, **5,254 `✔`**, reached `brain-snapshot.test.ts` |
+| `npm run build` | **exit 0**, `dist/index.js 1.76 MB` |
+
+**Canaries: 25 reverts, 25 red — but only after three holes in the new suite and two bad
+canaries were fixed.** Which is the point of running them, and bite 27 again, word for word:
+when a source assertion will not go red, suspect the assertion.
+
+| hole | why it stayed green |
+|---|---|
+| `.default("auto")` | `LLM_PROVIDER_MODE` in the same file already ends that way, so the bare regex matched the wrong variable. Now asserted as one line with the key. |
+| `include: ["reasoning.encrypted_content"]` | the `logger.warn` explaining the correction names the same string, so deleting the request field left a log message standing in for the code. Now asserted as the field. |
+| `done` arguments appended instead of replacing | the test stream never carried an `output_item.done` for the function call, so the branch that must REPLACE was never reached and a canary that doubled every argument passed. The event was added. |
+
+The two bad canaries were no-ops dressed as reorders (an unused binding, a `void 0;`). Rewritten
+to really buffer the text to the end of the turn and really move the reasoning item behind its
+call; both then went red on the order cases, which is what those cases are for.
+
+### Not done, and named
+
+- **No live request has been made.** Everything above is verified against the documentation and
+  against the parser; nothing here proves Azure answers this deployment's
+  `/v1/responses`. That costs a build, and it is the owner's money. The fallback is what makes
+  shipping it unverified defensible, not a substitute for the measurement.
+- **`MODAL_REASONING_EFFORT`'s live value could not be read back.** Railway returns variable
+  names only to a connected OAuth app, and it is set. If it is `off`, this whole transport
+  reasons at nothing and buys nothing — that is the one value to check after the deploy.
+- **`build_outcome` still records no transport and no model name**, so the next build cannot be
+  told apart from the last one by the row alone. The log line can. The drift bite 4 keeps
+  describing is exactly what an unrecorded model name allows, and CLAUDE.md's model table
+  carried `gpt-6-astra` at $10/$50 for days while production ran `gpt-6-sol` at $2/$10 for the
+  same reason.
+- **The three `check_page` naming leftovers** (`brain/snapshot.ts:320`,
+  `completion-audit.ts:697`, the `build_outcome.checkPage` field) are still user-visible.

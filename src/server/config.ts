@@ -188,6 +188,25 @@ const envSchema = z.object({
   MODAL_REASONING_EFFORT: z
     .enum(["off", "none", "low", "medium", "high", "max"])
     .default("low"),
+  // Which dialect of the OpenAI-compatible provider to speak.
+  //
+  //   "auto" (default) — try /v1/responses, and fall back to
+  //                      /v1/chat/completions for the rest of the process if
+  //                      the endpoint answers 404 for it.
+  //   "chat"           — only /v1/chat/completions. This is what the product
+  //                      did before 2026-12-12, and the one-variable rollback
+  //                      if the Responses transport misbehaves.
+  //   "responses"      — only /v1/responses, with no fallback, so a provider
+  //                      without it fails loudly instead of quietly dropping
+  //                      to the degraded path.
+  //
+  // The default is "auto" rather than "chat" because on this deployment the
+  // chat route is not merely different, it is measurably degraded: gpt-6-sol
+  // refuses function tools while any reasoning effort is in force, so the
+  // gateway has been pinning reasoning to "none" on every tool-carrying
+  // dispatch since 2026-12-06 (Railway logs). The provider's own refusal names
+  // /v1/responses as the remedy. See responses-gateway.ts.
+  LLM_TRANSPORT: z.enum(["auto", "chat", "responses"]).default("auto"),
   // Ceiling sent as `max_tokens` on the OpenAI-compatible path. It is a
   // PER-MODEL limit, not a preference: MiniMax M2.5 caps output at 8K while
   // Kimi K2.5 allows 16K, and asking for more than a model permits is either
