@@ -239,6 +239,16 @@ export function splitSystemPrompt(systemPrompt: string): string[] {
 }
 
 /** Convert our internal ChatMessage[] to Anthropic's messages + system param. */
+/** Message content with any opaque reasoning item removed. A string is
+ *  returned unchanged; so is a block array that holds none, so the common case
+ *  allocates nothing. */
+function stripReasoningItems(content: ChatMessage["content"]): ChatMessage["content"] {
+  if (typeof content === "string") return content;
+  return content.some((b) => b.type === "reasoning_item")
+    ? content.filter((b) => b.type !== "reasoning_item")
+    : content;
+}
+
 function splitMessages(messages: ChatMessage[]): {
   systemBlocks: Anthropic.TextBlockParam[] | undefined;
   anthropicMessages: Anthropic.MessageParam[];
@@ -260,7 +270,15 @@ function splitMessages(messages: ChatMessage[]): {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     anthropicMessages: rest.map((m) => ({
       role: m.role as "user" | "assistant",
-      content: m.content as any,
+      // reasoning_item blocks are stripped HERE as well as in
+      // toOpenAiMessages, and the second guard is the point: content goes to
+      // the SDK untyped (`as any`), so a block this API does not know is a 400
+      // on the whole request rather than a field it ignores. Nothing can
+      // produce one on this path today — only the Responses transport does,
+      // the provider is fixed for a dispatch, and the repair loops build
+      // fresh messages — so this is unreachable now and cheap, which is the
+      // trade bite 23 names: guard every caller, not the obvious one.
+      content: stripReasoningItems(m.content) as any,
     })),
   };
 }

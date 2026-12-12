@@ -491,7 +491,15 @@ function drain(events: unknown[]): { chunks: StreamChunk[]; reader: ResponsesStr
 
   // The type is opaque on purpose. A parsed or rebuilt item throws the
   // thinking away while appearing to forward it.
+  // The Anthropic path too, and that guard is the one worth having: content
+  // reaches that SDK untyped (`as any`), so a block it does not know is a 400
+  // on the whole request, not a field it ignores. Unreachable today — only the
+  // Responses transport makes these items and the provider is fixed for a
+  // dispatch — which is exactly when bite 23's rule applies: guard every
+  // caller, not the obvious one.
   const types = stripComments(src("src/agents/model-gateway.ts"));
+  ok("the Anthropic path strips the block before handing content to its SDK", /content: stripReasoningItems\(m\.content\) as any/.test(types));
+  ok("and a string or a block array without one is returned unchanged", /if \(typeof content === "string"\) return content;/.test(types));
   ok("the block carries the provider's object unexamined", /type: "reasoning_item"; item: unknown/.test(types));
   ok("and the union includes it", /ReasoningItemContentBlock/.test(types));
 }

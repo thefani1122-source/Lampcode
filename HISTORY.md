@@ -8494,6 +8494,15 @@ own case, so the two are not conflated.
 Trimming old reasoning items is the API's job, not ours, and that is documented rather than
 assumed: it removes the ineligible ones itself and reports each removal.
 
+**And the Anthropic path is guarded too**, which is the guard worth having even
+though it is unreachable. Content reaches that SDK untyped (`content: m.content as any` in
+`splitMessages`), so a block type it does not know is a 400 on the whole request rather than a
+field it ignores. Nothing can produce a reasoning item on that path today — only the Responses
+transport makes them, the provider is fixed for the length of a dispatch, and the repair loops
+build fresh messages — and that is exactly the situation bite 23 and bite 33 describe: guard
+every caller, not the obvious one. `stripReasoningItems` returns a string unchanged and a block
+array without one unchanged, so the common case allocates nothing.
+
 ### Three corrections, in the shape the gateway already uses
 
 Each at most once, each remembered per model for the process, each triggered by the provider's
