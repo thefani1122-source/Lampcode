@@ -227,6 +227,13 @@ function ok(name: string, got: unknown, want: unknown): void {
   // longer be out of reach, and the argument has to be re-made rather than
   // assumed. This is why the first case alone is not enough: that one proves
   // today's behaviour, this one notices the day it changes.
+  //
+  // Note the counts: this is about the three names the COMPACTOR handles, not
+  // about the size of MessageContentBlock, which grew to five on 2026-12-12
+  // when `reasoning_item` landed. That block type makes its own durability
+  // argument, in responses-transport.test.ts, and does not inherit this one —
+  // it rests on a different property (the compactor returns any non-user turn
+  // untouched, and a reasoning item only ever sits on an assistant turn).
   {
     const compactor = readFileSync("src/agents/context-compactor.ts", "utf8");
     const touched = new Set(

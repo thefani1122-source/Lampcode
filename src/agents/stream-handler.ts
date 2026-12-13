@@ -26,6 +26,11 @@ export interface StreamResult {
   outputTokens: number
   stopReason?: string | undefined
   toolCalls: Array<{ id: string; name: string; arguments: string }>
+  /** The provider's own reasoning objects from THIS round, in order, to be
+   *  replayed in the next request. Opaque and never read here. Always empty on
+   *  the Chat Completions and Anthropic paths, which produce no such items —
+   *  so the tool loop needs no knowledge of which transport ran. */
+  reasoningItems: unknown[]
   mcpToolCalls: Array<{ id: string; name: string; serverName: string; isError: boolean }>
   /** The model's turn as it originally wrote it — reasoning tags included —
    *  for the tool loop's conversation history. MiniMax's M-series requires the
@@ -81,6 +86,7 @@ export async function handleAgentStream(
   // caller (dispatcher.ts's tool loop) can execute them and continue the
   // conversation. Empty when tools weren't offered or none were called.
   const toolCalls: Array<{ id: string; name: string; arguments: string }> = []
+  const reasoningItems: unknown[] = []
 
   // MCP tool calls are already fully resolved (request + result) by the time
   // they reach us — nothing for the caller to execute, just observe.
@@ -369,6 +375,16 @@ export async function handleAgentStream(
       }
 
       switch (chunk.type) {
+        // The model's own reasoning object, for the next request. Deliberately
+        // NOT routed through the reasoning router above: that one splits
+        // readable thinking out of content for the user's panel, and this is
+        // an opaque (usually encrypted) blob with nothing to show. The
+        // READABLE half of the same item arrives separately as a "reasoning"
+        // chunk, so nothing is lost by keeping this silent.
+        case "reasoning_item":
+          if (chunk.reasoningItem !== undefined) reasoningItems.push(chunk.reasoningItem)
+          continue
+
         // Tool-call announced by the model (before execution)
         case "tool_call":
           if (chunk.toolCall) {
@@ -527,5 +543,5 @@ export async function handleAgentStream(
     // Emitting here too caused a duplicate event reaching the frontend.
   }
 
-  return { content: fullContent, historyText, inputTokens, cachedInputTokens, cacheFigureReported, cacheWriteTokens, outputTokens, stopReason, toolCalls, mcpToolCalls, pseudoToolNames: typedToolNames }
+  return { content: fullContent, historyText, inputTokens, cachedInputTokens, cacheFigureReported, cacheWriteTokens, outputTokens, stopReason, toolCalls, reasoningItems, mcpToolCalls, pseudoToolNames: typedToolNames }
 }

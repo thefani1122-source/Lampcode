@@ -69,6 +69,9 @@ recent one. If history is wanted, that is a table with a migration, not another 
 prompt → build.ts:runFastBuild()      orchestration, gates, repair loops
        → prompt-builder.ts            system prompt + conditional skills
        → dispatcher.ts → modal-gateway.ts   (OpenAI-compatible; name is historical)
+                         ├─ /v1/chat/completions   (its own body)
+                         └─ /v1/responses          responses-gateway.ts + responses-transport.ts
+                            chosen by LLM_TRANSPORT; shared budget/errors in gateway-shared.ts
        → e2b-service.ts               writes files, starts Vite :5173 / backend :3001
        → repair loops → completion audit → dead-code scan
 ```
@@ -205,6 +208,10 @@ LLM_API_KEY=<Foundry resource key, sent as Authorization: Bearer>
 LLM_MODEL_NAME=gpt-6-astra          # the DEPLOYMENT name, not the catalogue name
 LLM_MAX_OUTPUT_TOKENS=8000
 MODAL_REASONING_EFFORT=none      # "none" is NOT "off" — see bite #16
+# LLM_TRANSPORT=auto             # auto|chat|responses. Default auto: try /v1/responses
+                                 # (reasoning WITH tools), fall back to chat on a 404.
+                                 # "chat" is the rollback. On this transport a configured
+                                 # "none" is read as the default effort, not as off.
 # LLM_SMALL_MODEL_NAME=gpt-6-luna   # OPTIONAL, off by default — see below
 ```
 **`LLM_SMALL_MODEL_NAME` routes CLOSED QUESTIONS ONLY, and is off unless it is set.** Added
@@ -241,9 +248,22 @@ Microsoft's *reasoning* page is the authority and says the opposite:
 | `gpt-6-sol`, `gpt-6-luna`, `gpt-6.1-terra`, `gpt-5.6-*` | `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-astra`, `gpt-6.2-sol` |
 
 The left column needs **`reasoning_effort: "none"` on every request that carries `tools`** —
-which costs the planning quality reasoning would give, and is the price of this route. This
-harness is tool-calling from end to end, so the right column cannot run a build here at all,
-whatever their benchmarks say.
+which costs the planning quality reasoning would give, and was the price of this route until
+2026-12-12.
+
+**That price is no longer paid, because the other remedy the refusal names is now built.**
+`src/agents/responses-gateway.ts` speaks `/v1/responses`, where neither column refuses tools
+with reasoning, and `LLM_TRANSPORT` (default **`auto`**) chooses: try Responses, fall back to
+Chat Completions on a 404 and remember it for the process. So the right column can run a build
+here now, and the left column reasons while it calls tools. `LLM_TRANSPORT=chat` is the
+one-variable rollback, no deploy.
+
+**Why this mattered more than the table suggests.** `gpt-6-sol` is in the LEFT column and is
+what production runs — and Railway's logs carry *"Provider refused function tools with
+reasoning_effort — resending with 'none' and remembering it"* on 2026-12-06 (×2), 12-08 (×2),
+12-10 and 12-11. Six dispatches, six days: **every tool-carrying request this product has ever
+made reasoned at `none`**, and `MODAL_REASONING_EFFORT` could not change it because the pin is
+written from the provider's refusal, not from config. HISTORY, 2026-12-12, has the whole port.
 
 Getting this wrong costs three deploys, because the model reveals it one refusal at a time:
 first `max_tokens`, then tools-with-reasoning, then `none` itself. The gateway now answers the
@@ -284,11 +304,12 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
 
 ### Rules that cost days to learn — still true, provider-independent
 
-- **The gateway ALWAYS appends `/v1/chat/completions`** — `modal-gateway.ts:365` interpolates it
-  unconditionally, so `LLM_ENDPOINT_URL` must stop one level short or the suffix doubles. Azure's
-  OpenAI-compatible route is `{endpoint}/openai/v1/chat/completions`, so the variable ends at
-  `/openai`, no trailing slash. A wrong path can return an envelope with **HTTP 200**, which the
-  SSE parser reads as an empty reply and the logs blame on the model.
+- **The gateway appends the TRANSPORT'S path to `LLM_ENDPOINT_URL`** — `/v1/chat/completions`
+  or `/v1/responses` — so the variable must stop one level short or the suffix doubles. Azure's
+  OpenAI-compatible routes are `{endpoint}/openai/v1/chat/completions` and
+  `{endpoint}/openai/v1/responses`, so the variable ends at `/openai`, no trailing slash, and
+  the same value is correct for both. A wrong path can return an envelope with **HTTP 200**,
+  which the SSE parser reads as an empty reply and the logs blame on the model.
 - **`[stream] loop done: totalChunks=2` means ZERO events parsed** — the generator always emits
   its own trailing `usage`/`done`. Read that number first on an empty reply.
 - **A route can be probed with no credential.** A wrong path gives a malformed envelope; the
