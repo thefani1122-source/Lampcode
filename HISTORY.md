@@ -8561,3 +8561,45 @@ call; both then went red on the order cases, which is what those cases are for.
   same reason.
 - **The three `check_page` naming leftovers** (`brain/snapshot.ts:320`,
   `completion-audit.ts:697`, the `build_outcome.checkPage` field) are still user-visible.
+
+## `MODAL_REASONING_EFFORT` raised to `medium` on production — 2026-12-14
+
+The Responses transport shipped on 2026-12-13 (`e74d8d6`, deployment
+`c629e997`, SUCCESS). It removes the reason the effort had to stay at nothing:
+on `/v1/responses` neither Azure column refuses function tools while reasoning
+is in force, so the configured effort finally reaches a tool-carrying request
+instead of being overwritten by the provider's refusal pin.
+
+What was done, with the owner's instruction to accept the extra cost:
+
+- `MODAL_REASONING_EFFORT=medium` set on Railway `lampcode-api`, environment
+  `production`. The connector returned
+  `{"variableNames":["MODAL_REASONING_EFFORT"],"skippedDeploys":false}` — written,
+  and a redeploy was not skipped.
+- Redeploy `07c25e32-5bca-41ef-af00-62572cf62968`, same commit `e74d8d6`,
+  **SUCCESS** at 14:50:17Z. Boot log: the known provider-unaware
+  `ANTHROPIC_API_KEY` banner, `ENV CHECK` with DATABASE_URL / SUPABASE_URL /
+  SUPABASE_SERVICE_KEY / REDIS_URL / FRONTEND_ORIGIN all SET, Socket.IO Redis
+  adapter attached, six `[redis] connected`, `Server listening port 3000`,
+  `GET /health 200 16ms`, `replica 1: healthcheck succeeded`.
+
+**What this does NOT prove.** Railway returns variable NAMES only to a
+connected OAuth app (`valuesRedacted: true`), so the live value cannot be read
+back from here — the write is evidenced by the connector's own response and the
+redeploy it triggered, nothing more. And no live request has been made on the
+new transport, so three things stay unverified until a build runs:
+
+1. that Azure answers this deployment's `/v1/responses` at all (a 404 falls
+   back to chat and logs it, which is the designed outcome, not a failure);
+2. that `"Provider refused function tools with reasoning_effort"` stops
+   appearing — six occurrences across 2026-12-06 … 12-11 are the measurement
+   this whole port rests on;
+3. that the reasoning round-trip survives, which only
+   `"The provider discarded reasoning items from this request"` can say, with
+   its `input_transformations` reason.
+
+A build spends the owner's money, so it is not started unasked. `CLAUDE.md`'s
+2026-10-10 note ("`low` changed no verdict … leave it") was corrected rather
+than deleted: it was measured on the pre-Azure provider and on the chat
+transport, where a tool-carrying request is pinned to `none` regardless, so it
+never measured reasoning beside tools at all.
