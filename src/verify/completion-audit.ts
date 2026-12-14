@@ -1,4 +1,5 @@
 import { AgentDispatcher } from "../agents/dispatcher.js";
+import { clipHeadAndTail } from "../agents/tool-result-limit.js";
 import { config } from "../server/config.js";
 import { citations, quoteIsInCitedFile, symbolIsAbsentFromCitedFile } from "./corroborate.js";
 import { logger } from "../server/logger.js";
@@ -54,10 +55,19 @@ const MAX_CRITERIA = 36;
 const EXTRACT_COST_CEILING_USD = 0.15;
 const AUDIT_COST_CEILING_USD = 0.35;
 
-/** How much generated code the auditor is shown. Total across all files, and
- *  per file, so one 200 KB bundle cannot crowd out the other twenty files —
- *  breadth matters more than depth here, because the failure being hunted is a
- *  requirement with no implementation ANYWHERE. */
+/** How much generated code the auditor is shown. Total across all files, and a
+ *  FLOOR per file, so one 200 KB bundle cannot crowd out the other twenty
+ *  files — breadth matters more than depth here, because the failure being
+ *  hunted is a requirement with no implementation ANYWHERE.
+ *
+ *  `AUDIT_PER_FILE_BYTES` was a CEILING until 2026-12-14 and that was the bug.
+ *  Build 9275a67b wrote eight files; eight files cannot exhaust 90,000 bytes at
+ *  6,000 each, so the total budget was barely touched while the stylesheet was
+ *  cut at 6,000 anyway — and the audit reported R3 `unverified` with the note
+ *  *"The supplied CSS is truncated before any mobile layout rules can be
+ *  checked"*. A cap that bites while the budget it is protecting sits unspent
+ *  is not protecting anything. It is now the minimum each file is guaranteed;
+ *  what is actually spent is an even share of the budget still unclaimed. */
 const AUDIT_TOTAL_BYTES = 90_000;
 const AUDIT_PER_FILE_BYTES = 6_000;
 
@@ -541,24 +551,83 @@ export function formatCriteriaForUser(result: ExtractResult): string[] {
   return lines;
 }
 
-/** Assemble the code excerpt the auditor reads. Smaller files first, so a
- *  budget that runs out costs depth on the largest file rather than dropping
- *  whole small ones — a missing requirement is usually a missing small file. */
-export function formatFilesForAudit(files: Record<string, string>): string {
+/** What the auditor could NOT see. Carried out of the packing rather than left
+ *  as a word in the prompt, because "the CSS was truncated" was a sentence
+ *  inside a model's prose and nothing could query it — bite 25, in the audit
+ *  again. A verdict of `unverified` whose cause is OUR clip is a different
+ *  finding from one whose cause is missing code, and the row has to be able to
+ *  tell them apart. */
+export interface AuditExcerpt {
+  /** The prompt text. */
+  text: string;
+  /** Files shown in part, with how much of each. */
+  clipped: Array<{ path: string; shown: number; total: number }>;
+  /** Files the budget could not show at all. */
+  omitted: string[];
+}
+
+/**
+ * Assemble the code excerpt the auditor reads.
+ *
+ * Smaller files first, so a budget that runs out costs depth on the largest
+ * file rather than dropping whole small ones — a missing requirement is usually
+ * a missing small file.
+ *
+ * Two changes on 2026-12-14, both from one real `unverified` verdict:
+ *
+ * * **Each file gets an even share of what is LEFT**, floored at
+ *   `AUDIT_PER_FILE_BYTES`. With the files sorted smallest-first, the small
+ *   ones take their true size and hand the remainder on, so the few large files
+ *   at the end are shown far more than 6,000 bytes whenever the budget allows.
+ *   Breadth is still guaranteed: every file keeps at least the floor.
+ * * **Head AND tail, not head alone.** A stylesheet's `@media` rules, a
+ *   component's default export and a route file's handlers all sit at the END,
+ *   so a head-only slice systematically hides exactly the thing a "works on
+ *   mobile" requirement is about. `capToolResult` learned this on 2026-11-29;
+ *   the audit was still taking `slice(0, n)`.
+ */
+export function formatFilesForAudit(files: Record<string, string>): AuditExcerpt {
   const entries = Object.entries(files).sort((a, b) => a[1].length - b[1].length);
   const parts: string[] = [];
+  const clipped: AuditExcerpt["clipped"] = [];
+  const omitted: string[] = [];
   let budget = AUDIT_TOTAL_BYTES;
-  for (const [path, content] of entries) {
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (!entry) continue;
+    const [path, content] = entry;
     if (budget <= 0) {
-      parts.push(`--- ${path} (not shown, budget exhausted) ---`);
+      parts.push(`--- ${path} (NOT SHOWN AT ALL — the excerpt budget ran out) ---`);
+      omitted.push(path);
       continue;
     }
-    const slice = content.slice(0, Math.min(AUDIT_PER_FILE_BYTES, budget));
-    budget -= slice.length;
-    const truncated = slice.length < content.length ? "\n… (truncated)" : "";
-    parts.push(`--- ${path} ---\n${slice}${truncated}`);
+
+    // An even share of what is still unclaimed, never below the floor and never
+    // above what is left. `entries.length - i` is the files still to come,
+    // including this one.
+    const share = Math.floor(budget / (entries.length - i));
+    const allowance = Math.min(budget, Math.max(AUDIT_PER_FILE_BYTES, share));
+
+    if (content.length <= allowance) {
+      budget -= content.length;
+      parts.push(`--- ${path} ---\n${content}`);
+      continue;
+    }
+
+    const dropped = content.length - allowance;
+    const marker =
+      `\n\n[... ${dropped.toLocaleString()} of this file's ${content.length.toLocaleString()} ` +
+      `characters are NOT shown. The head and tail around this marker are. You cannot conclude ` +
+      `from this file that something is absent — if a requirement turns on code that could be ` +
+      `in the part you were not shown, the honest verdict is "unverified", naming this file. ...]\n\n`;
+    const shownText = clipHeadAndTail(content, allowance, marker);
+    budget -= allowance;
+    clipped.push({ path, shown: allowance, total: content.length });
+    parts.push(`--- ${path} (PARTIAL) ---\n${shownText}`);
   }
-  return parts.join("\n\n");
+
+  return { text: parts.join("\n\n"), clipped, omitted };
 }
 
 /**
@@ -689,6 +758,8 @@ export async function auditCompletion(opts: {
     return { criteria: [], verdicts: [], proven: 0, contradicted: 0, unverified: 0, costUsd: 0 };
   }
 
+  const excerpt = formatFilesForAudit(opts.files);
+
   const description = [
     "REQUIREMENTS TO CHECK",
     ...criteria.map((c) => `${c.id} [${c.kind}] ${c.text}`),
@@ -702,7 +773,28 @@ export async function auditCompletion(opts: {
     paths.join("\n"),
     "",
     "THE CODE",
-    formatFilesForAudit(opts.files),
+    excerpt.text,
+    // Said explicitly, because the alternative is the auditor guessing. A
+    // `contradicted` verdict means "this is not implemented anywhere", and a
+    // file it was shown in part cannot support that claim — only the code it
+    // actually read can. The marker inside each clipped file says the same
+    // thing at the point it matters; this line is the one a reader of the
+    // prompt sees first.
+    ...(excerpt.clipped.length > 0 || excerpt.omitted.length > 0
+      ? [
+          "",
+          "WHAT YOU WERE NOT SHOWN — READ THIS BEFORE WRITING ANY VERDICT",
+          ...excerpt.clipped.map(
+            (c) =>
+              `- ${c.path}: shown in part only (${c.shown.toLocaleString()} of ` +
+              `${c.total.toLocaleString()} characters, head and tail).`,
+          ),
+          ...excerpt.omitted.map((p) => `- ${p}: not shown at all.`),
+          "A requirement that turns on code in one of these files is \"unverified\", never",
+          "\"contradicted\". Name the file in your note so the gap is attributable to this",
+          "excerpt rather than to the build.",
+        ]
+      : []),
   ].join("\n");
 
   try {
@@ -720,11 +812,37 @@ export async function auditCompletion(opts: {
     // Contents, not just paths: a `contradicted` verdict is only accepted when
     // its quote is found in the file it cites, and that lookup needs the code.
     const verdicts = parseVerdicts(result.finalContent || result.content, criteria, opts.files);
-    return { criteria, verdicts, ...tallyVerdicts(verdicts), costUsd: result.costUsd };
+    if (excerpt.clipped.length > 0 || excerpt.omitted.length > 0) {
+      // At info, not warn: a clipped excerpt on a large project is the budget
+      // doing its job. It becomes a finding only beside an `unverified` verdict,
+      // which is why both are on the row rather than only in this line.
+      logger.info(
+        {
+          sessionId: opts.sessionId,
+          clipped: excerpt.clipped.map((c) => `${c.path} ${c.shown}/${c.total}`),
+          omitted: excerpt.omitted,
+          unverified: tallyVerdicts(verdicts).unverified,
+        },
+        "[audit] the auditor was not shown every file whole",
+      );
+    }
+    return {
+      criteria,
+      verdicts,
+      ...tallyVerdicts(verdicts),
+      costUsd: result.costUsd,
+      excerpt: { clipped: excerpt.clipped, omitted: excerpt.omitted },
+    };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     logger.warn({ sessionId: opts.sessionId, err: reason }, "[audit] audit dispatch failed");
-    return unverifiedAudit(criteria, "the audit could not run");
+    // The excerpt is carried here too. A dispatch that failed was still built
+    // from a clipped excerpt, and the next reader of the row should not have to
+    // guess which kind of blind spot they are looking at.
+    return {
+      ...unverifiedAudit(criteria, "the audit could not run"),
+      excerpt: { clipped: excerpt.clipped, omitted: excerpt.omitted },
+    };
   }
 }
 

@@ -106,6 +106,10 @@ ok(
 )
 
 // ── the card row: the thing the user actually reads ──────────────────────────
+// `real` is `TestFailureSummary | null` by construction — `summariseTestFailures`
+// may return null and these cases exercise exactly that. `assert.ok` narrows it
+// once, here, so every later use is the non-null shape the callers take.
+assert.ok(real)
 const card = buildChecksCard({
   checkPage: 'pass', checkTypes: 'pass', checkTests: 'fail', testFailure: real,
 })
@@ -130,7 +134,7 @@ ok(
 // ── the nudge: what the model is handed back at the break ────────────────────
 const objections = unfinishedGates(
   { checkPage: 'pass', checkTypes: 'pass', checkTests: 'fail', testFailure: real },
-  { wrote: true },
+  { wrote: true, pageApplies: true },
 )
 ok('a failing tests gate is still an objection', objections.some((g) => g.gate === 'tests'))
 const nudge = gateNudgeMessage(objections, undefined, 1, null, real) ?? ''
@@ -143,7 +147,10 @@ ok(
 ok(
   'a passing tests gate gets no test detail in the nudge',
   !(gateNudgeMessage(
-    unfinishedGates({ checkPage: 'fail', checkTypes: 'pass', checkTests: 'pass' }, { wrote: true }),
+    unfinishedGates(
+      { checkPage: 'fail', checkTypes: 'pass', checkTests: 'pass' },
+      { wrote: true, pageApplies: true },
+    ),
     undefined, 1, null, real,
   ) ?? '').includes('removes the last unit'),
 )

@@ -37,6 +37,28 @@ export const MIN_TOOL_RESULT_CHARS = 1_000;
 /** How much of the budget goes to the head; the rest goes to the tail. */
 const HEAD_SHARE = 0.6;
 
+/**
+ * Keep the head AND the tail of `value` inside `limit` characters, with
+ * `marker` naming the gap between them.
+ *
+ * The mechanism, separated from the wording on 2026-12-14 because a second
+ * caller needed it with a different sentence. `capToolResult` tells an agent to
+ * call the tool again; the completion audit cannot say that, because the
+ * auditor dispatch has NO tools and must be told instead that it may not
+ * conclude absence from what it was shown. One mechanism, two markers — a
+ * second hand-written head/tail slice is the kind where one copy gets the fix.
+ *
+ * `marker` is built from the exact dropped count by the caller and is paid for
+ * out of the budget, so the result never grows past `limit`.
+ */
+export function clipHeadAndTail(value: string, limit: number, marker: string): string {
+  if (value.length <= limit) return value;
+  const forContent = Math.max(0, limit - marker.length);
+  const head = Math.floor(forContent * HEAD_SHARE);
+  const tail = forContent - head;
+  return value.slice(0, head) + marker + (tail > 0 ? value.slice(value.length - tail) : "");
+}
+
 export function capToolResult(
   value: string,
   maxChars: number = DEFAULT_TOOL_RESULT_CHARS,
@@ -52,12 +74,7 @@ export function capToolResult(
     `The middle is not lost — call the tool again for the part you need, ` +
     `or use grep / code_intel to go straight to it. ...]\n\n`;
 
-  // The marker is paid for out of the budget, so the result never grows.
-  const forContent = Math.max(0, limit - marker.length);
-  const head = Math.floor(forContent * HEAD_SHARE);
-  const tail = forContent - head;
-
-  return value.slice(0, head) + marker + (tail > 0 ? value.slice(value.length - tail) : "");
+  return clipHeadAndTail(value, limit, marker);
 }
 
 /**

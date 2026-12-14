@@ -25,6 +25,7 @@ import {
   formatCriteriaForUser,
   formatAcceptanceCriteriaForBuild,
   formatFilesForAudit,
+  auditCompletion,
 } from "../src/verify/completion-audit.js";
 import type { AcceptanceCriterion } from "../src/db/schema.js";
 import { readFileSync } from "node:fs";
@@ -610,8 +611,10 @@ const excerpt = formatFilesForAudit({
   "src/App.tsx": "const App = () => null;",
   "src/lib/storage.ts": "localStorage.setItem('k','v');",
 });
-ok("formatFilesForAudit: every path is labelled", excerpt.includes("--- src/App.tsx ---") && excerpt.includes("--- src/lib/storage.ts ---"));
-ok("formatFilesForAudit: content is included", excerpt.includes("localStorage.setItem"));
+ok("formatFilesForAudit: every path is labelled", excerpt.text.includes("--- src/App.tsx ---") && excerpt.text.includes("--- src/lib/storage.ts ---"));
+ok("formatFilesForAudit: content is included", excerpt.text.includes("localStorage.setItem"));
+ok("formatFilesForAudit: nothing is reported clipped when everything fitted",
+  excerpt.clipped.length === 0 && excerpt.omitted.length === 0);
 
 // Breadth over depth: the failure being hunted is a requirement with no
 // implementation ANYWHERE, so a single huge file must not push the small ones
@@ -621,10 +624,52 @@ const withHuge = formatFilesForAudit({
   "src/small.ts": "export const KEEP = 1;",
 });
 ok("formatFilesForAudit: a small file survives next to a 400 KB one",
-  withHuge.includes("export const KEEP = 1;"));
-ok("formatFilesForAudit: the huge file is truncated, not dropped",
-  withHuge.includes("--- src/huge.ts ---") && withHuge.includes("(truncated)"));
-ok("formatFilesForAudit: total stays within budget", withHuge.length < 120_000);
+  withHuge.text.includes("export const KEEP = 1;"));
+ok("formatFilesForAudit: the huge file is shown in part, not dropped",
+  withHuge.text.includes("--- src/huge.ts (PARTIAL) ---"));
+ok("formatFilesForAudit: total stays within budget", withHuge.text.length < 120_000);
+
+// The clip is REPORTED, not only marked in the prose. Until 2026-12-14 the only
+// trace of a truncated file was the word "(truncated)" in the prompt and,
+// sometimes, a sentence inside the model's own note — neither of which a later
+// reader can query. An `unverified` verdict caused by OUR clip is a different
+// finding from one caused by missing code (bite 25).
+ok("formatFilesForAudit: a clipped file is reported with its real size",
+  withHuge.clipped.some((c) => c.path === "src/huge.ts" && c.total === 400_000 && c.shown < 400_000));
+
+// A head-only slice hides a stylesheet's @media rules, a component's default
+// export and a route file's handlers — all of which sit at the END. That is
+// exactly what build 9275a67b's R3 verdict was about. `capToolResult` learned
+// this on 2026-11-29; this function was still taking slice(0, n).
+const headAndTail = formatFilesForAudit({
+  "app/storefront.css": `.top{color:red}\n${"/* filler */\n".repeat(20_000)}@media (max-width:640px){.grid{display:block}}`,
+});
+ok("formatFilesForAudit: the head of a clipped file is shown",
+  headAndTail.text.includes(".top{color:red}"));
+ok("formatFilesForAudit: and so is the TAIL, where the media queries live",
+  headAndTail.text.includes("@media (max-width:640px)"));
+ok("formatFilesForAudit: the marker names the exact number of dropped characters",
+  /[\d,]+ of this file's [\d,]+ characters are NOT shown/.test(headAndTail.text));
+ok("formatFilesForAudit: and tells the auditor it may not conclude absence from it",
+  headAndTail.text.includes('the honest verdict is "unverified"'));
+
+// The per-file number is a FLOOR, not a ceiling. Eight files cannot exhaust
+// 90,000 bytes at 6,000 each, yet build 9275a67b's stylesheet was cut at 6,000
+// anyway while the budget it was protecting sat unspent.
+const eightFiles: Record<string, string> = { "app/storefront.css": "y".repeat(20_000) };
+for (let i = 0; i < 7; i++) eightFiles[`src/f${i}.ts`] = "z".repeat(1_000);
+const spread = formatFilesForAudit(eightFiles);
+ok("formatFilesForAudit: a 20 KB file among eight is shown WHOLE, not cut at 6 KB",
+  spread.clipped.length === 0 && spread.text.includes("y".repeat(20_000)));
+
+// And the budget is still a budget.
+const many: Record<string, string> = {};
+for (let i = 0; i < 40; i++) many[`src/big${i}.ts`] = "q".repeat(10_000);
+const packed = formatFilesForAudit(many);
+ok("formatFilesForAudit: forty 10 KB files still fit inside the total budget",
+  packed.text.length < 120_000);
+ok("formatFilesForAudit: and every one of them is still represented",
+  Object.keys(many).every((p) => packed.text.includes(`--- ${p}`)));
 
 // ── a fake is not proof ──────────────────────────────────────────────────────
 // MEASURED 2026-10-18, build bab33bcc. The model had replaced the API layer
@@ -782,6 +827,68 @@ ok("parseCriteria still works with no stats argument", parseCriteria('{"criteria
   ok("a capped result is non-empty", out.length > 0);
   ok("a capped result counts what it dropped", stats.dropped > 0);
   check("a capped result records no empty-reason", stats.noCriteriaReason, undefined);
+}
+
+
+// ── the auditor is TOLD what it was not shown, and the row records it ────────
+// Build 9275a67b's R3: "The supplied CSS is truncated before any mobile layout
+// rules can be checked." A correct, useful sentence that existed only inside a
+// model's prose. Two things had to change — the auditor must be told what a
+// clip means for a verdict, and the clip must land on the row (bite 25).
+{
+  const stub = (reply: string, throws = false) => {
+    const seen: { description?: string } = {};
+    const dispatcher = {
+      dispatch: async (o: { task: { description: string } }) => {
+        seen.description = o.task.description;
+        if (throws) throw new Error("provider is down");
+        return { content: reply, finalContent: reply, costUsd: 0.01 };
+      },
+    } as unknown as Parameters<typeof auditCompletion>[0]["dispatcher"];
+    return { dispatcher, seen };
+  };
+  const criteria: AcceptanceCriterion[] = [
+    { id: "R1", text: "the storefront works on a phone", kind: "visual" },
+  ];
+  const clean = '{"verdicts":[{"id":"R1","status":"unverified","evidence":"","note":"n"}]}';
+  const gates = { checkPage: "pass", checkTypes: "pass", checkTests: "pass" };
+  const common = { criteria, gates, sessionId: "s", userId: "u", projectId: "p", provider: "modal" as const };
+
+  const big = stub(clean);
+  const bigAudit = await auditCompletion({
+    ...common, dispatcher: big.dispatcher,
+    files: { "app/storefront.css": "a".repeat(200_000) },
+  });
+  ok("a clipped excerpt warns the auditor before it writes any verdict",
+    (big.seen.description ?? "").includes("WHAT YOU WERE NOT SHOWN"));
+  ok("…naming the file and how much of it was shown",
+    /app\/storefront\.css: shown in part only \([\d,]+ of [\d,]+ characters/.test(big.seen.description ?? ""));
+  ok("…and saying which verdict that forces",
+    (big.seen.description ?? "").includes('is "unverified", never'));
+  ok("and the clip is recorded on the audit, not only in the prompt",
+    bigAudit.excerpt?.clipped.some((c) => c.path === "app/storefront.css") === true);
+
+  const small = stub(clean);
+  const smallAudit = await auditCompletion({
+    ...common, dispatcher: small.dispatcher,
+    files: { "app/page.tsx": "export default function P() { return null }" },
+  });
+  ok("a complete excerpt carries no such warning",
+    !(small.seen.description ?? "").includes("WHAT YOU WERE NOT SHOWN"));
+  ok("and records an empty clip rather than nothing at all",
+    smallAudit.excerpt !== undefined
+    && smallAudit.excerpt.clipped.length === 0
+    && smallAudit.excerpt.omitted.length === 0);
+
+  const dead = stub(clean, true);
+  const deadAudit = await auditCompletion({
+    ...common, dispatcher: dead.dispatcher,
+    files: { "app/storefront.css": "a".repeat(200_000) },
+  });
+  ok("a failed dispatch is still every verdict unverified",
+    deadAudit.unverified === 1 && deadAudit.proven === 0);
+  ok("and still says which files it would have been blind to",
+    deadAudit.excerpt?.clipped.length === 1);
 }
 
 

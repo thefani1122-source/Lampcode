@@ -164,6 +164,21 @@ export type CompletionAudit = {
    *  not in `criteria` and therefore not in any tally above, so a non-zero
    *  value means `unverified === 0` describes only part of what was asked. */
   criteriaDropped?: number;
+  /** What the auditor was NOT shown, from the excerpt budget.
+   *
+   *  Added 2026-12-14. Build 9275a67b's R3 came back `unverified` with the note
+   *  *"The supplied CSS is truncated before any mobile layout rules can be
+   *  checked"* — a true and useful sentence that lived only inside a model's
+   *  prose, where nothing can query it. An `unverified` caused by OUR clip is a
+   *  different finding from one caused by missing code: the first is a budget
+   *  to raise, the second is a build to fix.
+   *
+   *  ABSENT means the field predates the build, not that nothing was clipped.
+   *  Present with two empty arrays means the auditor saw every file whole. */
+  excerpt?: {
+    clipped: Array<{ path: string; shown: number; total: number }>;
+    omitted: string[];
+  };
 };
 
 export type VerifyCheck = {

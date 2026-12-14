@@ -8695,3 +8695,79 @@ Plus two on the rewritten ordering case, both red.
 to COLLECT — an import error, a syntax error in a test file — may report zero tests and read as
 "there are no tests" rather than as a failure. Suspected from reading the code, **not measured**,
 and not touched by this change.
+
+## The completion audit judged requirements against files it had only seen the head of — 2026-12-14
+
+Same build, `9275a67b`. R1 and R2 came back `proven`; **R3 came back `unverified`** with this
+note:
+
+> The supplied CSS is truncated before any mobile layout rules can be checked, and the page check
+> predates later writes.
+
+That is a correct, useful sentence that existed only inside a model's prose, where nothing can
+query it — and the clip it describes was ours.
+
+### The mechanism, which is worse than "the budget ran out"
+
+`formatFilesForAudit` packed the excerpt with two numbers: `AUDIT_TOTAL_BYTES = 90_000` across
+all files and `AUDIT_PER_FILE_BYTES = 6_000` **per file, as a ceiling**. The comment justified
+the per-file number as breadth over depth — *"one 200 KB bundle cannot crowd out the other
+twenty files"* — which is sound when there are twenty files.
+
+That build wrote **eight**: `lib/products.ts`, `components/Shoe.tsx`, `app/page.tsx`,
+`components/Storefront.tsx`, `app/storefront.css`, `app/layout.tsx`, `lib/cart.ts`,
+`lib/cart.test.ts`. On a fresh build `allFiles` is exactly `filesToWrite`, so eight files at
+6,000 bytes each can spend at most 48,000 of a 90,000 budget. **The stylesheet was cut while the
+budget protecting it sat largely unspent.** A cap that bites while the thing it guards is unused
+is not guarding anything.
+
+And the clip was `content.slice(0, n)` — **head only**. A stylesheet's `@media` rules, a
+component's default export and a route file's handlers all sit at the END, so a head-only slice
+systematically hides exactly the code a "works on mobile" requirement turns on. `capToolResult`
+learned this on 2026-11-29 and its own header says so in as many words; the audit was still
+taking the head.
+
+### What changed
+
+* **`AUDIT_PER_FILE_BYTES` is a FLOOR, not a ceiling.** Each file is allowed the larger of the
+  floor and an even share of the budget still unclaimed (`budget / files remaining`, with the
+  files sorted smallest-first as before). Small files take their true size and hand the remainder
+  on, so the few large files at the end get far more than 6,000 bytes whenever there is room.
+  Breadth is unchanged: every file still keeps at least the floor.
+* **Head AND tail.** The mechanism was factored out of `capToolResult` into
+  `clipHeadAndTail(value, limit, marker)` rather than hand-written a second time — one mechanism,
+  two markers, because the wording must differ: `capToolResult` tells an agent to call the tool
+  again, and the auditor dispatch has **no tools**.
+* **The marker names the exact dropped count** and says what a clip means for a verdict: you may
+  not conclude absence from a file you were shown in part, and the honest verdict is `unverified`
+  naming the file.
+* **The prompt gains a `WHAT YOU WERE NOT SHOWN` block** listing every clipped and omitted file
+  with its real size. The per-file marker says it where it matters; this says it before the
+  auditor writes anything.
+* **The clip lands on the row.** `CompletionAudit.excerpt` carries `clipped[]` and `omitted[]`,
+  including on the failed-dispatch path, because an `unverified` caused by OUR clip is a budget to
+  raise and an `unverified` caused by missing code is a build to fix, and the row could not tell
+  them apart. Bite 25 in the audit again. ABSENT means the field predates the build; present with
+  two empty arrays means the auditor saw every file whole.
+
+### Verification
+
+`npm run typecheck` 0 (**both halves** — see the correction below). `npm test` **exit 0, 5,329 ✔**,
+reached `brain-snapshot.test.ts`. `npm run build` 0. **Seven canaries, seven red**: the per-file
+cap back to a ceiling, a head-only slice, a marker with no dropped count, the auditor no longer
+warned, the clip dropped from the success return, the clip dropped from the catch return, and the
+shared clipper losing its tail (which fails `tool-result-limit.test.ts` too, as it should).
+
+### A correction about the previous commit's own verification
+
+The tests-gate commit (`345f3d3`) says "typecheck 0". That was `npx tsc --noEmit -p
+tsconfig.json`, which covers `src/` only. `npm run typecheck` is `tsc --noEmit && tsc -p
+tsconfig.scripts.json`, and the second half was **red**: `scripts/test-failure.test.ts` passed
+`TestFailureSummary | null` where `| undefined` was wanted and called `unfinishedGates` without
+`pageApplies`. `tsx` does not typecheck, so the suite ran green over it. Fixed in this commit.
+**`npx tsc -p tsconfig.json` is not the project's typecheck** — run `npm run typecheck`.
+
+### Still open, from the same verdict
+
+R3's note also said *"the page check predates later writes"* while the row carries
+`staleCheckPage: 0`. Those two cannot both be true. Not investigated here.
