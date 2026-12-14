@@ -392,9 +392,22 @@ ok(
 // The nudge must sit on the "model is done" path. On the turns-exhausted or
 // cost-guard paths there are no rounds left to use, so nudging there would be
 // a request the loop cannot honour.
+//
+// This was a character window — `{0,2600}` between the two anchors — until
+// 2026-12-14, when forty lines of in-loop test run went in between and the case
+// went red on a change that kept every property it protects. The fifth time
+// this month a case pinned HOW instead of WHAT. The property is an ORDERING:
+// the nudge sits after the "the model asked for no tools" branch opens and
+// before the loop breaks, so no amount of code added in between moves it onto
+// the turns-exhausted or cost-guard paths.
+const notWantsToolsAt = dispatcher.indexOf("if (!wantsTools) {");
+const nudgeCallAt = dispatcher.indexOf("gateNudgeMessage(");
+const doneBreakAt = dispatcher.indexOf("break; // model is done");
 ok(
   "the nudge is reachable only where the model claims to be finished",
-  /if \(!wantsTools\) \{[\s\S]{0,2600}?gateNudgeMessage/.test(dispatcher),
+  notWantsToolsAt > -1
+    && nudgeCallAt > notWantsToolsAt
+    && doneBreakAt > nudgeCallAt,
 );
 
 // ── the module's own shape ───────────────────────────────────────────────────

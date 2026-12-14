@@ -1,5 +1,6 @@
 import type { Exchange } from "../verify/http-shape.js";
 import type { EmptyStateFinding, LayoutFinding, PageFailureSummary } from "../verify/page-failure.js";
+import type { TestFailureSummary } from "../verify/test-failure.js";
 import { randomUUID } from "node:crypto";
 import { describeTier } from "../mcp/tiers.js";
 import { logger } from "../server/logger.js";
@@ -1471,6 +1472,15 @@ export interface ToolExecutionContext {
          *  NOTE: this shape is declared three times — here, and twice in
          *  dispatcher.ts. `scripts/page-failure.test.ts` fails if they drift. */
         pageFailure?: PageFailureSummary | undefined;
+        /** WHICH tests failed, not just that they did. Added 2026-12-14 for
+         *  the reason above, in the other gate: build 9275a67b's whole account
+         *  of a failing suite was the words "some tests fail". Set by whatever
+         *  ran the suite, beside the verdict it decided, so the two cannot
+         *  disagree.
+         *
+         *  Declared three times with `pageFailure`, and kept in step by the
+         *  same case in `scripts/page-failure.test.ts`. */
+        testFailure?: TestFailureSummary | undefined;
         /** Layout notes from the same sweep. Advisory — they do NOT decide
          *  `checkPage` (see the comment on `ok` in render.ts) — but they must
          *  still reach the owner, or making them advisory would just delete

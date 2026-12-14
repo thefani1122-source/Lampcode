@@ -8603,3 +8603,95 @@ A build spends the owner's money, so it is not started unasked. `CLAUDE.md`'s
 than deleted: it was measured on the pre-Azure provider and on the chat
 transport, where a tool-carrying request is pinned to `none` regardless, so it
 never measured reasoning beside tools at all.
+
+## The tests gate could not say WHICH tests failed — 2026-12-14
+
+Found while reading the logs of build `9275a67b-5ed0-4a5a-933d-d4a304d68b6d` (the NIKI shoes
+site, 29 rounds, $1.02 of Azure credit, `page=pass types=pass tests=fail`). The receipt's tests
+row said, in full:
+
+    The tests pass — some tests fail
+
+No file, no test name, no message. `runTests` in `e2b-service.ts` had built
+`failures: Array<{ test, message }>` from vitest's JSON report with `summarizeFailure` already
+applied, and both `build.ts` call sites recorded only the status:
+
+    recorder.record({ type: "verification/result", gate: "tests",
+                      status: tests.outcome === "passed" ? "pass" : "fail" })
+
+Bite 32 in a fourth place, and bite 25's rule — an absence has to say why it is there, and a
+bare "fail" cannot say anything.
+
+**What it cost on that build, measured, not guessed.** The model ran
+`npx vitest run lib/cart.test.ts` itself, read a pass, and wrote *"The bag tests, type check,
+and production build pass"*. The server's project-wide `npx vitest run` read a fail. One build,
+two records, and nothing anywhere could tell which was right, because the only thing that could
+have was discarded.
+
+**And the second half, which was worse: the tool loop had no writer for `checkTests` at all.**
+`run_tests` was its only one and it was deleted on 2026-12-09 as a verdict tool — correct for
+the model, and nobody noticed it was also the recorder. A grep found three readers
+(`unfinished-gates.ts:146`, `dispatcher.ts:1327`, `dispatcher.ts:1518`) and no writer, so
+`unfinishedGates`' `checkTests === "fail"` branch and the gate emit beside it had been dead code
+for five days. A failing suite reached the receipt having never been shown to the thing that
+could fix it.
+
+### What was built
+
+`src/verify/test-failure.ts`, mirroring `page-failure.ts` field for field — the two are read in
+the same places by the same people and should not need two mental models. It declares its input
+**structurally** (`TestRunShape`) rather than importing `TestRunResult`, because `checks-card.ts`
+imports this module and the card is rebuilt from `build_outcome` jsonb in places with no sandbox
+(bite 9: importing `e2b-service.ts` outside the server process hangs). `TestRunResult` satisfies
+the shape and every call site checks it.
+
+* `summariseTestFailures` returns `null` for every outcome except `"failed"`. A pass, an empty
+  suite and a runner that could not start are each their own verdict, and a summary beside one of
+  them is the reconciliation bug `pageFailure` had to grow a guard for.
+* A failing run with an **empty** failure list still returns a summary, carrying a synthetic
+  `(not recorded)` entry. vitest counts `numFailedTests` from its own counters, so a hook that
+  threw or a worker that died fails the suite with no per-assertion detail — and "the gate failed
+  and we recorded no detail" is a finding about US that must not read like a clean run. Same
+  decision as `no-reason-recorded`.
+* `failedTests` comes from the run's counter, never from `entries.length`, so a cap can never
+  hide the scale. On the empty-detail case the two deliberately disagree.
+* `testFailure` is on `BuildOutcome`, on the card's tests row, in the `[build] honest-status`
+  line, and quoted verbatim in the gate nudge.
+* The tool loop now runs `npx vitest run` ONCE at the `break`, before the objections are
+  computed, guarded by `hasTestFiles` over the current file set so a build with no suite pays
+  nothing. `"unavailable"` records nothing: a gate that could not run is not a gate that passed.
+  The post-loop run stays the gate of record, because the model may write again after the nudge.
+
+### Two cases that pinned HOW instead of WHAT, both found by this change
+
+The fifth and sixth this month (bite 27's second half).
+
+* `unfinished-gates.test.ts` matched `if (!wantsTools) {[\s\S]{0,2600}?gateNudgeMessage` — a
+  character window. Forty lines of in-loop test run went in between and it went red on a change
+  that kept every property it protects. Rewritten as an ORDERING: the nudge call sits after the
+  no-tools branch opens and before `break; // model is done`.
+* `analysis-scope.test.ts` matched `freeFindings,\s*\)` — "and it is the LAST argument". A sixth
+  argument after it broke a case about whether the findings REACH the nudge at all.
+* `page-failure.test.ts`'s three-declaration window (`DECL_WINDOW = 1400`) was too short once
+  `testFailure` joined the longest block (1,762 chars) and simply matched nothing, which the
+  count case caught. Widened to 2,600 with a note saying a short window fails quietly.
+
+### Verification
+
+`npx tsc --noEmit` 0. `npm test` **exit 0, 5,312 ✔**, reached `brain-snapshot.test.ts`.
+`npm run build` 0 (1.76 MB). **Fifteen canaries, fifteen red** — the synthetic entry removed,
+`failedTests` taken from the list, a summary written for a passing run, `hasTestFiles` widened,
+the card row reverted to the three words, the nudge no longer quoting, the in-loop run disabled,
+an `"unavailable"` run allowed to become a verdict, the summary withheld from the nudge,
+`build.ts` no longer recording it, the reconcile guard removed, the honest-status line dropping
+the reason, the card not handed the summary, the dispatcher not given the callback, and
+`tools.ts` dropping the field from its copy of the shape.
+
+Plus two on the rewritten ordering case, both red.
+
+### Not fixed, named here so it is not re-discovered as new
+
+`parseVitestOutput` does `if (total === 0) return { outcome: "none", ... }`. A suite that fails
+to COLLECT — an import error, a syntax error in a test file — may report zero tests and read as
+"there are no tests" rather than as a failure. Suspected from reading the code, **not measured**,
+and not touched by this change.

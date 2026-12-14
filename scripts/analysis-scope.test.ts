@@ -223,8 +223,12 @@ console.log("\n— the nudge carries them —");
   // presence of a helper rather than its use (bite 27).
   ok("the dispatcher runs the free checks at the break",
     /deterministicObjection\(/.test(code), true);
+  // Was `freeFindings,\s*\)` — i.e. "and it is the LAST argument" — which went
+  // red on 2026-12-14 when `gateResults.testFailure` was appended after it. The
+  // property is that the findings REACH the nudge, not their position in the
+  // argument list, so match the argument itself inside the call.
   ok("…and hands the result to the nudge",
-    /gateNudgeMessage\([\s\S]{0,200}?freeFindings,\s*\)/.test(code), true);
+    /gateNudgeMessage\([\s\S]{0,400}?\bfreeFindings\b[\s\S]{0,200}?\n\s*\);/.test(code), true);
   ok("on the CURRENT file set, tombstones applied",
     /deterministicObjection\(\s*currentProjectFiles\(options\.projectFiles, generatedFiles, deletedFiles\)/.test(code),
     true);

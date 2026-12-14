@@ -189,6 +189,7 @@ export type VerifyReport = {
  * prompt changes were judged, on one build each.
  */
 import type { EmptyStateFinding, LayoutFinding, PageFailureSummary } from "../verify/page-failure.js";
+import type { TestFailureSummary } from "../verify/test-failure.js";
 import type { NoCriteriaReason } from "../verify/completion-audit.js";
 
 export type BuildOutcome = {
@@ -238,6 +239,20 @@ export type BuildOutcome = {
    *  before this field existed has none, so a reader must treat it as unknown
    *  rather than assume a clean page. */
   pageFailure?: PageFailureSummary;
+  /** WHICH tests failed, when the test gate did.
+   *
+   *  Added 2026-12-14 for exactly the reason `pageFailure` was, in the other
+   *  gate. Build 9275a67b finished `tests: "fail"` and the whole receipt said
+   *  "some tests fail" — no file, no test name, no message — while the model
+   *  had run the suite itself and reported a pass. `runTests` builds the list
+   *  (`parseVitestOutput` → `failures`), and both of its call sites recorded
+   *  the status and dropped it.
+   *
+   *  ABSENT means no detail was recorded, which is NOT the same as the tests
+   *  being fine: only `checkTests: "pass"` means that, and `"none"` means
+   *  there were no tests at all. Every row written before this field existed
+   *  has none. */
+  testFailure?: TestFailureSummary;
   /** Layout notes from the page sweep. Advisory: these do NOT decide
    *  `checkPage`. Until 2026-12-07 they did, and both of the commonest shapes
    *  a generated app has — a data table and a centred auth card — failed the
