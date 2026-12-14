@@ -964,6 +964,11 @@ export class AgentDispatcher {
         ...(routed.usedSmall ? { modelOverride: routed.model } : {}),
         messages, maxTokens, thinkingBudget,
         tools: roundTools,
+        // Telemetry only. The gateway records the transport, the model and the
+        // effort it ACTUALLY sent against this session (dispatch-record.ts), so
+        // a build can say what it ran on instead of being inferred from which
+        // warnings failed to appear.
+        sessionId,
       };
       // What the model was ACTUALLY offered this round. Three different models
       // have now returned zero tool calls with tools supposedly in the request,

@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { config } from "../server/config.js";
+import { recordDispatch } from "./dispatch-record.js";
 import { logger } from "../server/logger.js";
 
 // ── Model catalogue ───────────────────────────────────────────────────────────
@@ -133,6 +134,14 @@ export interface GatewayRequest {
   maxTokens?: number | undefined;
   thinkingBudget?: number | undefined;
   tools?: ToolDefinition[] | undefined;
+  /** Which build this dispatch belongs to, for `dispatch-record.ts`.
+   *
+   *  Telemetry only — nothing about the request body reads it. It is here
+   *  rather than threaded through the chunk contract because `modalStream`
+   *  deliberately hides which transport ran from its callers, and the facts
+   *  still have to reach `build_outcome`. Optional, so a caller that does not
+   *  have a session simply records nothing. */
+  sessionId?: string | undefined;
 }
 
 // Parsed chunk yielded to callers — same shape as before, stream-handler unchanged.
@@ -327,6 +336,23 @@ export class ModelGateway {
     const effectiveTimeout = overrideTimeoutMs ?? this.timeoutMs;
 
     logger.debug({ model }, "ModelGateway: Anthropic stream");
+
+    // Recorded so a build on this path says what it was. An ABSENT transport
+    // has to mean "not recorded", never "chat" — leaving the Anthropic path
+    // silent would make a build here indistinguishable from one the gateway
+    // never reached (bite 25, and the unknown-vs-none doctrine this whole
+    // codebase is built on).
+    recordDispatch(req.sessionId, {
+      transport: "anthropic",
+      model,
+      // Anthropic's extended thinking is a token BUDGET, not an effort string,
+      // so the field carries the shape it really has rather than a number
+      // pretending to be one of OpenAI's four words.
+      reasoningEffort: supportsThinking(model)
+        ? `thinking:${req.thinkingBudget ?? 4_000}`
+        : null,
+      withTools: (req.tools?.length ?? 0) > 0,
+    });
 
     // Extended thinking — enabled for models that support it.
     const thinkingParam: Anthropic.ThinkingConfigParam | undefined = supportsThinking(model)

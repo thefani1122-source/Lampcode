@@ -17,6 +17,7 @@
  */
 
 import { config } from "../server/config.js";
+import { recordDispatch } from "./dispatch-record.js";
 import { logger } from "../server/logger.js";
 import { GatewayError, type GatewayRequest, type StreamChunk } from "./model-gateway.js";
 // From gateway-shared, NOT from modal-gateway, even though that module
@@ -86,13 +87,33 @@ const NO_INCLUDE = new Set<string>();
  * offer and degrades by itself where a model has no summariser.
  */
 function reasoningBlock(modelName: string): Record<string, unknown> {
-  if (config.MODAL_REASONING_EFFORT === "off") return {};
-  // "none" is a Chat Completions escape hatch for models that refuse tools
-  // with reasoning. Sending it here would ask this transport to do the one
-  // thing it exists to avoid, so it is read as "the default effort".
-  const effort = config.MODAL_REASONING_EFFORT === "none" ? "medium" : config.MODAL_REASONING_EFFORT;
+  const effort = responsesReasoningEffort();
+  if (effort === null) return {};
   const summary = NO_REASONING_SUMMARY.has(modelName) ? {} : { summary: "auto" };
   return { reasoning: { effort, ...summary } };
+}
+
+/**
+ * The effort this transport will actually ask for, or `null` for "no reasoning
+ * field".
+ *
+ * Split out on 2026-12-14 so the value can be RECORDED, not only sent. It is
+ * not simply `config.MODAL_REASONING_EFFORT`: `"none"` is a Chat Completions
+ * escape hatch for models that refuse tools with reasoning, and sending it here
+ * would ask this transport to do the one thing it exists to avoid, so it is
+ * read as the default effort instead. A row that stored the configured value
+ * would therefore be wrong on exactly the deployment this was built for.
+ */
+export function responsesReasoningEffort(
+  /** The configured value. A parameter, defaulted from config, so the mapping
+   *  can be driven in a case: a suite that can only read whatever this
+   *  deployment happens to be set to cannot prove the mapping at all — the
+   *  `"none"` branch is unreachable from a process configured to anything
+   *  else, which is exactly the branch that matters. */
+  configured: string = config.MODAL_REASONING_EFFORT,
+): string | null {
+  if (configured === "off") return null;
+  return configured === "none" ? "medium" : configured;
 }
 
 export async function* responsesStream(
@@ -133,6 +154,21 @@ export async function* responsesStream(
     // thinking, and impossible to tell apart from a model that did not think.
     ...(NO_INCLUDE.has(modelName) ? {} : { include: ["reasoning.encrypted_content"] }),
   };
+
+  // Recorded before the request, from the body about to be sent. A dispatch
+  // that then fails still happened on this transport with this effort, and a
+  // build whose last round died is exactly the one somebody asks about.
+  const recordedEffort = responsesReasoningEffort();
+  recordDispatch(req.sessionId, {
+    transport: "responses",
+    model: modelName,
+    reasoningEffort: recordedEffort,
+    withTools: hasTools,
+  });
+  logger.info(
+    { sessionId: req.sessionId, transport: "responses", model: modelName, reasoningEffort: recordedEffort ?? "(none sent)", withTools: hasTools },
+    "[gateway] dispatching on /v1/responses",
+  );
 
   // Pace before the request, not after a 429 — the window is already spent by
   // the time one arrives. Shared with the Chat Completions path because the

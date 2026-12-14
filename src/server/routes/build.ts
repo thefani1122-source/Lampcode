@@ -104,6 +104,11 @@ import {
 import { tallyInteractions, formatInteractionsForUser } from "../../verify/interactions.js";
 import type { StorageSnapshot } from "../../verify/storage.js";
 import { allRoutesOk, routesToVisit, shouldRequireInitialContent, shouldRequireCollectionSurface, shouldRequireCoreJourney } from "../../verify/render.js";
+import {
+  clearDispatchRecord,
+  dispatchSummary,
+  dispatchSummaryLine,
+} from "../../agents/dispatch-record.js";
 import { summariseTestFailures, testFailureLine } from "../../verify/test-failure.js";
 import {
   pageFailureLine,
@@ -6159,6 +6164,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     await recorder.flush();
 
     const projected = projectOutcome(recorder.events());
+    const dispatchFacts = dispatchSummary(sessionId);
     const outcome: BuildOutcome = {
       // Fields the events cannot carry, kept from the draft.
       ...outcomeDraft,
@@ -6189,6 +6195,16 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       ...(stillStale.length > 0 ? { unverifiedGates: stillStale } : {}),
       ...(recorder.lostCount() > 0 ? { eventsLost: recorder.lostCount() } : {}),
       ...(auditRepair ? { auditRepair } : {}),
+      // What this build actually dispatched on. Read HERE, at the latest
+      // possible moment, rather than beside the loop's own fields in
+      // `outcomeDraft`: the completion audit, the repair loops and the review
+      // all dispatch after the loop ends, and a transport tally that stops at
+      // the loop would describe part of the build while reading like all of it.
+      //
+      // Absent means NOT RECORDED — no dispatch reached the gateway with this
+      // session id, or the record's session cap evicted it. It never means
+      // "no transport".
+      ...(dispatchFacts ? { dispatch: dispatchFacts } : {}),
     };
 
     // The REASON must follow the FOLD's verdict, not the draft's.
@@ -6391,9 +6407,17 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
         `auditUnavailable=${auditUnavailable}${auditUnavailableRecord ? `(${auditUnavailableRecord.reason})` : ""} ` +
         `hollowControls=${hollowControls} ` +
         `dataLayerFindings=${dataLayerFindings.length} stale=${stillStale.length} ` +
-        `postBuildOverran=${postBuildOverran} turnsExhausted=${result.turnsExhausted} budgetExhausted=${result.budgetExhausted}`,
+        `postBuildOverran=${postBuildOverran} turnsExhausted=${result.turnsExhausted} budgetExhausted=${result.budgetExhausted} ` +
+        // Which transport, which model, which effort. On build 9275a67b this
+        // had to be inferred from two warnings that did NOT appear in the logs.
+        `${dispatchSummaryLine(dispatchFacts)}`,
       );
     }
+
+    // The tallies are on the row now, so the process does not need to keep
+    // them. Best-effort by design: the record's own session cap is what covers
+    // a build that throws past this line.
+    clearDispatchRecord(sessionId);
 
     // Save memory from the final file set after preview/audit repairs.
     try {

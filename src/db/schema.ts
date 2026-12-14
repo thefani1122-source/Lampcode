@@ -505,6 +505,32 @@ export type BuildOutcome = {
     inputTokens: number; cachedInputTokens: number; hitRatio: number | null;
     compactions: number; rounds: number; unknownReason: string | null; note: string;
   };
+  /** What this build actually dispatched on: the transport, the model and the
+   *  reasoning effort that really left the building, tallied across every
+   *  dispatch including the audit, the repair loops and the review.
+   *
+   *  Added 2026-12-14 because build 9275a67b could not be asked a simple
+   *  question — did it reason, and on which transport? The only evidence was
+   *  two warnings that did NOT appear in the logs, and
+   *  `MODAL_REASONING_EFFORT` cannot be read back through the Railway
+   *  connector (names only, values redacted).
+   *
+   *  It records the EFFECTIVE value, not the configured one. Those differ by
+   *  design: on `/v1/chat/completions` a tool-carrying request to a model that
+   *  refused tools-with-reasoning is pinned to `none` from the provider's own
+   *  refusal, whatever the environment says, and on `/v1/responses` a
+   *  configured `"none"` is read as the default effort. `"(none sent)"` in
+   *  `reasoningEfforts` means no reasoning field was sent at all, which is not
+   *  `"none"` — bite 16 exists because those two were confused once.
+   *
+   *  ABSENT means not recorded, NOT "no transport". */
+  dispatch?: {
+    dispatches: number;
+    transports: Partial<Record<"chat" | "responses" | "anthropic", number>>;
+    models: Record<string, number>;
+    reasoningEfforts: Record<string, number>;
+    withTools: number;
+  };
   verification?: {
     api: { called: boolean; mismatches: number; endpointsMissed: number };
     authz: { called: boolean; openEndpoints: number; probed: number };

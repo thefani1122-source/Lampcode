@@ -8771,3 +8771,87 @@ tsconfig.scripts.json`, and the second half was **red**: `scripts/test-failure.t
 
 R3's note also said *"the page check predates later writes"* while the row carries
 `staleCheckPage: 0`. Those two cannot both be true. Not investigated here.
+
+## A build could not say which transport, model or reasoning effort it ran on — 2026-12-14
+
+The question asked of build `9275a67b` was the simplest one there is: did it reason, and on which
+transport? Everything available to answer it was an **absence**:
+
+| log filter | hits | what it was taken to mean |
+|---|---|---|
+| `"Provider refused"` | 0 | the chat transport's tools-with-reasoning pin never fired |
+| `"responses"` | 0 | the `/v1/responses` 404 fallback never fired |
+| `"discarded"` | 0 | the reasoning round-trip was never reported broken |
+| `"reasoning"` | ~40 | something reasoned |
+
+So the transport was inferred from two warnings that **did not appear**, which is the shape of
+reasoning bite 28 exists to stop. The inference was probably right, and it was only available
+because both fallbacks happen to log — a third path, or a quieter one, and there would have been
+nothing. `MODAL_REASONING_EFFORT` cannot be read back through the Railway connector either
+(names only, `valuesRedacted: true`), so the effort could not be stated at all. CLAUDE.md's own
+bite 16(b) says as much: *"the only proof of what a dispatch actually reasoned at is a live
+build's logs"* — and the logs did not say.
+
+### The thing that had to be recorded is the EFFECTIVE value
+
+Config and reality disagree **by design**, on both transports:
+
+* `/v1/chat/completions`: a tool-carrying request to a model in `FORCE_REASONING_NONE` is pinned
+  to `reasoning_effort: "none"` **from the provider's own 400**, whatever the environment says.
+  Production is set to `medium`; those requests carry `none`.
+* `/v1/responses`: a configured `"none"` is read as the default effort, because sending it would
+  ask this transport to do the one thing it exists to avoid.
+
+Only the gateway knows which won, which is why the record is taken where the request body is
+built and nowhere else.
+
+### `src/agents/dispatch-record.ts`
+
+Keyed by session, tallies rather than a list (a 40-round build makes 40+ dispatches and the
+question a reader asks is "did it ever fall back", which a count answers). No imports, like
+`token-budget.ts` beside it, so its cases load nothing.
+
+* `recordDispatch` is called from **all three** paths — chat, responses and Anthropic. An absent
+  transport must read as "not recorded", never as "chat", so the Anthropic path cannot be the one
+  that stays silent.
+* `null` effort is stored as `"(none sent)"`, kept apart from `"none"`. Bite 16 exists because
+  those two were confused once.
+* A dispatch with no session id is **dropped**, not pooled under a shared key: a tally on the
+  wrong build is worse than no tally, which is the whole complaint.
+* `dispatchSummary` returns a **copy** — the audit, the repair loops and the review all dispatch
+  after the loop ends, and a caller holding a summary must not have it change underneath.
+* `MAX_SESSIONS = 64` with oldest-first eviction, because `clearDispatchRecord` is best-effort
+  and a build that throws past its own cleanup must not leak a row for ever.
+
+`build_outcome.dispatch` carries the tallies, read at the **latest** possible moment rather than
+beside the loop's own fields in `outcomeDraft` — a tally that stopped at the loop would describe
+part of the build while reading like all of it. The `[build] honest-status` line carries them too,
+and `[gateway] dispatching on …` names the transport, model and effort once per dispatch.
+
+### Two source-pinned cases rewritten, the seventh and eighth this month
+
+* `responses-transport.test.ts` matched the literals `MODAL_REASONING_EFFORT === "none"` and
+  `"medium"` to prove the mapping. Both moved into `responsesReasoningEffort`, and the case went
+  red on a change that kept the property exactly. It is behavioural now — and note that a
+  source-reading case there could **never** have exercised that branch, because production is
+  `medium`: the suite was checking that two strings existed in a file.
+* My own first draft of `dispatch-record.test.ts` had three holes its canaries found: a window
+  match on `sessionId` that the logger call a few lines below satisfied, an effort-precedence
+  case that used a value where the ordering did not matter, and a sessionless-dispatch case that
+  could not see pooling under a key it had to guess. Fixed with index arithmetic, an `off` case,
+  and a test-only `recordedSessionCount()`.
+
+Two small exports exist for testability and are documented as such: `noteToolReasoningRefusal`
+(the single writer of `FORCE_REASONING_NONE`, which is otherwise only reachable from a live 400)
+and the `configured` parameter on both effort functions.
+
+### Verification
+
+`npm run typecheck` 0 (both halves). `npm test` **exit 0, 5,373 ✔**, reached
+`brain-snapshot.test.ts`. `npm run build` 0. **Nineteen canaries, nineteen red** across the three
+recording paths, the effort precedence, the row, the log line, the cleanup, the copy, the session
+cap, the sessionless drop, the no-imports rule and the `none`→`medium` mapping.
+
+**Not yet measured:** no build has run since this shipped, so the first row carrying `dispatch`
+is still to come. What it will settle, finally, is whether production reasons at `medium` on
+`/v1/responses` — the reading CLAUDE.md records as "not taken yet".

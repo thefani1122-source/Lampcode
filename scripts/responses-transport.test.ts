@@ -21,7 +21,12 @@ import {
   toResponsesInput,
   toResponsesTools,
 } from "../src/agents/responses-transport.js";
-import { looksLikeNoResponsesApi, rejectsInclude, rejectsReasoningSummary } from "../src/agents/responses-gateway.js";
+import {
+  looksLikeNoResponsesApi,
+  rejectsInclude,
+  rejectsReasoningSummary,
+  responsesReasoningEffort,
+} from "../src/agents/responses-gateway.js";
 import { transportFor } from "../src/agents/modal-gateway.js";
 import { GatewayError, type ChatMessage, type StreamChunk } from "../src/agents/model-gateway.js";
 
@@ -392,16 +397,23 @@ function drain(events: unknown[]): { chunks: StreamChunk[]; reader: ResponsesStr
 
 // ── 10. "none" is not asked for on the transport that exists to avoid it ──
 {
-  const gateway = stripComments(src("src/agents/responses-gateway.ts"));
-  // MODAL_REASONING_EFFORT is "none" on this deployment, because that is the
-  // only value `gpt-6-sol` accepts WITH tools on the other transport. Carrying
-  // it here would ask this transport to do the one thing it exists to avoid,
-  // so it is read as "the default effort" instead.
+  // A configured "none" is the only value `gpt-6-sol` accepts WITH tools on the
+  // OTHER transport, so a deployment can legitimately carry it. Carrying it
+  // here would ask this transport to do the one thing it exists to avoid, so it
+  // is read as "the default effort" instead.
+  //
+  // Driven behaviourally since 2026-12-14. This matched the two source literals
+  // `MODAL_REASONING_EFFORT === "none"` and `"medium"` until the mapping moved
+  // into `responsesReasoningEffort`, which takes the configured value as a
+  // parameter so this branch can be reached at all — and the case went red on a
+  // change that kept the property exactly. (Production is `medium` now, which
+  // means a source-reading case here could never have exercised the branch.)
   ok(
     "a configured \"none\" does not turn reasoning off here",
-    /MODAL_REASONING_EFFORT === "none"/.test(gateway) && /"medium"/.test(gateway),
+    responsesReasoningEffort("none") === "medium",
   );
-  ok("while \"off\" is still honoured", /=== "off"/.test(gateway) && /return \{\}/.test(gateway));
+  ok("while \"off\" is still honoured", responsesReasoningEffort("off") === null);
+  ok("and any real effort is passed through as itself", responsesReasoningEffort("high") === "high");
 }
 
 // ── 11. The fallback, and the one thing that makes it safe ────────────────
