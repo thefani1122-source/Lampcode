@@ -8855,3 +8855,108 @@ cap, the sessionless drop, the no-imports rule and the `none`→`medium` mapping
 **Not yet measured:** no build has run since this shipped, so the first row carrying `dispatch`
 is still to come. What it will settle, finally, is whether production reasons at `medium` on
 `/v1/responses` — the reading CLAUDE.md records as "not taken yet".
+
+## 2026-12-14 — `src/index.tsx` was being INVENTED on every parse, and repaired four times on a Next.js build
+
+**The symptom.** Build `9275a67b` is a Next.js project. Its log carries four copies of
+`[e2b] generated entry point dropped the stylesheet import — re-added filename="src/index.tsx"`
+— at 15:43:10, 15:43:13, 15:44:10 and 15:44:19. The model never wrote that file, and the
+prompt forbids it from writing it on Next.js (`prompt-builder.ts:275`, `:1592`, `:1688`,
+`:2690` all say so in different words).
+
+**The cause, read out of source, not guessed.** `file-parser.ts:309-312` ended
+`parseFilesFromContent` with an unconditional injection — if the parse did not contain
+`src/index.tsx`, one was added from `DEFAULT_INDEX_TSX`, commented *"ensure Sandpack required
+files exist"*. Three things made that worse than it sounds:
+
+* **The injected copy was deliberately broken.** `DEFAULT_INDEX_TSX` is `template.ts`'s own
+  `INDEX_TSX` **minus its `import './styles.css'` line**. So on React the parser overwrote the
+  template's working entry point with a worse one, and `patchEntryStylesheet` then re-added the
+  line the parser had just removed. On Next.js the repaired import points at a `src/styles.css`
+  that template does not have at all — `template-nextjs-ubuntu.ts:232` writes
+  `app/globals.css`, and the string `src/styles.css` does not occur in that file.
+* **Twenty callers, one guard.** `parseFilesFromContent` is called 19 times in `build.ts` and
+  once in `stream-handler.ts:520`. Exactly ONE of them filtered the path back out —
+  `build.ts:2616`, `if (fullstackFramework !== "react")` — on the FIRST parse only. Every
+  repair loop (syntax, orphan, wiring, type-check, audit) parsed its reply through the same
+  function and was handed the file again. Bite 23, word for word: guard every caller, not the
+  obvious one. Four repair dispatches, four warnings.
+* **Nothing needed it.** Sandpack is dead; the only surviving mentions of it in `src/` are
+  comments in `e2b-service.ts:2872` and `syntax-check.ts:27`. Both templates write their own
+  entry point — `template.ts:334` writes `/home/user/app/src/index.tsx` from `INDEX_TSX`,
+  stylesheet import included.
+
+**What was NOT damage, checked and not claimed.** `detectFrameworkFromFiles` tests Next.js
+signals (a `next.config.*` in any extension, route-group layouts and pages, a Route Handler,
+the `next` dependency) **before** falling back to `"react"`, so the stray file does not flip a
+Next.js project's framework on its next edit. That was the obvious second-order fear and it is
+unfounded.
+
+**The fix, four changes.**
+
+1. `file-parser.ts` — the injection is deleted and `DEFAULT_INDEX_TSX` with it (now unused).
+   The note left behind records that the comment one line above it, about deliberately NOT
+   injecting a placeholder `src/App.tsx`, had already written the right rule and simply not
+   applied it to the next statement.
+2. `file-parser.ts` — `validateSandpackFiles` no longer asserts `Missing src/index.tsx`. With
+   the injection gone that assertion would newly tell a user their intact project is missing a
+   file the sandbox has had all along. **The two assertions beside it (`src/App.tsx`,
+   `package.json`) are template-owned too and were deliberately left alone** — nothing in this
+   change affects what they report, and their only call site is already limited to non-agentic,
+   non-fullstack, no-existing-code builds.
+3. `e2b-service.ts` — `patchEntryStylesheet` takes a **required** `framework:
+   FullstackFramework` and returns immediately unless it is `"react"`. Required rather than
+   defaulted so a new caller has to say; the four filenames it looks at are Vite entry points
+   and nothing else. Both call sites pass it.
+4. `e2b-service.ts` — `writeFilesToSandbox` reads `await resolveFramework(projectId)` instead
+   of `sandboxFrameworks.get(projectId) ?? "react"`. That Map is empty after every restart of
+   this process while the sandbox keeps running and is later resumed (bite 32), so the raw read
+   hands a Next.js project the word "react" — and as of change 3 that word decides whether a
+   file gets edited. A guard is only as safe as the check behind it (bite 28), so the check had
+   to go to Redis. **Seven other raw `?? "react"` reads remain in that file and were NOT
+   touched**: nothing in this change makes them decide anything new.
+
+**And one consumer the injection had been silently satisfying.**
+`findMissingFullstackFiles` listed `src/index.tsx` on all three **python** required lists (the
+node lists have never had it). Left alone, removing the injection would have made a python
+fullstack build whose model omitted the entry point report it missing, pay for a focused retry
+dispatch, and then emit `build:warning` — *"Some files could not be generated: src/index.tsx"* —
+about a file the template had already written to the sandbox. It is off all three lists now,
+for the same reason it came off the validator. `src/App.tsx` stays on them: the template writes
+that one too, but the model must replace it to build anything at all.
+
+**Measurement.** `scripts/entry-point-injection.test.ts`, 36 cases, both behavioural and
+source. The behavioural half runs the real parser: a Next.js reply yields its own two files and
+**nothing else**, a reply that DID write the entry point still yields it with the model's own
+content, and a reply with no fences yields nothing (the injection's worst property was
+manufacturing a file out of an empty reply). The source half pins the framework parameter at
+both call sites, the early return, `resolveFramework`, build.ts's now-deleted filter, and — the
+premise of the whole change — that `template.ts`'s `INDEX_TSX` still carries
+`import './styles.css'` and that the Next.js template has `app/globals.css`, no
+`src/styles.css` and no `src/index.tsx`. If either premise stops holding this suite is what
+says so.
+
+Comment stripping is **line by line** with an end-of-file survival anchor per file, not a size
+ratio (bite 27, second half).
+
+**Canaries: ten reverts, ten red.** Injection restored (6 red); framework early-return removed;
+`resolveFramework` reverted to the raw fallback; the validator assertion re-added; the python
+lists demanding it again; one call site losing the framework argument; the parameter defaulted
+instead of required; build.ts's dead filter restored; the template's `INDEX_TSX` losing its
+stylesheet import; and the stripper swapped for the block-comment form that eats `build.ts`.
+
+`npm run typecheck` 0 on both halves. `npm test` **exit 0, 5,410 ✔**, reaching
+`brain-snapshot.test.ts`. `npm run build` 0, 1.77 MB.
+
+**Still open, not fixed here.**
+
+* The prompt contradicts itself about this file on React/Vite: `prompt-builder.ts:280` lists
+  `src/index.tsx` among the files React/Vite's template **owns** ("do not plan files owned by
+  the selected runtime template"), while `:1180` instructs the model to emit
+  ` ```filename:src/index.tsx ` as item 8 of its file list. Both are live text in the same
+  prompt. Bite 4, unresolved — not touched because deciding which one is right is a product
+  call about whether the model may wrap the app in providers at the entry point, which is
+  exactly what `patchEntryStylesheet`'s own docstring says it must be able to do.
+* The seven remaining `sandboxFrameworks.get(projectId) ?? "react"` reads in
+  `e2b-service.ts`.
+* `validateSandpackFiles`'s two surviving template-owned assertions.

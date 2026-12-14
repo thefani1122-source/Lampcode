@@ -2608,13 +2608,15 @@ export async function runFastBuild(
       }
     }
 
-    // For Next.js/TanStack builds, strip the React boilerplate that
-    // parseFilesFromContent auto-injects for Sandpack. These files are
-    // meaningless in a Next.js/TanStack project and would be written to the
-    // E2B sandbox unnecessarily (src/index.tsx confuses the project structure).
-    if (fullstackFramework !== "react") {
-      parsedFiles = parsedFiles.filter((f) => f.path !== "src/index.tsx");
-    }
+    // The filter that used to live here is gone, because what it filtered is
+    // gone: `parseFilesFromContent` no longer injects `src/index.tsx` (see the
+    // long note there). It was the ONLY guard, on the FIRST of twenty parses,
+    // so every repair loop was handed the file anyway — which is how a Next.js
+    // build ended up with four stylesheet-repair warnings for a file nobody
+    // wrote. A model that writes `src/index.tsx` on a Next.js project despite
+    // the prompt forbidding it still gets that file written; that is its own
+    // output, not something invented here, and `patchEntryStylesheet` now
+    // declines to touch it on a framework where it is not an entry point.
 
     // ── Drop files the model emitted with no actual content ─────────────────
     // A real build ("counter app with login") produced 13 files of which 5 were
