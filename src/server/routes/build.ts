@@ -2229,10 +2229,21 @@ export async function runFastBuild(
     //
     // Attach only user servers relevant to this prompt; internal web tools are
     // shared local tools for both gateways.
-    const { kept: relevantUserMcp, dropped: droppedMcp } = serversForPrompt(prompt, userMcpServers);
-    if (droppedMcp.length > 0) {
+    // The build's SHAPE is passed, not just the prompt. A prompt names the
+    // product ("ik watches ka ecomm store"), never the infrastructure, so asking
+    // it whether a database is in play drops Supabase on exactly the builds that
+    // need it — measured 2026-12-15 on build 320fe9cc, where all eleven
+    // connected servers were dropped on a fullstack e-commerce build. The gate
+    // was working as written; it was reading the wrong thing.
+    const { kept: relevantUserMcp, dropped: droppedMcp, reasons: mcpKeepReasons } =
+      serversForPrompt(prompt, userMcpServers, {
+        fullstack: isFullstackBuild,
+        databaseAccess: databaseSetupState,
+      });
+    if (droppedMcp.length > 0 || relevantUserMcp.length > 0) {
       console.log(
-        `[build] mcp relevance project=${projectId} kept=[${relevantUserMcp.map((s) => s.slug).join(",")}] ` +
+        `[build] mcp relevance project=${projectId} ` +
+        `kept=[${relevantUserMcp.map((s) => `${s.slug}:${mcpKeepReasons[s.slug] ?? "?"}`).join(",")}] ` +
         `dropped=[${droppedMcp.join(",")}]`,
       );
     }
@@ -4261,7 +4272,20 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       const schemaSql = allFiles["src/db/schema.sql"];
       if (schemaSql && schemaSql.trim()) {
         const auth = await getUserSupabaseMcpAuth(userId).catch(() => null);
-        if (auth) {
+        if (auth?.problem) {
+          // Supabase answered, and what it answered was that this credential is
+          // no longer good (`category: http_401`, measured on build 320fe9cc).
+          // Applying anyway reaches `applySupabaseSchema`'s own refusal, which
+          // blames the project selection — so the user is told to choose a
+          // project they already chose, while the real cause sits in a log.
+          // Stop here and record the sentence that names it.
+          schemaApply = { ran: false, ok: false, error: auth.problem };
+          server?.emitToRoom(sessionId, "build:preview_log", {
+            sessionId,
+            line: `⚠️ Tables were not created. ${auth.problem}`,
+          });
+          console.log(`[build] schema apply session=${sessionId} ran=false reason=auth-problem`);
+        } else if (auth) {
           server?.emitToRoom(sessionId, "build:preview_log", {
             sessionId,
             line: "Applying schema to your Supabase project…",

@@ -10,7 +10,7 @@ import { requireAuth } from "../../auth/middleware.js";
 import { AppError } from "../middleware/error-handler.js";
 import { encrypt, decrypt } from "../env-crypto.js";
 import { logger } from "../logger.js";
-import { listSupabaseMcpTools, fetchSupabaseProjectCreds, resolveSupabaseProjectRef, projectRefProblem } from "../../mcp/supabase-mcp.js";
+import { listSupabaseMcpTools, fetchSupabaseProjectCreds, resolveSupabaseProjectRef, projectRefProblem, supabaseCredentialExpired } from "../../mcp/supabase-mcp.js";
 import { getProvider } from "../../mcp/providers/index.js";
 import { getMcpProvider, resolveServerUrl } from "../../mcp/registry.js";
 import { resolveCustomMcpAuth, resolveMcpAuth, safeRemoteUrl } from "../../mcp/connection.js";
@@ -904,9 +904,25 @@ export async function getConnectedServicesSummary(userId: string): Promise<Conne
   return out;
 }
 
+/**
+ * `problem` is the sentence `projectRefProblem` produced, returned rather than
+ * only logged.
+ *
+ * BITE 25, found again 2026-12-15 on build 320fe9cc. This function computed the
+ * right sentence — "your Supabase authorisation has expired, reconnecting is
+ * the only thing that fixes it" — and handed it to `logger.warn` and to nobody
+ * else, so the product knew the cause and the user did not. On a 401 it then
+ * returned a TRUTHY auth with no projectRef, the caller went ahead and applied
+ * a schema, and the refusal the user finally saw blamed the project selection
+ * instead of the dead token. If you write a reason to a log, ask what reads the
+ * log: nothing did.
+ *
+ * Optional, so every existing caller is unaffected; a caller that wants to say
+ * something to the user reads it.
+ */
 export async function getUserSupabaseMcpAuth(
   userId: string,
-): Promise<{ accessToken: string; projectRef?: string } | null> {
+): Promise<{ accessToken: string; projectRef?: string; problem?: string } | null> {
   const mcpRows = await db.select().from(userMcpConnections).where(and(
     eq(userMcpConnections.userId, userId), eq(userMcpConnections.providerSlug, "supabase"),
   )).limit(1);
@@ -959,7 +975,13 @@ export async function getUserSupabaseMcpAuth(
         if (resolved) {
           // Said out loud, with what to do about it. The alternative is the
           // raw ZodError that reached a user's build receipt.
-          logger.warn({ userId, kind: resolved.kind, problem: projectRefProblem(resolved) }, "[mcp] Supabase is connected but no project could be settled on");
+          const problem = projectRefProblem(resolved);
+          logger.warn(
+            { userId, kind: resolved.kind, expired: supabaseCredentialExpired(resolved), problem },
+            "[mcp] Supabase is connected but no project could be settled on",
+          );
+          // Returned, not just logged — see this function's docstring.
+          if (problem) return { accessToken: token, problem };
         }
         return { accessToken: token };
       }

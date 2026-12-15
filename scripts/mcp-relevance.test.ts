@@ -81,6 +81,116 @@ check(
 // real word in a package.json conversation and means nothing about deploying.
 ok("'prepublished' does not count as publish", !keptSlugs("the prepublished draft").includes("vercel"));
 
+// ── the build's SHAPE, which does not read the prompt at all ─────────────────
+//
+// Build 320fe9cc, 2026-12-15. Prompt: "mujhe ik watches ka ecomm store bana k
+// do". Log: `kept=[] dropped=[railway,sentry,linear,google-stitch,n8n,vercel,
+// framer,cloudflare,notion,github,supabase]`. Eleven connected servers dropped
+// on a fullstack e-commerce build, Supabase among them, and the model then had
+// no database tools for the thing it was building.
+//
+// Note what this is NOT. It is not a Hinglish-vocabulary bug: an English prompt
+// saying "build me a watch store" mentions a database exactly as little. A user
+// names the product; the build knows the infrastructure. So the keep must come
+// from the build, and these cases are written against prompts in BOTH forms so
+// neither can be fixed by widening a word list.
+
+const SUPA = [srv("supabase"), srv("vercel"), srv("github")];
+const FULLSTACK = { fullstack: true, databaseAccess: "user-connected" };
+const shapeKept = (p: string, shape = FULLSTACK) =>
+  serversForPrompt(p, SUPA, shape).kept.map((s) => (s as { slug: string }).slug).sort();
+
+check(
+  "the exact regression: a Hinglish ecomm build keeps supabase",
+  shapeKept("mujhe ik watches ka ecomm store bana k do"),
+  ["supabase"],
+);
+check(
+  "and the English form of the same prompt keeps it too",
+  shapeKept("build me a watches ecommerce store"),
+  ["supabase"],
+);
+check(
+  "a prompt that mentions no infrastructure at all still keeps it",
+  shapeKept("make a nice landing page with three sections"),
+  ["supabase"],
+);
+
+// Narrowness, in both directions. Shape keeps the database category and
+// NOTHING else — deploy_app is a native tool holding the Vercel token, so
+// dropping the Vercel MCP server costs the build nothing.
+ok(
+  "shape does not keep deploy servers",
+  !shapeKept("mujhe ik watches ka ecomm store bana k do").includes("vercel"),
+);
+ok(
+  "shape does not keep repo servers",
+  !shapeKept("mujhe ik watches ka ecomm store bana k do").includes("github"),
+);
+
+// A build with no data layer must not drag a database server along.
+check(
+  "a fullstack build with no database keeps nothing on shape's account",
+  shapeKept("make a watches ecomm store", { fullstack: true, databaseAccess: "not-applicable" }),
+  [],
+);
+check(
+  "and a frontend-only build keeps nothing either",
+  shapeKept("make a watches ecomm store", { fullstack: false, databaseAccess: "user-connected" }),
+  [],
+);
+
+// The query path (build.ts:1340) passes no shape. Absent must mean "keep
+// nothing on my account", never "keep everything" — a caller that cannot
+// describe itself must not be able to widen the set.
+check(
+  "an absent shape keeps nothing it would not already have kept",
+  serversForPrompt("mujhe ik watches ka ecomm store bana k do", SUPA).kept.length,
+  0,
+);
+check(
+  "an unconfirmed database still counts as a data layer",
+  shapeKept("make a store", { fullstack: true, databaseAccess: "not-confirmed" }),
+  ["supabase"],
+);
+
+// The reason is reported, so a log can say WHY a server rode along rather than
+// leaving the next person to re-derive it (bite 25).
+{
+  const r = serversForPrompt("deploy this to vercel", SUPA, FULLSTACK);
+  check("a named server reports 'named'", r.reasons["vercel"], "named");
+  check("a shape-kept server reports 'shape'", r.reasons["supabase"], "shape");
+  const k = serversForPrompt("commit the changes", SUPA, {});
+  check("a keyword-kept server reports 'keyword'", k.reasons["github"], "keyword");
+  ok("and it really was the hint, not the name", !/github/i.test("commit the changes"));
+  check("and a dropped server has no reason", r.reasons["github"], undefined);
+}
+
+// ── the word-list gaps that were real in English too ────────────────────────
+//
+// `cms` carried "storefront" but not "store", "shop" or "ecomm" — so the
+// commonest way anyone describes a shop matched nothing.
+const CMS = [srv("shopify"), srv("wordpress")];
+const cmsKept = (p: string) =>
+  serversForPrompt(p, CMS).kept.map((s) => (s as { slug: string }).slug).length;
+ok("'store' keeps the commerce servers", cmsKept("build an online store") > 0);
+ok("'shop' keeps them", cmsKept("build a shop page") > 0);
+ok("'ecomm' keeps them", cmsKept("ik ecomm site banao") > 0);
+ok("'ecommerce' keeps them", cmsKept("an ecommerce site") > 0);
+ok("'dukan' keeps them", cmsKept("mujhe ik dukan ki website chahiye") > 0);
+
+// And the auth nouns are database signals, because auth needs tables.
+ok("'login' is a database signal", serversForPrompt("add login", [srv("supabase")]).kept.length === 1);
+ok("'signup' is a database signal", serversForPrompt("add a signup flow", [srv("supabase")]).kept.length === 1);
+
+// But a hint must stay specific. Bare "user" appears in prompts that have
+// nothing to do with a data layer, and keeping a server costs an MCP handshake
+// on every dispatch — there is no cache (mcp-tool-classifier.ts).
+ok(
+  "bare 'users' is not a database signal",
+  serversForPrompt("show users a friendly empty state", [srv("supabase")]).kept.length === 0,
+);
+
 // ── the ceiling ──────────────────────────────────────────────────────────────
 
 const defs = (n: number, prefix: string): ToolDefinition[] =>

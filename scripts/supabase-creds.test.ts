@@ -23,6 +23,7 @@ import {
   extractAnonKey,
   extractProjectList,
   projectRefProblem,
+  supabaseCredentialExpired,
 } from "../src/mcp/supabase-mcp.js";
 import { readFileSync } from "node:fs";
 
@@ -285,9 +286,82 @@ function codeOnly(src: string): string {
   ok("several projects names them and asks for a choice", /relayops/.test(ambiguous ?? "") && /choose the project/.test(ambiguous ?? ""));
   ok("and never claims one was used", !/applied to/.test((ambiguous ?? "").replace("applied to any of them", "")));
   ok("no project at all says to create one", /no project to use yet/.test(projectRefProblem({ kind: "none" }) ?? ""));
-  const unavailable = projectRefProblem({ kind: "unavailable", reason: "transport_error: socket hang up" });
+  const unavailable = projectRefProblem({
+    kind: "unavailable", category: "transport_error", reason: "transport_error: socket hang up",
+  });
   ok("a lookup that failed carries the reason it gave", /socket hang up/.test(unavailable ?? ""));
   ok("and does not blame the token", !/token is wrong|invalid token/i.test(unavailable ?? ""));
+}
+
+{
+  // ── an expired credential is its own cause, with its own remedy ───────────
+  //
+  // Build 320fe9cc, 2026-12-15, nine seconds in:
+  //   [mcp] Supabase project list failed stage=list_projects category=http_401
+  // twice, with {"message":"Invalid access token"}. The owner had reconnected
+  // Supabase before that build; the token had simply expired and nothing
+  // refreshes it or notices. Every other unavailable cause is answered by
+  // "reconnect and choose a project" — this one is answered by reconnecting
+  // alone, and telling someone to re-choose a project they already chose sends
+  // them round a loop that cannot fix anything.
+  const expired = { kind: "unavailable" as const, category: "http_401", reason: 'http_401: {"message":"Invalid access token"}' };
+  const revoked = { kind: "unavailable" as const, category: "http_403", reason: "http_403: forbidden" };
+  const slow = { kind: "unavailable" as const, category: "timeout", reason: "timeout: took too long" };
+
+  ok("a 401 is recognised as an expired credential", supabaseCredentialExpired(expired));
+  ok("a 403 counts too — a revoked token is the same situation from here", supabaseCredentialExpired(revoked));
+  ok("a timeout is NOT an expired credential", !supabaseCredentialExpired(slow));
+  ok("and neither is a resolved project", !supabaseCredentialExpired({ kind: "resolved", projectRef: "abcdefghijklmnopqrst", name: null }));
+  ok("nor an ambiguous one", !supabaseCredentialExpired({ kind: "ambiguous", projects: [] }));
+
+  const msg = projectRefProblem(expired) ?? "";
+  ok("the expired message says the authorisation expired", /authorisation has expired/i.test(msg));
+  ok("and says to connect it again", /connect it again/i.test(msg));
+  // The whole point of a separate branch: it must NOT repeat the instruction
+  // the owner already followed twice.
+  ok("and does NOT tell them to choose a project", !/choose a project|choose the project/i.test(msg));
+  ok("and still says nothing was applied", /nothing was applied/i.test(msg));
+
+  // The other causes keep the old sentence, so this branch cannot have
+  // swallowed them.
+  ok("a timeout still gets the choose-a-project remedy", /choose a project/i.test(projectRefProblem(slow) ?? ""));
+}
+
+{
+  // ── and the sentence has to LEAVE the log ────────────────────────────────
+  //
+  // Bite 25. `projectRefProblem` was computed and handed to `logger.warn` and
+  // to nothing else, so on a 401 the caller got a truthy auth with no ref, went
+  // ahead and applied a schema, and the refusal the user saw blamed the project
+  // selection instead of the dead token.
+  const integ = codeOnly(readFileSync("src/server/routes/integrations.ts", "utf8"));
+  ok(
+    "the problem sentence is returned to the caller, not only logged",
+    /return \{ accessToken: token, problem \}/.test(integ),
+  );
+  ok(
+    "and the returned shape declares it",
+    /problem\?: string/.test(integ),
+  );
+  const buildSrc = codeOnly(readFileSync("src/server/routes/build.ts", "utf8"));
+  ok(
+    "the build path checks it before applying a schema",
+    /if \(auth\?\.problem\)/.test(buildSrc),
+  );
+  ok(
+    "and records the sentence as the reason, rather than 'no Supabase connected'",
+    /schemaApply = \{ ran: false, ok: false, error: auth\.problem \}/.test(buildSrc),
+  );
+  ok(
+    "and still tells the user on the preview log",
+    /Tables were not created\./.test(buildSrc),
+  );
+  // The healthy path must survive: the cheap way to pass everything above is to
+  // stop applying schemas at all.
+  ok(
+    "a connection with no problem still applies the schema",
+    /\} else if \(auth\) \{/.test(buildSrc) && /applySupabaseSchema\(auth,/.test(buildSrc),
+  );
 }
 
 {
