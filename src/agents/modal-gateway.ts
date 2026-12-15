@@ -88,6 +88,7 @@ export function rejectsReasoningNone(body: string): boolean {
 /** Models documented to call tools on /chat/completions with effort "none". */
 const TOOLS_ON_CHAT_COMPLETIONS = "gpt-6-sol, gpt-6-luna, gpt-6.1-terra or the gpt-5.6 family";
 import { config } from "../server/config.js";
+import { recordDispatch } from "./dispatch-record.js";
 import { logger } from "../server/logger.js";
 import {
   GatewayError,
@@ -302,9 +303,33 @@ function toAnthropicStopReason(finishReason: string | undefined): string | undef
  * (`MODAL_REASONING_EFFORT`) instead of a code change, which is the point.
  */
 function reasoningField(modelName: string, hasTools: boolean): Record<string, string> {
-  if (hasTools && FORCE_REASONING_NONE.has(modelName)) return { reasoning_effort: "none" };
-  if (config.MODAL_REASONING_EFFORT === "off") return {};
-  return { reasoning_effort: config.MODAL_REASONING_EFFORT };
+  const effort = effectiveReasoningEffort(modelName, hasTools);
+  return effort === null ? {} : { reasoning_effort: effort };
+}
+
+/**
+ * The effort this request will actually carry, or `null` for "no field sent".
+ *
+ * Split out of `reasoningField` on 2026-12-14 so the recorded value is the one
+ * that left the building rather than the one in the environment. Those differ
+ * BY DESIGN on this transport: production is set to `medium`, and a
+ * tool-carrying request to a model the provider has refused is overwritten to
+ * `none` from that refusal, not from config. A build that cannot say which of
+ * the two happened cannot answer "did it reason", which is the question build
+ * 9275a67b could not be asked. `null` is deliberately not `"none"` — bite 16.
+ */
+export function effectiveReasoningEffort(
+  modelName: string,
+  hasTools: boolean,
+  /** The configured value, defaulted from config for the same reason as the
+   *  Responses twin: the branch worth proving is the one where the provider's
+   *  refusal overrides the environment, and that cannot be reached from a
+   *  process configured to a single value. */
+  configured: string = config.MODAL_REASONING_EFFORT,
+): string | null {
+  if (hasTools && FORCE_REASONING_NONE.has(modelName)) return "none";
+  if (configured === "off") return null;
+  return configured;
 }
 
 /**
@@ -316,6 +341,20 @@ function reasoningField(modelName: string, hasTools: boolean): Record<string, st
  * written from the provider's own 404.
  */
 const NO_RESPONSES_API = new Set<string>();
+
+/**
+ * Remember that this model refuses function tools while any reasoning effort is
+ * in force on `/v1/chat/completions`.
+ *
+ * A function rather than a bare `.add`, so the precedence it creates can be
+ * driven in a case: `FORCE_REASONING_NONE` is only ever written from the
+ * provider's own 400, which no test can produce without a live endpoint, and
+ * the branch it guards is the one that makes a configured `medium` a lie. Still
+ * the single writer — nothing configures this set.
+ */
+export function noteToolReasoningRefusal(modelName: string): void {
+  FORCE_REASONING_NONE.add(modelName);
+}
 
 /** Which transport this dispatch should try first. */
 export function transportFor(modelName: string, mode: string): "chat" | "responses" {
@@ -423,6 +462,21 @@ async function* chatCompletionsStream(req: GatewayRequest, overrideTimeoutMs?: n
     ...(hasTools ? { tools: toOpenAiTools(req.tools!) } : {}),
   };
 
+  // Recorded HERE, from the body that is about to be sent, because this is the
+  // only place where the configured effort and the effort actually carried are
+  // both known. One line per dispatch, and the tallies reach `build_outcome`.
+  const effort = effectiveReasoningEffort(modelName, hasTools);
+  recordDispatch(req.sessionId, {
+    transport: "chat",
+    model: modelName,
+    reasoningEffort: effort,
+    withTools: hasTools,
+  });
+  logger.info(
+    { sessionId: req.sessionId, transport: "chat", model: modelName, reasoningEffort: effort ?? "(none sent)", withTools: hasTools },
+    "[gateway] dispatching on /v1/chat/completions",
+  );
+
   // Pace, don't react. A 429 arrives only once the window is already spent,
   // so the budget is consulted BEFORE the request rather than after it fails.
   if (sharedTokenBudget.enabled) {
@@ -529,7 +583,7 @@ async function* chatCompletionsStream(req: GatewayRequest, overrideTimeoutMs?: n
       rejectsToolsWithReasoning(text)
     ) {
       correctedReasoning = true;
-      FORCE_REASONING_NONE.add(modelName);
+      noteToolReasoningRefusal(modelName);
       delete body["reasoning_effort"];
       Object.assign(body, reasoningField(modelName, hasTools));
       logger.warn(

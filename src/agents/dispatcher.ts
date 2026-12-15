@@ -58,6 +58,13 @@ import { getWebSocketServer } from "../websocket/server.js";
 import { logger } from "../server/logger.js";
 import { BuildNotes, renderNoteBlock, notesAsRationale, type BuildNote } from "./build-notes.js";
 import type { EmptyStateFinding, LayoutFinding, PageFailureSummary } from "../verify/page-failure.js";
+import {
+  hasTestFiles,
+  summariseTestFailures,
+  testFailureLine,
+  type TestFailureSummary,
+  type TestRunShape,
+} from "../verify/test-failure.js";
 import { config } from "../server/config.js";
 import { deductUsage } from "../build/credits.js";
 import { isFallbackCode, fallbackDelayMs, RATE_LIMIT_MAX_ATTEMPTS } from "./retry-policy.js";
@@ -177,6 +184,19 @@ export type DispatchOptions = z.infer<typeof dispatchOptionsSchema> & {
   userPrompt?: string | undefined;
   /** Forwards sandbox/dev-server output to the client's build log. */
   onSandboxLog?: ((line: string) => void) | undefined;
+  /** Runs the project's whole test suite in its sandbox, for the one call this
+   *  loop makes just before it accepts that the model is finished.
+   *
+   *  A CALLBACK rather than an import, deliberately. `runTests` lives in
+   *  `preview/e2b-service.ts`, which pulls in config, Redis and the E2B SDK and
+   *  hangs when it is loaded outside the server process (CLAUDE.md bite 9) —
+   *  and this module is imported by test scripts that have none of those. The
+   *  server supplies it; everything else leaves it out and the run is skipped.
+   *
+   *  Absent must therefore read as "cannot run", never as "passed": the call
+   *  site records nothing at all when this is missing, exactly as it does for
+   *  an `unavailable` result. */
+  runProjectTests?: (() => Promise<TestRunShape | null>) | undefined;
   /** The project's current files on a follow-up edit. Lets the agentic tools
    *  serve reads from memory and keep the sandbox holding the whole project. */
   projectFiles?: Record<string, string> | undefined;
@@ -272,6 +292,8 @@ export interface DispatchResult {
     /** WHY checkPage failed. See the note on the same field in tools.ts:
      *  this shape is declared three times and a case keeps them in step. */
     pageFailure?: PageFailureSummary | undefined;
+    /** WHICH tests failed. Same three-declaration shape as `pageFailure`. */
+    testFailure?: TestFailureSummary | undefined;
     layoutFindings?: LayoutFinding[] | undefined;
     /** First-run empty-state copy from the same sweep. Advisory, exactly like
      *  `layoutFindings` and for the same reason: whether a first run should
@@ -775,9 +797,13 @@ export class AgentDispatcher {
       writesAfterCheckTypes?: number;
       writesAfterCheckTests?: number;
       pageFailure?: PageFailureSummary | undefined;
+      testFailure?: TestFailureSummary | undefined;
       layoutFindings?: LayoutFinding[] | undefined;
       emptyStateFindings?: EmptyStateFinding[] | undefined;
     } = {};
+    // Whether this build has already paid for the in-loop suite run. Once per
+    // build, whatever the result — see the long note at the call site.
+    const testsRunAtBreak = { value: false };
     // Shared across every tool call in this dispatch, so the counters above
     // count the whole build rather than one round.
     // Carries the previous render sweep so a repeat sweep reports only what
@@ -938,6 +964,11 @@ export class AgentDispatcher {
         ...(routed.usedSmall ? { modelOverride: routed.model } : {}),
         messages, maxTokens, thinkingBudget,
         tools: roundTools,
+        // Telemetry only. The gateway records the transport, the model and the
+        // effort it ACTUALLY sent against this session (dispatch-record.ts), so
+        // a build can say what it ran on instead of being inferred from which
+        // warnings failed to appear.
+        sessionId,
       };
       // What the model was ACTUALLY offered this round. Three different models
       // have now returned zero tool calls with tools supposedly in the request,
@@ -1110,6 +1141,55 @@ export class AgentDispatcher {
         // hand it its own verdict back, ONCE. What is and is not an objection
         // (and why unbounded refusal would be worse) is in unfinished-gates.ts.
         if (round < maxRounds && gateNudges < MAX_GATE_NUDGES && enableTools) {
+          // The suite — run HERE, once, before the objections are computed.
+          //
+          // Until 2026-12-14 nothing in this loop ever set `checkTests`.
+          // `run_tests` was its only writer and it was deleted on 2026-12-09 as
+          // a verdict tool, which was right for the model; what nobody noticed
+          // is that it left `unfinishedGates`' `checkTests === "fail"` branch
+          // and the gate emit below as code that could not run. The server's
+          // own `npx vitest run` happens AFTER this loop, so a failing suite
+          // reached the receipt having never been shown to the thing that
+          // could fix it. On build 9275a67b that is exactly what happened: the
+          // model ran ONE test file, read a pass, reported "the bag tests,
+          // type check, and production build pass", and the project-wide run
+          // afterwards said fail.
+          //
+          // Cost, stated rather than hidden: on a build that HAS tests this is
+          // a second `npx vitest run` in the sandbox — no model money, but
+          // real seconds. The post-loop run stays the gate of record, because
+          // the model may write again after this nudge and a verdict about
+          // code it has since changed is the staleness bug this file already
+          // fought once. `hasTestFiles` keeps every build without a suite
+          // paying nothing at all, which is most of them.
+          if (
+            options.runProjectTests &&
+            !testsRunAtBreak.value &&
+            gateResults.checkTests === undefined &&
+            hasTestFiles(Object.keys(currentProjectFiles(options.projectFiles, generatedFiles, deletedFiles)))
+          ) {
+            // Set before the await, not after: the run can throw, and a retry
+            // on the second nudge would pay for the same measurement twice.
+            testsRunAtBreak.value = true;
+            const tests = await options.runProjectTests().catch((err: unknown) => {
+              logger.warn({ sessionId, round, err }, "Tool loop: the in-loop test run failed — tests stay unverified here");
+              return null;
+            });
+            // "unavailable" records nothing, exactly as the post-loop site
+            // does: a gate that could not run is not a gate that passed.
+            if (tests && tests.outcome !== "unavailable") {
+              gateResults.checkTests =
+                tests.outcome === "none" ? "none" : tests.outcome === "passed" ? "pass" : "fail";
+              const summary = summariseTestFailures(tests);
+              if (summary) gateResults.testFailure = summary;
+              else delete gateResults.testFailure;
+              emitEvent({ type: "verification/result", gate: "tests", status: gateResults.checkTests });
+              logger.info(
+                { sessionId, round, verdict: gateResults.checkTests, detail: testFailureLine(summary) },
+                "Tool loop: ran the project's test suite before accepting that the build is finished",
+              );
+            }
+          }
           const objections = unfinishedGates(gateResults, {
             // The same single rule the tools use, not a copy of it.
             pageApplies: pageGateApplies({
@@ -1137,6 +1217,7 @@ export class AgentDispatcher {
             gateResults.pageFailure,
             gateNudges + 1,
             freeFindings,
+            gateResults.testFailure,
           );
           if (nudge) {
             gateNudges += 1;

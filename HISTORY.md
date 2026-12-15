@@ -8561,3 +8561,402 @@ call; both then went red on the order cases, which is what those cases are for.
   same reason.
 - **The three `check_page` naming leftovers** (`brain/snapshot.ts:320`,
   `completion-audit.ts:697`, the `build_outcome.checkPage` field) are still user-visible.
+
+## `MODAL_REASONING_EFFORT` raised to `medium` on production — 2026-12-14
+
+The Responses transport shipped on 2026-12-13 (`e74d8d6`, deployment
+`c629e997`, SUCCESS). It removes the reason the effort had to stay at nothing:
+on `/v1/responses` neither Azure column refuses function tools while reasoning
+is in force, so the configured effort finally reaches a tool-carrying request
+instead of being overwritten by the provider's refusal pin.
+
+What was done, with the owner's instruction to accept the extra cost:
+
+- `MODAL_REASONING_EFFORT=medium` set on Railway `lampcode-api`, environment
+  `production`. The connector returned
+  `{"variableNames":["MODAL_REASONING_EFFORT"],"skippedDeploys":false}` — written,
+  and a redeploy was not skipped.
+- Redeploy `07c25e32-5bca-41ef-af00-62572cf62968`, same commit `e74d8d6`,
+  **SUCCESS** at 14:50:17Z. Boot log: the known provider-unaware
+  `ANTHROPIC_API_KEY` banner, `ENV CHECK` with DATABASE_URL / SUPABASE_URL /
+  SUPABASE_SERVICE_KEY / REDIS_URL / FRONTEND_ORIGIN all SET, Socket.IO Redis
+  adapter attached, six `[redis] connected`, `Server listening port 3000`,
+  `GET /health 200 16ms`, `replica 1: healthcheck succeeded`.
+
+**What this does NOT prove.** Railway returns variable NAMES only to a
+connected OAuth app (`valuesRedacted: true`), so the live value cannot be read
+back from here — the write is evidenced by the connector's own response and the
+redeploy it triggered, nothing more. And no live request has been made on the
+new transport, so three things stay unverified until a build runs:
+
+1. that Azure answers this deployment's `/v1/responses` at all (a 404 falls
+   back to chat and logs it, which is the designed outcome, not a failure);
+2. that `"Provider refused function tools with reasoning_effort"` stops
+   appearing — six occurrences across 2026-12-06 … 12-11 are the measurement
+   this whole port rests on;
+3. that the reasoning round-trip survives, which only
+   `"The provider discarded reasoning items from this request"` can say, with
+   its `input_transformations` reason.
+
+A build spends the owner's money, so it is not started unasked. `CLAUDE.md`'s
+2026-10-10 note ("`low` changed no verdict … leave it") was corrected rather
+than deleted: it was measured on the pre-Azure provider and on the chat
+transport, where a tool-carrying request is pinned to `none` regardless, so it
+never measured reasoning beside tools at all.
+
+## The tests gate could not say WHICH tests failed — 2026-12-14
+
+Found while reading the logs of build `9275a67b-5ed0-4a5a-933d-d4a304d68b6d` (the NIKI shoes
+site, 29 rounds, $1.02 of Azure credit, `page=pass types=pass tests=fail`). The receipt's tests
+row said, in full:
+
+    The tests pass — some tests fail
+
+No file, no test name, no message. `runTests` in `e2b-service.ts` had built
+`failures: Array<{ test, message }>` from vitest's JSON report with `summarizeFailure` already
+applied, and both `build.ts` call sites recorded only the status:
+
+    recorder.record({ type: "verification/result", gate: "tests",
+                      status: tests.outcome === "passed" ? "pass" : "fail" })
+
+Bite 32 in a fourth place, and bite 25's rule — an absence has to say why it is there, and a
+bare "fail" cannot say anything.
+
+**What it cost on that build, measured, not guessed.** The model ran
+`npx vitest run lib/cart.test.ts` itself, read a pass, and wrote *"The bag tests, type check,
+and production build pass"*. The server's project-wide `npx vitest run` read a fail. One build,
+two records, and nothing anywhere could tell which was right, because the only thing that could
+have was discarded.
+
+**And the second half, which was worse: the tool loop had no writer for `checkTests` at all.**
+`run_tests` was its only one and it was deleted on 2026-12-09 as a verdict tool — correct for
+the model, and nobody noticed it was also the recorder. A grep found three readers
+(`unfinished-gates.ts:146`, `dispatcher.ts:1327`, `dispatcher.ts:1518`) and no writer, so
+`unfinishedGates`' `checkTests === "fail"` branch and the gate emit beside it had been dead code
+for five days. A failing suite reached the receipt having never been shown to the thing that
+could fix it.
+
+### What was built
+
+`src/verify/test-failure.ts`, mirroring `page-failure.ts` field for field — the two are read in
+the same places by the same people and should not need two mental models. It declares its input
+**structurally** (`TestRunShape`) rather than importing `TestRunResult`, because `checks-card.ts`
+imports this module and the card is rebuilt from `build_outcome` jsonb in places with no sandbox
+(bite 9: importing `e2b-service.ts` outside the server process hangs). `TestRunResult` satisfies
+the shape and every call site checks it.
+
+* `summariseTestFailures` returns `null` for every outcome except `"failed"`. A pass, an empty
+  suite and a runner that could not start are each their own verdict, and a summary beside one of
+  them is the reconciliation bug `pageFailure` had to grow a guard for.
+* A failing run with an **empty** failure list still returns a summary, carrying a synthetic
+  `(not recorded)` entry. vitest counts `numFailedTests` from its own counters, so a hook that
+  threw or a worker that died fails the suite with no per-assertion detail — and "the gate failed
+  and we recorded no detail" is a finding about US that must not read like a clean run. Same
+  decision as `no-reason-recorded`.
+* `failedTests` comes from the run's counter, never from `entries.length`, so a cap can never
+  hide the scale. On the empty-detail case the two deliberately disagree.
+* `testFailure` is on `BuildOutcome`, on the card's tests row, in the `[build] honest-status`
+  line, and quoted verbatim in the gate nudge.
+* The tool loop now runs `npx vitest run` ONCE at the `break`, before the objections are
+  computed, guarded by `hasTestFiles` over the current file set so a build with no suite pays
+  nothing. `"unavailable"` records nothing: a gate that could not run is not a gate that passed.
+  The post-loop run stays the gate of record, because the model may write again after the nudge.
+
+### Two cases that pinned HOW instead of WHAT, both found by this change
+
+The fifth and sixth this month (bite 27's second half).
+
+* `unfinished-gates.test.ts` matched `if (!wantsTools) {[\s\S]{0,2600}?gateNudgeMessage` — a
+  character window. Forty lines of in-loop test run went in between and it went red on a change
+  that kept every property it protects. Rewritten as an ORDERING: the nudge call sits after the
+  no-tools branch opens and before `break; // model is done`.
+* `analysis-scope.test.ts` matched `freeFindings,\s*\)` — "and it is the LAST argument". A sixth
+  argument after it broke a case about whether the findings REACH the nudge at all.
+* `page-failure.test.ts`'s three-declaration window (`DECL_WINDOW = 1400`) was too short once
+  `testFailure` joined the longest block (1,762 chars) and simply matched nothing, which the
+  count case caught. Widened to 2,600 with a note saying a short window fails quietly.
+
+### Verification
+
+`npx tsc --noEmit` 0. `npm test` **exit 0, 5,312 ✔**, reached `brain-snapshot.test.ts`.
+`npm run build` 0 (1.76 MB). **Fifteen canaries, fifteen red** — the synthetic entry removed,
+`failedTests` taken from the list, a summary written for a passing run, `hasTestFiles` widened,
+the card row reverted to the three words, the nudge no longer quoting, the in-loop run disabled,
+an `"unavailable"` run allowed to become a verdict, the summary withheld from the nudge,
+`build.ts` no longer recording it, the reconcile guard removed, the honest-status line dropping
+the reason, the card not handed the summary, the dispatcher not given the callback, and
+`tools.ts` dropping the field from its copy of the shape.
+
+Plus two on the rewritten ordering case, both red.
+
+### Not fixed, named here so it is not re-discovered as new
+
+`parseVitestOutput` does `if (total === 0) return { outcome: "none", ... }`. A suite that fails
+to COLLECT — an import error, a syntax error in a test file — may report zero tests and read as
+"there are no tests" rather than as a failure. Suspected from reading the code, **not measured**,
+and not touched by this change.
+
+## The completion audit judged requirements against files it had only seen the head of — 2026-12-14
+
+Same build, `9275a67b`. R1 and R2 came back `proven`; **R3 came back `unverified`** with this
+note:
+
+> The supplied CSS is truncated before any mobile layout rules can be checked, and the page check
+> predates later writes.
+
+That is a correct, useful sentence that existed only inside a model's prose, where nothing can
+query it — and the clip it describes was ours.
+
+### The mechanism, which is worse than "the budget ran out"
+
+`formatFilesForAudit` packed the excerpt with two numbers: `AUDIT_TOTAL_BYTES = 90_000` across
+all files and `AUDIT_PER_FILE_BYTES = 6_000` **per file, as a ceiling**. The comment justified
+the per-file number as breadth over depth — *"one 200 KB bundle cannot crowd out the other
+twenty files"* — which is sound when there are twenty files.
+
+That build wrote **eight**: `lib/products.ts`, `components/Shoe.tsx`, `app/page.tsx`,
+`components/Storefront.tsx`, `app/storefront.css`, `app/layout.tsx`, `lib/cart.ts`,
+`lib/cart.test.ts`. On a fresh build `allFiles` is exactly `filesToWrite`, so eight files at
+6,000 bytes each can spend at most 48,000 of a 90,000 budget. **The stylesheet was cut while the
+budget protecting it sat largely unspent.** A cap that bites while the thing it guards is unused
+is not guarding anything.
+
+And the clip was `content.slice(0, n)` — **head only**. A stylesheet's `@media` rules, a
+component's default export and a route file's handlers all sit at the END, so a head-only slice
+systematically hides exactly the code a "works on mobile" requirement turns on. `capToolResult`
+learned this on 2026-11-29 and its own header says so in as many words; the audit was still
+taking the head.
+
+### What changed
+
+* **`AUDIT_PER_FILE_BYTES` is a FLOOR, not a ceiling.** Each file is allowed the larger of the
+  floor and an even share of the budget still unclaimed (`budget / files remaining`, with the
+  files sorted smallest-first as before). Small files take their true size and hand the remainder
+  on, so the few large files at the end get far more than 6,000 bytes whenever there is room.
+  Breadth is unchanged: every file still keeps at least the floor.
+* **Head AND tail.** The mechanism was factored out of `capToolResult` into
+  `clipHeadAndTail(value, limit, marker)` rather than hand-written a second time — one mechanism,
+  two markers, because the wording must differ: `capToolResult` tells an agent to call the tool
+  again, and the auditor dispatch has **no tools**.
+* **The marker names the exact dropped count** and says what a clip means for a verdict: you may
+  not conclude absence from a file you were shown in part, and the honest verdict is `unverified`
+  naming the file.
+* **The prompt gains a `WHAT YOU WERE NOT SHOWN` block** listing every clipped and omitted file
+  with its real size. The per-file marker says it where it matters; this says it before the
+  auditor writes anything.
+* **The clip lands on the row.** `CompletionAudit.excerpt` carries `clipped[]` and `omitted[]`,
+  including on the failed-dispatch path, because an `unverified` caused by OUR clip is a budget to
+  raise and an `unverified` caused by missing code is a build to fix, and the row could not tell
+  them apart. Bite 25 in the audit again. ABSENT means the field predates the build; present with
+  two empty arrays means the auditor saw every file whole.
+
+### Verification
+
+`npm run typecheck` 0 (**both halves** — see the correction below). `npm test` **exit 0, 5,329 ✔**,
+reached `brain-snapshot.test.ts`. `npm run build` 0. **Seven canaries, seven red**: the per-file
+cap back to a ceiling, a head-only slice, a marker with no dropped count, the auditor no longer
+warned, the clip dropped from the success return, the clip dropped from the catch return, and the
+shared clipper losing its tail (which fails `tool-result-limit.test.ts` too, as it should).
+
+### A correction about the previous commit's own verification
+
+The tests-gate commit (`345f3d3`) says "typecheck 0". That was `npx tsc --noEmit -p
+tsconfig.json`, which covers `src/` only. `npm run typecheck` is `tsc --noEmit && tsc -p
+tsconfig.scripts.json`, and the second half was **red**: `scripts/test-failure.test.ts` passed
+`TestFailureSummary | null` where `| undefined` was wanted and called `unfinishedGates` without
+`pageApplies`. `tsx` does not typecheck, so the suite ran green over it. Fixed in this commit.
+**`npx tsc -p tsconfig.json` is not the project's typecheck** — run `npm run typecheck`.
+
+### Still open, from the same verdict
+
+R3's note also said *"the page check predates later writes"* while the row carries
+`staleCheckPage: 0`. Those two cannot both be true. Not investigated here.
+
+## A build could not say which transport, model or reasoning effort it ran on — 2026-12-14
+
+The question asked of build `9275a67b` was the simplest one there is: did it reason, and on which
+transport? Everything available to answer it was an **absence**:
+
+| log filter | hits | what it was taken to mean |
+|---|---|---|
+| `"Provider refused"` | 0 | the chat transport's tools-with-reasoning pin never fired |
+| `"responses"` | 0 | the `/v1/responses` 404 fallback never fired |
+| `"discarded"` | 0 | the reasoning round-trip was never reported broken |
+| `"reasoning"` | ~40 | something reasoned |
+
+So the transport was inferred from two warnings that **did not appear**, which is the shape of
+reasoning bite 28 exists to stop. The inference was probably right, and it was only available
+because both fallbacks happen to log — a third path, or a quieter one, and there would have been
+nothing. `MODAL_REASONING_EFFORT` cannot be read back through the Railway connector either
+(names only, `valuesRedacted: true`), so the effort could not be stated at all. CLAUDE.md's own
+bite 16(b) says as much: *"the only proof of what a dispatch actually reasoned at is a live
+build's logs"* — and the logs did not say.
+
+### The thing that had to be recorded is the EFFECTIVE value
+
+Config and reality disagree **by design**, on both transports:
+
+* `/v1/chat/completions`: a tool-carrying request to a model in `FORCE_REASONING_NONE` is pinned
+  to `reasoning_effort: "none"` **from the provider's own 400**, whatever the environment says.
+  Production is set to `medium`; those requests carry `none`.
+* `/v1/responses`: a configured `"none"` is read as the default effort, because sending it would
+  ask this transport to do the one thing it exists to avoid.
+
+Only the gateway knows which won, which is why the record is taken where the request body is
+built and nowhere else.
+
+### `src/agents/dispatch-record.ts`
+
+Keyed by session, tallies rather than a list (a 40-round build makes 40+ dispatches and the
+question a reader asks is "did it ever fall back", which a count answers). No imports, like
+`token-budget.ts` beside it, so its cases load nothing.
+
+* `recordDispatch` is called from **all three** paths — chat, responses and Anthropic. An absent
+  transport must read as "not recorded", never as "chat", so the Anthropic path cannot be the one
+  that stays silent.
+* `null` effort is stored as `"(none sent)"`, kept apart from `"none"`. Bite 16 exists because
+  those two were confused once.
+* A dispatch with no session id is **dropped**, not pooled under a shared key: a tally on the
+  wrong build is worse than no tally, which is the whole complaint.
+* `dispatchSummary` returns a **copy** — the audit, the repair loops and the review all dispatch
+  after the loop ends, and a caller holding a summary must not have it change underneath.
+* `MAX_SESSIONS = 64` with oldest-first eviction, because `clearDispatchRecord` is best-effort
+  and a build that throws past its own cleanup must not leak a row for ever.
+
+`build_outcome.dispatch` carries the tallies, read at the **latest** possible moment rather than
+beside the loop's own fields in `outcomeDraft` — a tally that stopped at the loop would describe
+part of the build while reading like all of it. The `[build] honest-status` line carries them too,
+and `[gateway] dispatching on …` names the transport, model and effort once per dispatch.
+
+### Two source-pinned cases rewritten, the seventh and eighth this month
+
+* `responses-transport.test.ts` matched the literals `MODAL_REASONING_EFFORT === "none"` and
+  `"medium"` to prove the mapping. Both moved into `responsesReasoningEffort`, and the case went
+  red on a change that kept the property exactly. It is behavioural now — and note that a
+  source-reading case there could **never** have exercised that branch, because production is
+  `medium`: the suite was checking that two strings existed in a file.
+* My own first draft of `dispatch-record.test.ts` had three holes its canaries found: a window
+  match on `sessionId` that the logger call a few lines below satisfied, an effort-precedence
+  case that used a value where the ordering did not matter, and a sessionless-dispatch case that
+  could not see pooling under a key it had to guess. Fixed with index arithmetic, an `off` case,
+  and a test-only `recordedSessionCount()`.
+
+Two small exports exist for testability and are documented as such: `noteToolReasoningRefusal`
+(the single writer of `FORCE_REASONING_NONE`, which is otherwise only reachable from a live 400)
+and the `configured` parameter on both effort functions.
+
+### Verification
+
+`npm run typecheck` 0 (both halves). `npm test` **exit 0, 5,373 ✔**, reached
+`brain-snapshot.test.ts`. `npm run build` 0. **Nineteen canaries, nineteen red** across the three
+recording paths, the effort precedence, the row, the log line, the cleanup, the copy, the session
+cap, the sessionless drop, the no-imports rule and the `none`→`medium` mapping.
+
+**Not yet measured:** no build has run since this shipped, so the first row carrying `dispatch`
+is still to come. What it will settle, finally, is whether production reasons at `medium` on
+`/v1/responses` — the reading CLAUDE.md records as "not taken yet".
+
+## 2026-12-14 — `src/index.tsx` was being INVENTED on every parse, and repaired four times on a Next.js build
+
+**The symptom.** Build `9275a67b` is a Next.js project. Its log carries four copies of
+`[e2b] generated entry point dropped the stylesheet import — re-added filename="src/index.tsx"`
+— at 15:43:10, 15:43:13, 15:44:10 and 15:44:19. The model never wrote that file, and the
+prompt forbids it from writing it on Next.js (`prompt-builder.ts:275`, `:1592`, `:1688`,
+`:2690` all say so in different words).
+
+**The cause, read out of source, not guessed.** `file-parser.ts:309-312` ended
+`parseFilesFromContent` with an unconditional injection — if the parse did not contain
+`src/index.tsx`, one was added from `DEFAULT_INDEX_TSX`, commented *"ensure Sandpack required
+files exist"*. Three things made that worse than it sounds:
+
+* **The injected copy was deliberately broken.** `DEFAULT_INDEX_TSX` is `template.ts`'s own
+  `INDEX_TSX` **minus its `import './styles.css'` line**. So on React the parser overwrote the
+  template's working entry point with a worse one, and `patchEntryStylesheet` then re-added the
+  line the parser had just removed. On Next.js the repaired import points at a `src/styles.css`
+  that template does not have at all — `template-nextjs-ubuntu.ts:232` writes
+  `app/globals.css`, and the string `src/styles.css` does not occur in that file.
+* **Twenty callers, one guard.** `parseFilesFromContent` is called 19 times in `build.ts` and
+  once in `stream-handler.ts:520`. Exactly ONE of them filtered the path back out —
+  `build.ts:2616`, `if (fullstackFramework !== "react")` — on the FIRST parse only. Every
+  repair loop (syntax, orphan, wiring, type-check, audit) parsed its reply through the same
+  function and was handed the file again. Bite 23, word for word: guard every caller, not the
+  obvious one. Four repair dispatches, four warnings.
+* **Nothing needed it.** Sandpack is dead; the only surviving mentions of it in `src/` are
+  comments in `e2b-service.ts:2872` and `syntax-check.ts:27`. Both templates write their own
+  entry point — `template.ts:334` writes `/home/user/app/src/index.tsx` from `INDEX_TSX`,
+  stylesheet import included.
+
+**What was NOT damage, checked and not claimed.** `detectFrameworkFromFiles` tests Next.js
+signals (a `next.config.*` in any extension, route-group layouts and pages, a Route Handler,
+the `next` dependency) **before** falling back to `"react"`, so the stray file does not flip a
+Next.js project's framework on its next edit. That was the obvious second-order fear and it is
+unfounded.
+
+**The fix, four changes.**
+
+1. `file-parser.ts` — the injection is deleted and `DEFAULT_INDEX_TSX` with it (now unused).
+   The note left behind records that the comment one line above it, about deliberately NOT
+   injecting a placeholder `src/App.tsx`, had already written the right rule and simply not
+   applied it to the next statement.
+2. `file-parser.ts` — `validateSandpackFiles` no longer asserts `Missing src/index.tsx`. With
+   the injection gone that assertion would newly tell a user their intact project is missing a
+   file the sandbox has had all along. **The two assertions beside it (`src/App.tsx`,
+   `package.json`) are template-owned too and were deliberately left alone** — nothing in this
+   change affects what they report, and their only call site is already limited to non-agentic,
+   non-fullstack, no-existing-code builds.
+3. `e2b-service.ts` — `patchEntryStylesheet` takes a **required** `framework:
+   FullstackFramework` and returns immediately unless it is `"react"`. Required rather than
+   defaulted so a new caller has to say; the four filenames it looks at are Vite entry points
+   and nothing else. Both call sites pass it.
+4. `e2b-service.ts` — `writeFilesToSandbox` reads `await resolveFramework(projectId)` instead
+   of `sandboxFrameworks.get(projectId) ?? "react"`. That Map is empty after every restart of
+   this process while the sandbox keeps running and is later resumed (bite 32), so the raw read
+   hands a Next.js project the word "react" — and as of change 3 that word decides whether a
+   file gets edited. A guard is only as safe as the check behind it (bite 28), so the check had
+   to go to Redis. **Seven other raw `?? "react"` reads remain in that file and were NOT
+   touched**: nothing in this change makes them decide anything new.
+
+**And one consumer the injection had been silently satisfying.**
+`findMissingFullstackFiles` listed `src/index.tsx` on all three **python** required lists (the
+node lists have never had it). Left alone, removing the injection would have made a python
+fullstack build whose model omitted the entry point report it missing, pay for a focused retry
+dispatch, and then emit `build:warning` — *"Some files could not be generated: src/index.tsx"* —
+about a file the template had already written to the sandbox. It is off all three lists now,
+for the same reason it came off the validator. `src/App.tsx` stays on them: the template writes
+that one too, but the model must replace it to build anything at all.
+
+**Measurement.** `scripts/entry-point-injection.test.ts`, 36 cases, both behavioural and
+source. The behavioural half runs the real parser: a Next.js reply yields its own two files and
+**nothing else**, a reply that DID write the entry point still yields it with the model's own
+content, and a reply with no fences yields nothing (the injection's worst property was
+manufacturing a file out of an empty reply). The source half pins the framework parameter at
+both call sites, the early return, `resolveFramework`, build.ts's now-deleted filter, and — the
+premise of the whole change — that `template.ts`'s `INDEX_TSX` still carries
+`import './styles.css'` and that the Next.js template has `app/globals.css`, no
+`src/styles.css` and no `src/index.tsx`. If either premise stops holding this suite is what
+says so.
+
+Comment stripping is **line by line** with an end-of-file survival anchor per file, not a size
+ratio (bite 27, second half).
+
+**Canaries: ten reverts, ten red.** Injection restored (6 red); framework early-return removed;
+`resolveFramework` reverted to the raw fallback; the validator assertion re-added; the python
+lists demanding it again; one call site losing the framework argument; the parameter defaulted
+instead of required; build.ts's dead filter restored; the template's `INDEX_TSX` losing its
+stylesheet import; and the stripper swapped for the block-comment form that eats `build.ts`.
+
+`npm run typecheck` 0 on both halves. `npm test` **exit 0, 5,410 ✔**, reaching
+`brain-snapshot.test.ts`. `npm run build` 0, 1.77 MB.
+
+**Still open, not fixed here.**
+
+* The prompt contradicts itself about this file on React/Vite: `prompt-builder.ts:280` lists
+  `src/index.tsx` among the files React/Vite's template **owns** ("do not plan files owned by
+  the selected runtime template"), while `:1180` instructs the model to emit
+  ` ```filename:src/index.tsx ` as item 8 of its file list. Both are live text in the same
+  prompt. Bite 4, unresolved — not touched because deciding which one is right is a product
+  call about whether the model may wrap the app in providers at the entry point, which is
+  exactly what `patchEntryStylesheet`'s own docstring says it must be able to do.
+* The seven remaining `sandboxFrameworks.get(projectId) ?? "react"` reads in
+  `e2b-service.ts`.
+* `validateSandpackFiles`'s two surviving template-owned assertions.

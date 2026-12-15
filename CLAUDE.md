@@ -207,7 +207,7 @@ LLM_ENDPOINT_URL=https://lampcode.openai.azure.com/openai   # ends at /openai, N
 LLM_API_KEY=<Foundry resource key, sent as Authorization: Bearer>
 LLM_MODEL_NAME=gpt-6-astra          # the DEPLOYMENT name, not the catalogue name
 LLM_MAX_OUTPUT_TOKENS=8000
-MODAL_REASONING_EFFORT=none      # "none" is NOT "off" — see bite #16
+MODAL_REASONING_EFFORT=medium    # production since 2026-12-14; "none" is NOT "off" — bite #16
 # LLM_TRANSPORT=auto             # auto|chat|responses. Default auto: try /v1/responses
                                  # (reasoning WITH tools), fall back to chat on a 404.
                                  # "chat" is the rollback. On this transport a configured
@@ -332,7 +332,13 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
   `null` on rows that predate the field (bite #28). At Azure's 1/10 cached rate that 89% is
   most of the reason a 24-round build costs $0.83 rather than several dollars.
 - `MODAL_REASONING_EFFORT=off` means "send no reasoning field". Measured 2026-10-10: `low`
-  changed no verdict, cost slightly more, and doubled one task's rounds. Leave it.
+  changed no verdict, cost slightly more, and doubled one task's rounds — **and that reading
+  no longer transfers.** It was taken on the pre-Azure provider, and on the chat transport a
+  tool-carrying request is pinned to `none` whatever this says (bite #16b), so it never
+  measured reasoning BESIDE tools at all. Production is **`medium` since 2026-12-14**, set on
+  the owner's instruction with the extra cost accepted, now that `/v1/responses` carries
+  reasoning and tools together. What replaces the old "leave it" is a reading from a build on
+  the new transport, and **that reading has not been taken yet**.
 
 ## Current state
 
@@ -524,10 +530,16 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     tools, use /v1/responses or set reasoning_effort to 'none'."* Of its two remedies only the
     second is ours, so the gateway pins that model to `reasoning_effort: "none"` and resends.
     **`"none"` is not `"off"`**: `off` omits the field and leaves the model's own default effort
-    in force, which is exactly what was being refused. `"none"` is now a valid
-    `MODAL_REASONING_EFFORT` value and is what this deployment is set to — note the config
-    default is **`low`**, not `off`, so a model that cannot take reasoning with tools fails
-    until told otherwise.
+    in force, which is exactly what was being refused. `"none"` is a valid
+    `MODAL_REASONING_EFFORT` value — note the config default is **`low`**, not `off`, so a
+    model that cannot take reasoning with tools fails until told otherwise.
+
+    **This deployment is set to `medium` as of 2026-12-14**, and that only means anything on
+    the Responses transport: on `/v1/chat/completions` the pin above overwrites whatever is
+    configured on every tool-carrying request, which is the whole reason the other transport
+    exists. The variable's value cannot be read back through the Railway connector (names
+    only, `valuesRedacted: true`), so the only proof of what a dispatch actually reasoned at
+    is a live build's logs.
 
     **(c) And on four models `none` is itself rejected** — *"does not support 'none' with this
     model. Supported values are: 'low', 'medium', 'high', 'xhigh'"*. Azure's two refusals

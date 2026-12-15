@@ -105,6 +105,12 @@ import { tallyInteractions, formatInteractionsForUser } from "../../verify/inter
 import type { StorageSnapshot } from "../../verify/storage.js";
 import { allRoutesOk, routesToVisit, shouldRequireInitialContent, shouldRequireCollectionSurface, shouldRequireCoreJourney } from "../../verify/render.js";
 import {
+  clearDispatchRecord,
+  dispatchSummary,
+  dispatchSummaryLine,
+} from "../../agents/dispatch-record.js";
+import { summariseTestFailures, testFailureLine } from "../../verify/test-failure.js";
+import {
   pageFailureLine,
   summariseEmptyStateFindings,
   summariseLayoutFindings,
@@ -2377,6 +2383,12 @@ export async function runFastBuild(
       ...(hasExistingCode && contextFiles ? { contextFiles: Object.entries(contextFiles).map(([path, content]) => ({ path, content })) } : {}),
       onSandboxLog: (line: string) =>
         server?.emitToRoom(sessionId, "build:preview_log", { sessionId, line }),
+      // The tool loop runs this once, just before it accepts that the model is
+      // finished, so a failing suite is something the model can still act on
+      // rather than a red row it never saw. Passed as a callback because
+      // `runTests` lives in e2b-service, which the dispatcher must not import
+      // (bite 9) — see `runProjectTests` on the options type.
+      runProjectTests: () => runTests(projectId),
       mcpServers,
       serviceCredentials: restCreds,
       connectedServices,
@@ -2402,6 +2414,12 @@ export async function runFastBuild(
       ...(result.gateResults.pageFailure === undefined
         ? {}
         : { pageFailure: result.gateResults.pageFailure }),
+      // Which tests failed, spread the same way and for the same reason:
+      // absent means no detail was recorded, which is not the same as a clean
+      // suite — `checkTests: "pass"` is the only thing that means that.
+      ...(result.gateResults.testFailure === undefined
+        ? {}
+        : { testFailure: result.gateResults.testFailure }),
       // Layout notes, spread the same way and for the same reason: absent
       // means the sweep found none OR never ran, and an empty array would
       // claim the first.
@@ -2590,13 +2608,15 @@ export async function runFastBuild(
       }
     }
 
-    // For Next.js/TanStack builds, strip the React boilerplate that
-    // parseFilesFromContent auto-injects for Sandpack. These files are
-    // meaningless in a Next.js/TanStack project and would be written to the
-    // E2B sandbox unnecessarily (src/index.tsx confuses the project structure).
-    if (fullstackFramework !== "react") {
-      parsedFiles = parsedFiles.filter((f) => f.path !== "src/index.tsx");
-    }
+    // The filter that used to live here is gone, because what it filtered is
+    // gone: `parseFilesFromContent` no longer injects `src/index.tsx` (see the
+    // long note there). It was the ONLY guard, on the FIRST of twenty parses,
+    // so every repair loop was handed the file anyway — which is how a Next.js
+    // build ended up with four stylesheet-repair warnings for a file nobody
+    // wrote. A model that writes `src/index.tsx` on a Next.js project despite
+    // the prompt forbidding it still gets that file written; that is its own
+    // output, not something invented here, and `patchEntryStylesheet` now
+    // declines to touch it on a framework where it is not an entry point.
 
     // ── Drop files the model emitted with no actual content ─────────────────
     // A real build ("counter app with login") produced 13 files of which 5 were
@@ -4676,6 +4696,26 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
             gate: "tests",
             status: tests.outcome === "none" ? "none" : tests.outcome === "passed" ? "pass" : "fail",
           });
+          // WHICH tests failed, from the same run that decided the verdict.
+          //
+          // This site recorded the status and dropped `tests.failures` on the
+          // floor — the whole list, already parsed out of vitest's JSON report
+          // with each message summarised. Measured on build 9275a67b
+          // (2026-12-14): `tests: "fail"` on a row whose other two gates
+          // passed, and the receipt's entire account of it was "some tests
+          // fail". The model had run one test file itself, read a pass, and
+          // said so in its report; nothing could tell the two records apart.
+          //
+          // Written exactly as `pageFailure` is: cleared when the gate is not
+          // failing, and on a failure never left blank — `summariseTestFailures`
+          // returns a summary even when the run reported no per-test detail,
+          // because "the suite failed and we recorded nothing" is a finding
+          // about us and must not read like a clean run.
+          if (outcomeDraft) {
+            const summary = summariseTestFailures(tests);
+            if (summary) outcomeDraft.testFailure = summary;
+            else delete outcomeDraft.testFailure;
+          }
         }
       }
 
@@ -5242,6 +5282,14 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
             // exist has not passed.
             status: tests.outcome === "none" ? "none" : tests.outcome === "passed" ? "pass" : "fail",
           });
+          // And the reason, for the same reason the page branch above carries
+          // one: a revalidated verdict with a stale explanation beside it is
+          // worse than no explanation, because the next reader trusts it.
+          if (outcomeDraft) {
+            const summary = summariseTestFailures(tests);
+            if (summary) outcomeDraft.testFailure = summary;
+            else delete outcomeDraft.testFailure;
+          }
           revalidated.push("tests");
         } else stillStale.push("tests");
       }
@@ -6118,6 +6166,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     await recorder.flush();
 
     const projected = projectOutcome(recorder.events());
+    const dispatchFacts = dispatchSummary(sessionId);
     const outcome: BuildOutcome = {
       // Fields the events cannot carry, kept from the draft.
       ...outcomeDraft,
@@ -6148,6 +6197,16 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       ...(stillStale.length > 0 ? { unverifiedGates: stillStale } : {}),
       ...(recorder.lostCount() > 0 ? { eventsLost: recorder.lostCount() } : {}),
       ...(auditRepair ? { auditRepair } : {}),
+      // What this build actually dispatched on. Read HERE, at the latest
+      // possible moment, rather than beside the loop's own fields in
+      // `outcomeDraft`: the completion audit, the repair loops and the review
+      // all dispatch after the loop ends, and a transport tally that stops at
+      // the loop would describe part of the build while reading like all of it.
+      //
+      // Absent means NOT RECORDED — no dispatch reached the gateway with this
+      // session id, or the record's session cap evicted it. It never means
+      // "no transport".
+      ...(dispatchFacts ? { dispatch: dispatchFacts } : {}),
     };
 
     // The REASON must follow the FOLD's verdict, not the draft's.
@@ -6161,6 +6220,14 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     // reader trusts it.
     if (outcome.checkPage !== "fail" && outcome.pageFailure !== undefined) {
       delete outcome.pageFailure;
+    }
+    // Same reconciliation for the test gate, same reason. `checkTests` has a
+    // fourth state the page gate does not — `"none"` — and it is the one that
+    // makes this guard matter most: a build whose model deleted its last test
+    // file after a failing run would otherwise carry "no tests" beside a list
+    // of failing ones.
+    if (outcome.checkTests !== "fail" && outcome.testFailure !== undefined) {
+      delete outcome.testFailure;
     }
     // `layoutFindings` is deliberately NOT reconciled the same way. It is not
     // an explanation of the verdict, so it does not contradict one: a page
@@ -6206,6 +6273,9 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       emptyStateFindings: outcome.emptyStateFindings ?? null,
       checkTypes: outcome.checkTypes,
       checkTests: outcome.checkTests,
+      // Name the failing tests and their messages, instead of the three words
+      // "some tests fail" that were the whole row until 2026-12-14.
+      testFailure: outcome.testFailure ?? null,
       turnsExhausted: outcome.turnsExhausted,
       budgetExhausted: outcome.budgetExhausted === true,
       wiring: wiringTally,
@@ -6334,13 +6404,22 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
         `[build] honest-status session=${sessionId} status=completed ` +
         `page=${outcome.checkPage} ${pageFailureLine(outcome.pageFailure ?? null)} ` +
         `types=${outcome.checkTypes} testsFailed=${testsFailed} ` +
+        `${testFailureLine(outcome.testFailure ?? null)} ` +
         `auditUnresolved=${auditUnresolvedCount} ` +
         `auditUnavailable=${auditUnavailable}${auditUnavailableRecord ? `(${auditUnavailableRecord.reason})` : ""} ` +
         `hollowControls=${hollowControls} ` +
         `dataLayerFindings=${dataLayerFindings.length} stale=${stillStale.length} ` +
-        `postBuildOverran=${postBuildOverran} turnsExhausted=${result.turnsExhausted} budgetExhausted=${result.budgetExhausted}`,
+        `postBuildOverran=${postBuildOverran} turnsExhausted=${result.turnsExhausted} budgetExhausted=${result.budgetExhausted} ` +
+        // Which transport, which model, which effort. On build 9275a67b this
+        // had to be inferred from two warnings that did NOT appear in the logs.
+        `${dispatchSummaryLine(dispatchFacts)}`,
       );
     }
+
+    // The tallies are on the row now, so the process does not need to keep
+    // them. Best-effort by design: the record's own session cap is what covers
+    // a build that throws past this line.
+    clearDispatchRecord(sessionId);
 
     // Save memory from the final file set after preview/audit repairs.
     try {

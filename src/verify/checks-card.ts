@@ -1,4 +1,5 @@
 import type { EmptyStateFinding, LayoutFinding, PageFailureSummary } from "./page-failure.js";
+import { testFailureDetail, type TestFailureSummary } from "./test-failure.js";
 import type { NoCriteriaReason } from "./completion-audit.js";
 /**
  * The build's own verdict on itself, in the user's words.
@@ -116,6 +117,12 @@ export interface ChecksInput {
    *  the owner nothing they could act on. Absent keeps the generic wording,
    *  because no reason recorded is not a reason to invent one. */
   pageFailure?: PageFailureSummary | null | undefined;
+  /** WHICH tests failed, when the test gate did. Replaces the words "some
+   *  tests fail" — which were the ENTIRE account of the failure on build
+   *  9275a67b (2026-12-14), on a row whose other two gates passed, and which
+   *  nobody can act on. Absent keeps that wording, because no detail recorded
+   *  is not a reason to invent one. */
+  testFailure?: TestFailureSummary | null | undefined;
   /** Layout notes from the same sweep. These get a `warn` row, never a `fail`:
    *  until 2026-12-07 they were ANDed into the page gate, and an ordinary
    *  5-column data table (73px of overflow at 390px) and an ordinary
@@ -230,7 +237,15 @@ export function buildChecksCard(input: ChecksInput): ChecksCard {
   // worth a row on a build nobody asked to test.
   if (input.checkTests !== "none" && input.checkTests !== "never") {
     rows.push(
-      gateRow("tests", "The tests pass", input.checkTests, "all green", "some tests fail"),
+      gateRow(
+        "tests",
+        "The tests pass",
+        input.checkTests,
+        "all green",
+        // Named tests and their messages, instead of the three words that were
+        // the whole receipt for a failing suite until 2026-12-14.
+        testFailureDetail(input.testFailure ?? null),
+      ),
     );
   }
 

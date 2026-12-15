@@ -164,6 +164,21 @@ export type CompletionAudit = {
    *  not in `criteria` and therefore not in any tally above, so a non-zero
    *  value means `unverified === 0` describes only part of what was asked. */
   criteriaDropped?: number;
+  /** What the auditor was NOT shown, from the excerpt budget.
+   *
+   *  Added 2026-12-14. Build 9275a67b's R3 came back `unverified` with the note
+   *  *"The supplied CSS is truncated before any mobile layout rules can be
+   *  checked"* — a true and useful sentence that lived only inside a model's
+   *  prose, where nothing can query it. An `unverified` caused by OUR clip is a
+   *  different finding from one caused by missing code: the first is a budget
+   *  to raise, the second is a build to fix.
+   *
+   *  ABSENT means the field predates the build, not that nothing was clipped.
+   *  Present with two empty arrays means the auditor saw every file whole. */
+  excerpt?: {
+    clipped: Array<{ path: string; shown: number; total: number }>;
+    omitted: string[];
+  };
 };
 
 export type VerifyCheck = {
@@ -189,6 +204,7 @@ export type VerifyReport = {
  * prompt changes were judged, on one build each.
  */
 import type { EmptyStateFinding, LayoutFinding, PageFailureSummary } from "../verify/page-failure.js";
+import type { TestFailureSummary } from "../verify/test-failure.js";
 import type { NoCriteriaReason } from "../verify/completion-audit.js";
 
 export type BuildOutcome = {
@@ -238,6 +254,20 @@ export type BuildOutcome = {
    *  before this field existed has none, so a reader must treat it as unknown
    *  rather than assume a clean page. */
   pageFailure?: PageFailureSummary;
+  /** WHICH tests failed, when the test gate did.
+   *
+   *  Added 2026-12-14 for exactly the reason `pageFailure` was, in the other
+   *  gate. Build 9275a67b finished `tests: "fail"` and the whole receipt said
+   *  "some tests fail" — no file, no test name, no message — while the model
+   *  had run the suite itself and reported a pass. `runTests` builds the list
+   *  (`parseVitestOutput` → `failures`), and both of its call sites recorded
+   *  the status and dropped it.
+   *
+   *  ABSENT means no detail was recorded, which is NOT the same as the tests
+   *  being fine: only `checkTests: "pass"` means that, and `"none"` means
+   *  there were no tests at all. Every row written before this field existed
+   *  has none. */
+  testFailure?: TestFailureSummary;
   /** Layout notes from the page sweep. Advisory: these do NOT decide
    *  `checkPage`. Until 2026-12-07 they did, and both of the commonest shapes
    *  a generated app has — a data table and a centred auth card — failed the
@@ -474,6 +504,32 @@ export type BuildOutcome = {
   promptCache?: {
     inputTokens: number; cachedInputTokens: number; hitRatio: number | null;
     compactions: number; rounds: number; unknownReason: string | null; note: string;
+  };
+  /** What this build actually dispatched on: the transport, the model and the
+   *  reasoning effort that really left the building, tallied across every
+   *  dispatch including the audit, the repair loops and the review.
+   *
+   *  Added 2026-12-14 because build 9275a67b could not be asked a simple
+   *  question — did it reason, and on which transport? The only evidence was
+   *  two warnings that did NOT appear in the logs, and
+   *  `MODAL_REASONING_EFFORT` cannot be read back through the Railway
+   *  connector (names only, values redacted).
+   *
+   *  It records the EFFECTIVE value, not the configured one. Those differ by
+   *  design: on `/v1/chat/completions` a tool-carrying request to a model that
+   *  refused tools-with-reasoning is pinned to `none` from the provider's own
+   *  refusal, whatever the environment says, and on `/v1/responses` a
+   *  configured `"none"` is read as the default effort. `"(none sent)"` in
+   *  `reasoningEfforts` means no reasoning field was sent at all, which is not
+   *  `"none"` — bite 16 exists because those two were confused once.
+   *
+   *  ABSENT means not recorded, NOT "no transport". */
+  dispatch?: {
+    dispatches: number;
+    transports: Partial<Record<"chat" | "responses" | "anthropic", number>>;
+    models: Record<string, number>;
+    reasoningEfforts: Record<string, number>;
+    withTools: number;
   };
   verification?: {
     api: { called: boolean; mismatches: number; endpointsMissed: number };

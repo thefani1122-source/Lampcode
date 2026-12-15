@@ -437,7 +437,26 @@ const ALLOWED_HOSTS_SNIPPET = "allowedHosts: true,";
  * untouched. Same shape as patchViteConfig above: repair the generated file
  * rather than forbid it.
  */
-function patchEntryStylesheet(files: Record<string, string>, log: PreviewLogCallback): void {
+function patchEntryStylesheet(
+  files: Record<string, string>,
+  log: PreviewLogCallback,
+  /**
+   * Which template this sandbox is running.
+   *
+   * Required rather than defaulted, so a new caller has to say. The four names
+   * below are Vite entry points and nothing else: on `nextjs` the entry point
+   * is `app/layout.tsx`, which imports `./globals.css` itself, and
+   * `src/styles.css` does not exist in that template at all
+   * (`template-nextjs-ubuntu.ts` writes `app/globals.css`). So on 2026-12-14
+   * this function was adding a broken import to a file Next.js never compiles,
+   * four times on one build. `src/index.tsx` existing on a Next.js project is
+   * either the parser inventing it — now fixed at the source — or the model
+   * ignoring a prompt that forbids it; neither is a reason to write a stylesheet
+   * import for a stylesheet that is not there.
+   */
+  framework: FullstackFramework,
+): void {
+  if (framework !== "react") return;
   for (const filename of ["src/index.tsx", "src/main.tsx", "src/index.jsx", "src/main.jsx"]) {
     const content = files[filename];
     if (content === undefined) continue;
@@ -3135,9 +3154,18 @@ export async function writeFilesToSandbox(
     logger.debug({ projectId, line }, "[e2b]");
   };
 
-  const framework = sandboxFrameworks.get(projectId) ?? "react";
+  // `resolveFramework`, not the raw `sandboxFrameworks.get(...) ?? "react"`
+  // this line used to be. The in-memory Map is EMPTY after every restart of
+  // this process while the sandbox keeps running in E2B and is later resumed
+  // (bite 32), so the raw read hands a Next.js project the word "react" — and
+  // since 2026-12-14 that word decides whether a stylesheet import is written
+  // into one of its files. A guard is only as safe as the check behind it
+  // (bite 28), so the check had to go to Redis. Seven other raw-fallback reads
+  // remain in this file; they are named in HISTORY and are NOT touched here,
+  // because nothing in this change makes them decide anything new.
+  const framework = await resolveFramework(projectId);
   patchViteConfig(files, log);
-  patchEntryStylesheet(files, log);
+  patchEntryStylesheet(files, log, framework);
   patchServerWebSocket(files, log);
   // Heartbeat: every follow-up write extends the sandbox lifetime so an
   // actively-used session never hits the timeout set at create/resume.
@@ -3377,7 +3405,7 @@ export async function createPreviewSandbox(
   };
 
   patchViteConfig(files, log);
-  patchEntryStylesheet(files, log);
+  patchEntryStylesheet(files, log, framework);
   patchServerWebSocket(files, log);
 
   let sandbox: Sandbox | undefined;

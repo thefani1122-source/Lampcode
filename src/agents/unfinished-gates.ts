@@ -82,6 +82,7 @@
 
 import type { GateOutcome, PageGateOutcome, TestGateOutcome } from "./tools.js";
 import { pageFailureLine, type PageFailureSummary } from "../verify/page-failure.js";
+import { testFailureDetail, type TestFailureSummary } from "../verify/test-failure.js";
 
 /** Which gate, and what is wrong with it. */
 export interface UnfinishedGate {
@@ -99,6 +100,10 @@ export interface GateSnapshot {
   writesAfterCheckTypes?: number | undefined;
   writesAfterCheckTests?: number | undefined;
   pageFailure?: PageFailureSummary | undefined;
+  /** WHICH tests failed, for the nudge to quote. Carried for the same reason
+   *  `pageFailure` is: "the test run FAILED" is a scold, and a test name with
+   *  its assertion message is something to act on. */
+  testFailure?: TestFailureSummary | undefined;
 }
 
 export interface UnfinishedGateOptions {
@@ -186,6 +191,13 @@ export function gateNudgeMessage(
    *  three gates all pass can still have a button that calls nothing, and that
    *  is the case this was added for. */
   deterministic?: DeterministicObjection | null,
+  /** WHICH tests failed. Quoted verbatim for the same reason `pageFailure` is
+   *  — and needed more, because the model cannot look this up: the tools that
+   *  ran the suite were deleted on 2026-12-09, so unless it re-runs vitest
+   *  itself over the whole project it has no way to know which test the
+   *  SERVER's run objects to. On build 9275a67b it ran one test file, read a
+   *  pass, and was right about that file while the project-wide run failed. */
+  testFailure?: TestFailureSummary | undefined,
 ): string | null {
   if (gates.length === 0 && !deterministic) return null;
 
@@ -221,6 +233,21 @@ export function gateNudgeMessage(
   const detail = pageFailure ? pageFailureLine(pageFailure) : "";
   if (detail && gates.some((g) => g.gate === "page" && g.state === "failing")) {
     lines.push("", `Page failure detail: ${detail.slice(0, NUDGE_FAILURE_CHARS)}`);
+  }
+
+  // The failing tests themselves. Bounded by the same constant as the page
+  // detail, for the same reason: a nudge that grows with the project's
+  // breakage is a nudge that pushes the files out of context.
+  if (testFailure && gates.some((g) => g.gate === "tests" && g.state === "failing")) {
+    lines.push(
+      "",
+      `Failing tests, from a project-wide \`npx vitest run\` this build performed: ` +
+        testFailureDetail(testFailure).slice(0, NUDGE_FAILURE_CHARS),
+      "",
+      "Run it the same way — `npx vitest run`, with no file argument — before concluding " +
+        "it passes. A single test file passing on its own does not clear this, and a test " +
+        "the template owns rather than one you wrote is still a real failure worth naming.",
+    );
   }
 
   // The findings themselves, not a count of them. A count is a scold; a path,

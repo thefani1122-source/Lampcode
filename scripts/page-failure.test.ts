@@ -412,7 +412,12 @@ const dispatchSrc = readFileSync(new URL('../src/agents/dispatcher.ts', import.m
 // length (947 / 286 / 141 chars as of 2026-12-07). If a comment inside one of
 // them grows past this, the three cases below go red rather than silently
 // matching nothing — which is how this cap earned its number.
-const DECL_WINDOW = 1400
+// Wide enough for the longest of the three blocks — tools.ts carries the full
+// doc comments and measured 1,762 chars once `testFailure` joined it on
+// 2026-12-14. A window that is too SHORT does not fail loudly: the regex simply
+// matches nothing and the count case below goes red, which is how this was
+// caught. Keep it comfortably above the real length.
+const DECL_WINDOW = 2600
 const DECL_RE = (): RegExp =>
   new RegExp(`writesAfterCheckTests\\?: number;[\\s\\S]{0,${DECL_WINDOW}}?\\n\\s*\\}`, 'g')
 const declarationsFound = [
@@ -432,6 +437,10 @@ ok(
 ok(
   'and every one of them carries emptyStateFindings',
   declarations.length === 3 && declarations.every((d) => d.includes('emptyStateFindings')),
+)
+ok(
+  'and every one of them carries testFailure',
+  declarations.length === 3 && declarations.every((d) => d.includes('testFailure')),
 )
 
 console.log(failures === 0 ? '\nAll page-failure cases passed.' : `\n${failures} case(s) failed.`)

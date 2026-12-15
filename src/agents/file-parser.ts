@@ -132,16 +132,6 @@ const ROOT_FILES = new Set([
 
 // ── Default generated file contents ──────────────────────────────────────────
 
-const DEFAULT_INDEX_TSX = `import React from 'react';
-import ReactDOM from 'react-dom/client';
-import App from './App';
-
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>
-);`;
-
 // ── Path helpers ──────────────────────────────────────────────────────────────
 
 /**
@@ -306,10 +296,33 @@ export function parseFilesFromContent(content: string): ParsedFile[] {
   // is responsible for detecting a missing entry point on new builds via
   // findMissingFullstackFiles() (framework-aware) and failing with a real error.
 
-  // Generate src/index.tsx if absent (React entry point — always needed)
-  if (!fileMap.has("src/index.tsx")) {
-    fileMap.set("src/index.tsx", DEFAULT_INDEX_TSX);
-  }
+  // NOTE: src/index.tsx is NOT auto-injected either, and used to be — deleted
+  // 2026-12-14. The note above about src/App.tsx was written and then not
+  // applied one line further down.
+  //
+  // What it cost, measured on build 9275a67b (a Next.js project): four
+  // `[e2b] generated entry point dropped the stylesheet import — re-added
+  // filename="src/index.tsx"` warnings, on a build whose model never wrote
+  // that file and whose prompt forbids it from writing it. The injected copy
+  // was `DEFAULT_INDEX_TSX`, which is `template.ts`'s own `INDEX_TSX` minus
+  // its `import './styles.css'` line — so on React the parser overwrote the
+  // template's working entry point with a worse one that `patchEntryStylesheet`
+  // then had to repair, and on Next.js it wrote a file Next never compiles
+  // whose repaired import points at a `src/styles.css` that template does not
+  // have (it has `app/globals.css`).
+  //
+  // Nothing needed it. BOTH templates write their own entry point —
+  // `e2b-template/template.ts` line 334 writes `/home/user/app/src/index.tsx`
+  // from `INDEX_TSX`, stylesheet import included — and the Sandpack preview
+  // this was "ensuring required files" for no longer exists; the only
+  // surviving mentions of it in src/ are comments.
+  //
+  // And it reached twenty callers while exactly ONE of them guarded against it
+  // (`build.ts` filtered the path back out for non-react frameworks, on the
+  // first parse only). Every repair loop — syntax, orphan, wiring, type-check,
+  // audit — parsed its reply through here and was handed the file again. Bite
+  // 23, word for word: guard every caller, not the obvious one. The honest fix
+  // is for the parser not to invent files at all.
 
   // NOTE: package.json is NOT auto-injected. E2B bakes the correct package.json
   // (React 19, Tailwind v4, shadcn) into the template image; BAKED_FILES blocks
@@ -554,12 +567,21 @@ export function findMissingFullstackFiles(
 ): string[] {
   // Backend runtime is selected by the build pipeline. Do not infer Python
   // from the presence of main.py: the point of this gate is to catch it missing.
+  // src/index.tsx was on all three python lists and is on none of them now
+  // (2026-12-14). It only ever passed because parseFilesFromContent injected
+  // it; with that gone, a python build whose model omitted the entry point
+  // would report it missing, pay for a focused retry dispatch, and then tell
+  // the user "Some files could not be generated: src/index.tsx" — about a file
+  // `e2b-template/template.ts` has already written to the sandbox. The node
+  // lists below have never required it, for that reason. This changes nothing
+  // about src/App.tsx, which the template also writes but which the model must
+  // replace to build anything at all.
   const required = backendRuntime === "python"
     ? (database === "none"
-        ? ["src/server/main.py", "requirements.txt", "src/lib/api.ts", "src/App.tsx", "src/index.tsx"]
+        ? ["src/server/main.py", "requirements.txt", "src/lib/api.ts", "src/App.tsx"]
         : database === "supabase"
-          ? ["src/server/main.py", "requirements.txt", "src/db/types.ts", "src/db/schema.sql", "src/lib/api.ts", "src/App.tsx", "src/index.tsx"]
-          : ["src/server/main.py", "requirements.txt", "src/db/types.ts", "src/lib/api.ts", "src/App.tsx", "src/index.tsx"])
+          ? ["src/server/main.py", "requirements.txt", "src/db/types.ts", "src/db/schema.sql", "src/lib/api.ts", "src/App.tsx"]
+          : ["src/server/main.py", "requirements.txt", "src/db/types.ts", "src/lib/api.ts", "src/App.tsx"])
     : framework === "nextjs"
       ? [
           "app/page.tsx",
@@ -597,7 +619,18 @@ export function validateSandpackFiles(files: Record<string, string>): {
   const errors: string[] = [];
 
   if (!files["src/App.tsx"]) errors.push("Missing src/App.tsx");
-  if (!files["src/index.tsx"]) errors.push("Missing src/index.tsx");
+  // src/index.tsx is NOT asserted. Both templates write their own, so the only
+  // reason this ever passed was the parser injecting one — and with that gone
+  // (see the note in parseFilesFromContent) this would newly tell a user their
+  // intact project is missing a file the sandbox has had all along. That is
+  // the same falsehood build.ts's comment at the single call site already
+  // describes, which is why the call is skipped for every agentic build.
+  //
+  // The two assertions left beside it are about template-owned files too, and
+  // are deliberately NOT touched here: nothing in this change affects what they
+  // report, and the call site they run from is already limited to non-agentic,
+  // non-fullstack, no-existing-code builds. They are named in HISTORY as
+  // adjacent and still standing.
   if (!files["package.json"]) errors.push("Missing package.json");
 
   if (files["src/App.tsx"] && !/export\s+default/.test(files["src/App.tsx"])) {
