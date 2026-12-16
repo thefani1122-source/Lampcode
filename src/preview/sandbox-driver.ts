@@ -172,12 +172,29 @@ export const E2B_PROJECT_DIR = "/home/user/app";
  * Wraps an E2B sandbox as a `SandboxHandle`, adding the two properties the SDK
  * object does not carry.
  *
- * THIS MUST DELEGATE, NEVER SPREAD. `{ ...sbx, projectDir }` type-checks
- * perfectly — the shape matches — and produces an object with NO methods,
- * because `commands`, `files`, `getHost` and the rest live on the prototype
- * and a spread copies own enumerable properties only. The failure would land
- * on the first real sandbox in production, not in CI. Each method below is
- * called as a method on its own owner, so `this` is whatever the SDK expects.
+ * THIS MUST DELEGATE, NEVER SPREAD. `{ ...sbx, projectDir }` produces an
+ * object missing every method, because `commands` and `files` are instance
+ * properties on E2B's `Sandbox` while `getHost`, `setTimeout`, `pause`, `kill`
+ * and `updateNetwork` live on the prototype, and a spread copies own
+ * enumerable properties only.
+ *
+ * MEASURED, because the first version of this comment claimed the opposite.
+ * It said typecheck would NOT catch a spread. It does: TypeScript models the
+ * spread of a class instance as its own properties, so the five prototype
+ * methods are reported missing at compile time —
+ *   `TS2739: Type '{ … files: Filesystem; commands: Commands; … }' is missing
+ *    the following properties from type 'SandboxHandle': getHost, setTimeout,
+ *    pause, kill, updateNetwork`
+ * while `files` and `commands` survive. So the compiler catches the prototype
+ * half and the case in `local-driver.test.ts` is belt-and-braces rather than
+ * the only guard — which is a better position to be in, and worth stating
+ * accurately rather than keeping the scarier story.
+ *
+ * Delegation is still what this does, for a reason the spread cannot give:
+ * each method below is called ON ITS OWNER, so `this` is whatever the SDK
+ * expects, and the compiler checks every argument and return against the real
+ * SDK types at one named place. That check is what found the
+ * `exactOptionalPropertyTypes` mismatch the Step-1 blanket cast had hidden.
  */
 function wrapE2bSandbox(sbx: E2bSandbox): SandboxHandle {
   return {

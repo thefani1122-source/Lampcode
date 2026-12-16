@@ -25,7 +25,7 @@ live preview. Competitors: Lovable, Bolt, Replit. This repo is the **backend**; 
 | Build | tsup → `dist/` |
 | Deploy | **Railway** again (new account, $5 credit), Railpack from `main`; `Dockerfile` and `render.yaml` are portable fallbacks |
 | LLM | OpenAI-compatible gateway → **Azure AI Foundry**, see below |
-| Sandbox | E2B v2 SDK, template `lampcode-vite` (`e2b-template/template.ts` + `build.ts`). Since 2026-12-16 construction goes through `src/preview/sandbox-driver.ts` — a 12-operation `SandboxHandle` — so `e2b-service.ts` no longer imports the `e2b` package and a second substrate can be plugged in without touching it. **There is no second driver yet.** |
+| Sandbox | E2B v2 SDK, template `lampcode-vite` (`e2b-template/template.ts` + `build.ts`). Since 2026-12-16 construction goes through `src/preview/sandbox-driver.ts` — a 14-member `SandboxHandle` (12 operations plus `projectDir` and `previewScheme`) — so `e2b-service.ts` no longer imports the `e2b` package, no longer holds `PROJECT_DIR` (that constant was DELETED, not kept as a fallback) and no longer hardcodes the preview scheme. `src/preview/local-driver.ts` is the second driver, on `node:child_process` + `node:fs/promises`, with 58 cases against a real temp directory. **Nothing selects it yet, and it does not materialise a template** — the E2B template is an OS image, not a file set, so `create()` requires a directory that is already a project. Its `updateNetwork` **throws**: see bite #37. |
 | Sandbox state | Redis, key `e2b:sandbox:{projectId}` |
 | DB | Supabase Postgres + Drizzle |
 | Realtime | Socket.IO |
@@ -438,7 +438,9 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
 9. **Importing `e2b-service.ts` outside the server process hangs** (it pulls config and Redis.
    The E2B SDK left that list on 2026-12-16 — see the Sandbox row above — but the other two are
    enough, so every rule here is unchanged). `review-units.ts` copies its baked-file list instead,
-   guarded by a case that reads the file as TEXT.
+   guarded by a case that reads the file as TEXT. Two tests read `E2B_PROJECT_DIR` out of
+   `sandbox-driver.ts` for the same reason — that module IS import-safe, but a text read beside
+   one that cannot be an import keeps the pair consistent.
 10. **`selectTemplate` is FAIL-CLOSED, and Next.js is the default build.**
     `DEFAULT_BUILD_FRAMEWORK` is `nextjs`, so most builds ask for the Next.js template — and
     `selectTemplate("nextjs")` **throws** unless `NEXTJS_TEMPLATE_ID` matches
@@ -1133,6 +1135,41 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     upstream — it is what made `databaseConnected: true` on that row — while `writePreviewEnv`
     tests `if (url && anon)` and wrote nothing, silently. A credential that cannot authenticate
     is not a credential.
+
+37. **A no-op is honest when the substrate never promised the thing, and a LIE when it
+    promised and cannot deliver.** The rule that decided every operation in
+    `src/preview/local-driver.ts`, the second sandbox driver (2026-12-16).
+
+    `setTimeout` extends a remote lease and `pause` stops an hourly bill; a local directory has
+    neither, so both resolve and nothing is lost. **`updateNetwork` THROWS**, because it applies
+    a limit the USER APPROVED. `src/verify/tool-run-exec.ts` has been fail-closed around it since
+    the 2026-12-05 incident — a tool approved for `api.themoviedb.org` ran with the sandbox's
+    full network — and its comment states the doctrine: *an approval is a limit the user agreed
+    to, not a preference; if it cannot be applied, the honest outcome is that nothing runs.* So
+    the hole was already shut and the only thing a new driver had to do was **not lie to it**. A
+    driver that resolved there would type-check, pass a smoke test, show a green preview, and
+    hand every approved-and-limited tool the user's whole network. Canary: typecheck passes,
+    three cases red.
+
+    Two more of the same shape. A **non-zero exit throws**, in a form `isCommandExit` recognises,
+    because E2B does and two catch sites read `stdout`/`exitCode` off the error — returning the
+    failure instead makes both read success, i.e. a `tsc` run with twenty errors reported as a
+    clean type check. And **file access is contained to the project directory**: E2B does not
+    need that because the container is the blast radius, but here it is the user's own machine,
+    and this layer must not rely on the tool layer above it refusing `..` (bite 23).
+
+    **Removing a name silently disarms every negative assertion that mentions it.** Deleting
+    `PROJECT_DIR` turned `!service.includes('… ${PROJECT_DIR}/src/${relPath} …')` into a check
+    that could not fail whatever the code did. Worse than a red, because a red gets looked at.
+    Grep for the name across every test when you remove one.
+
+    **And a vacuous case can look like a passing canary.** A canary that changed
+    `opts.timeoutMs ?? 60_000` to `||` produced ZERO reds: the case ran `sleep 0.4` with
+    `timeoutMs: 0`, and `|| 60_000` turns the zero into sixty seconds, so it survived either way.
+    The only distinguishing command runs over a minute. The behavioural case is kept and
+    **relabelled weak in its own name**, and the property is pinned at the source beside the
+    reason. Bite 27, fifth or sixth time: when a case will not go red under a canary, suspect the
+    case.
 
 ## What makes this product different — and why it is currently invisible
 

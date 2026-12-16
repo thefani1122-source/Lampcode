@@ -9259,3 +9259,234 @@ normalisation · (3) lift the build loop out of `src/server/routes/build.ts` (7,
 the main dispatch, all 13 repairs and 10 route handlers) into a callable library · (4) put
 Postgres/Redis behind a `store` interface so neither is required locally · (5) `bin` plus the
 user's own API key.
+
+---
+
+## 2026-12-16 — Step 2 of the substrate port: the handle owns the project directory and the preview scheme, and a second driver exists
+
+Step 1 (`ad792a4`, same day) put a twelve-operation `SandboxHandle` between
+`e2b-service.ts` and the E2B SDK. **An interface with exactly one implementation
+is a promise, not a property.** This is the second implementation, and writing it
+is what tested whether the seam had been drawn in the right place.
+
+### Two things in `e2b-service.ts` still belonged to E2B, and both broke silently
+
+Found by reading, not by a failure — there was nothing to fail yet.
+
+**`const PROJECT_DIR = "/home/user/app"` (line 72), read from 18 code sites.**
+Baked into the template by `.setWorkdir('/home/user/app')` in
+`e2b-template/template.ts`, so it is E2B's value, not this module's. 21
+occurrences in all; the other 3 were comments. Four other files
+(`agents/tools/grep.ts`, `agents/tools/glob.ts`, `agents/file-parser.ts`,
+`ingest/clone.ts`) mention it **only in comments** — zero code coupling, which
+was the measurement that made this a one-file change.
+
+The constant was **DELETED** rather than kept as a fallback. A fallback lets a
+missed site keep compiling while pointing at a path the other substrate does not
+have — the quiet failure this whole exercise is about. With the constant gone,
+`tsc` is the enumerator. All 18 sites already had `sandbox` in scope, so the
+replacement type-checked on the first pass; the expected list of "sites where
+`sandbox` is not available" turned out to be empty.
+
+**`previewUrlFor` hardcoded `https://`** (`return \`https://${sandbox.getHost(…)}\``).
+A local driver would have produced `https://localhost:5173` — a URL that never
+resolves — from a function reporting success. Same class as the hardcoded
+`port-{id}.e2b.dev` string the comment right above it already warns about, one
+layer up. So `previewScheme: "http" | "https"` is on the handle.
+
+`getHost` **stays**, and that is deliberate. It has exactly two call sites and
+they want different things: `2167` needs the bare host for
+`LAMPCODE_PREVIEW_HOST` (Next.js dev refuses unknown hostnames) and `2193`
+builds the URL. Replacing `getHost(port)` with a `previewUrl(port)` would have
+broken the first. One property beats one method here: the host logic stays in
+one place.
+
+### `e2bDriver` now wraps by delegation — and the compiler earned its keep
+
+Step 1 cast the SDK object: `as unknown as SandboxHandle`. With two properties
+the SDK does not carry, something has to construct a new object, and the
+tempting form is a spread.
+
+**A spread would have been wrong**, because `getHost`, `setTimeout`, `pause`,
+`kill` and `updateNetwork` live on the prototype and a spread copies own
+enumerable properties only. `wrapE2bSandbox` delegates each method on its owner
+instead, so `this` is whatever the SDK expects.
+
+**And the first version of that reasoning, written in the file and said out
+loud, was WRONG about why.** It claimed typecheck would not catch a spread. The
+canary showed it does:
+
+```
+TS2739: Type '{ projectDir: string; previewScheme: "https"; files: Filesystem;
+commands: Commands; pty: Pty; git: Git; sandboxId: string; … }' is missing the
+following properties from type 'SandboxHandle': getHost, setTimeout, pause,
+kill, updateNetwork
+```
+
+TypeScript models a class-instance spread as its own properties, so the five
+prototype methods are reported missing at compile time while `files` and
+`commands` — instance properties on E2B's `Sandbox` — survive. The compiler
+catches the prototype half. Both the file comment and the test comment were
+corrected to say so; keeping the scarier story would have been the easier edit.
+
+Delegation is still what ships, for the reason the spread cannot give: it puts
+every argument and return under the compiler's eye at one named place. **That
+check found what Step 1's blanket cast had hidden.** Under
+`exactOptionalPropertyTypes`, our `background?: boolean | undefined` is not the
+SDK's `background?: boolean`. Identical at runtime, different to the checker,
+and invisible behind a cast. Two casts remain, both at that one boundary, both
+explained in place.
+
+`files.write` needed **neither** — `string | ArrayBuffer` is a subset of the
+SDK's data union, so the compiler checks that one for real. The cast first
+written there was not merely unnecessary but **wrong**: `Parameters<>` on an
+overloaded method resolves to its **last** overload, which for `write` is the
+batch form `(files: WriteEntry[], opts?)`, so the cast named
+`FilesystemWriteOpts | undefined` as the data type. A cast that looks like
+rigour and is noise.
+
+### `src/preview/local-driver.ts` — one rule decided every no-op
+
+Thirteen operations on `node:child_process` and `node:fs/promises`.
+
+> **A no-op is honest when the substrate never promised the thing. It is a lie
+> when the substrate promised it and cannot deliver.**
+
+| operation | local behaviour | why |
+|---|---|---|
+| `setTimeout` | resolves | extends a remote lease; a directory has none |
+| `pause` | resolves | stops an hourly bill; a directory has none |
+| `updateNetwork` | **THROWS** | applies a limit **the user approved** |
+
+That last row is the whole reason the file is worth reviewing carefully, and it
+was arrived at by being **wrong first**. The working assumption going in was
+that a local driver would open a network-isolation hole that needed closing.
+Reading `src/verify/tool-run-exec.ts:169-191` showed the hole was already shut,
+and has been since 2026-12-05:
+
+```ts
+let networkEnforced = false;
+try { await sandbox.updateNetwork(plan.network); networkEnforced = true; }
+catch { log.error(…) }
+…
+if (!networkEnforced) return blankToolOutcome(plan, "network-refused");
+```
+
+Its comment records the incident verbatim — *a tool the user had approved for
+api.themoviedb.org ran with the sandbox's full network… An approval is a limit
+the user agreed to, not a preference: if it cannot be applied, the honest
+outcome is that nothing runs.* So the fail-closed path was in place and the only
+thing a new driver had to do was **not lie to it**. A driver whose
+`updateNetwork` resolved would type-check, pass a smoke test, show a green
+preview, and hand every approved-and-limited tool the user's whole network.
+Canary C2: typecheck **passes**, three cases red.
+
+**A non-zero exit THROWS**, shaped so `isCommandExit` recognises it. E2B does,
+and two catch sites in `e2b-service.ts` read `stdout`/`exitCode` off the error.
+A driver that returned the failure instead would make both read success — a
+`tsc` run with twenty type errors reported as a clean type check. Canary C4:
+typecheck passes, five cases red.
+
+**File access is contained to the project directory.** E2B does not need this:
+the container is the blast radius, and a path escaping `/home/user/app` still
+lands in something that gets thrown away. Here the blast radius is the user's
+own machine. The tool layer already refuses `..` and absolute paths for
+MODEL-supplied paths, but this driver sits below that and must not depend on a
+caller above it being careful — bite 23, word for word.
+
+**What it does not do, stated in the file:** it does not materialise a template.
+`template.ts:485-497` runs apt, installs Node and Python, installs `tsx`,
+`typescript` and `vite` globally, scaffolds Vite and sets the workdir. That is
+an **OS image**, not a file set, so `create()` requires a directory that is
+already a project and says so when it is not, rather than making an empty folder
+and letting the first `npm run dev` fail with something unrelated (bite 32).
+
+### Canaries — and two of them found holes in the tests, not the code
+
+| # | revert | typecheck | reds |
+|---|---|---|---|
+| C1 | `e2bDriver` spreads instead of delegating | **fails** (see above) | 3 |
+| C2 | `updateNetwork` resolves silently | passes | 3 |
+| C3 | path containment removed | — | **not run** |
+| C4 | non-zero exit returned, not thrown | passes | 5 |
+| C5 | `opts.timeoutMs ?? 60_000` → `\|\|` | passes | **0 → 1** |
+| C6 | `previewScheme` → hardcoded `https` | passes | 1 |
+| C7 | `PROJECT_DIR` reinstated as a constant | passes | 2 |
+
+**C3 was not run.** The change — deleting a path-containment guard — was
+declined as destructive, and it was not retried by another route. Reasoning
+about what it would have shown found a real hole all the same: the escape cases
+were `try { write } catch { blocked = true }`, so with the guard gone a write to
+`/etc/passwd` throwing `EACCES` would have satisfied them and the case would
+have passed for the wrong reason. Both escape assertions now require the
+containment message specifically. The load-bearing case —
+`${projectDir}/../escaped.txt`, which with the guard gone **succeeds** in a
+writable temp directory — would still go red, and so would "and nothing
+escaped".
+
+**C5 produced ZERO reds, and bite 27 was right again: suspect the assertion.**
+The case ran `sleep 0.4` with `timeoutMs: 0` and asserted it survived. Under
+`|| 60_000` the zero becomes sixty seconds, so a 0.4-second command survives
+either way — **the case was vacuous**. The only command that distinguishes `??`
+from `||` runs longer than the 60-second default, which is not a test anyone
+should wait for. So the behavioural case is kept, **relabelled in its own name**
+as weak (`"timeoutMs: 0 does not kill the command (weak: passes under || too)"`),
+and the property is pinned at the source instead, with the reason written beside
+it. That the property matters is not theoretical: `e2b-service.ts`'s own comment
+records E2B killing the dev server one minute after boot for exactly this.
+
+C7 left `sandbox-shims.test.ts` green, which is correct and was the point of
+re-pinning it: that assertion is about the framework branch, not about how the
+project directory is spelled.
+
+### Four assertions elsewhere, found by one grep rather than one red at a time
+
+The full suite first crashed at `sandbox-shims.test.ts:98`. Rather than fix it
+and re-run (bite 30/34: patching a list one entry at a time is the tell of a
+deny-list), every test file was grepped for `PROJECT_DIR` and for the hardcoded
+scheme at once. Four real sites, two stale comments:
+
+* **`sandbox-shims.test.ts:85`** pinned the literal
+  `'const uiRoot = framework === "nextjs" ? PROJECT_DIR : `${PROJECT_DIR}/src`'`.
+  Bite 35 — a case that pins HOW instead of WHAT, now the sixth or seventh time
+  this month. Re-pinned to the framework branch with the directory left open.
+* **its sibling NEGATIVE, `:93`, went VACUOUS.** It forbade
+  `` `const path = `${PROJECT_DIR}/src/${relPath}`` ``, a literal that could no
+  longer appear whatever the code did once the constant was gone. **Worse than
+  a red**, because a red gets looked at and a vacuous pass does not. This is the
+  failure mode to watch for whenever a name is removed: every negative assertion
+  mentioning that name silently stops testing anything.
+* **`ingest.test.ts:393`** read the constant out of `e2b-service.ts` to prove the
+  ingest directory cannot `rm -rf` the project. It reads `E2B_PROJECT_DIR` from
+  `sandbox-driver.ts` now and `TOOLS_DIR` from `e2b-service.ts`, where it still
+  lives — the sandbox-side tool scripts are E2B's and have no local equivalent.
+* **Step 1's fake handle** needed the two new properties, and **the compiler
+  required that edit**. A fake that satisfies a widened contract without being
+  touched is a fake that is no longer testing the contract.
+
+One case in the new suite went red on its own first run and was fixed rather
+than loosened: it asserted that 40% of `sandbox-driver.ts` survives
+comment-stripping, a threshold borrowed from a test on another file. That file
+is 71% documentation, so 29% surviving is correct. A ratio was the wrong
+measurement anyway — what bite 27 warns about is a **block** regex eating string
+literals, which a line-by-line stripper structurally cannot do — so it is pinned
+to the property: comment text is gone, the code that follows it is present.
+
+### Verification
+
+`npm run typecheck` 0 (both halves). `npm test` **5,585 cases, 0 failures**,
+reaching `brain-snapshot.test.ts`, the last file in the `&&` chain.
+`npm run build` 0, **1.78 MB**, unchanged. `scripts/local-driver.test.ts` is 58
+cases against a real temp directory with real `bash`, real files, a real failing
+command and a real background process.
+
+### Still open, named rather than assumed
+
+* **There is no template materialisation**, so the local driver cannot start a
+  build from nothing. That is the next step, and it is not a file copy.
+* **Nothing selects the local driver yet.** `setSandboxDriver` exists and the
+  implementation exists; no caller chooses it, because choosing it needs the
+  template question answered first.
+* **The build loop is still inside `src/server/routes/build.ts`** (7,358 lines),
+  and Postgres and Redis are still reached directly rather than through a store
+  interface. Both are real work, both deliberately not started here.

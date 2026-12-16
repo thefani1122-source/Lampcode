@@ -140,10 +140,18 @@ async function main(): Promise<void> {
 
     // `timeoutMs: 0` means NO timeout and the dev server depends on it:
     // e2b-service.ts says "0 = no timeout; the dev server lives as long as the
-    // sandbox". A falsy check here would substitute the default and kill it.
+    // sandbox". A falsy check (`|| 60_000`) would substitute the default.
+    //
+    // The behavioural case below is DELIBERATELY LABELLED as weak. A canary
+    // that changed `??` to `||` produced ZERO reds, because `|| 60_000` turns
+    // 0 into 60s and a 0.4s command survives either way — the case was
+    // vacuous. The only command that distinguishes them runs longer than the
+    // 60s default, which is not a test anyone should wait for, so the property
+    // is pinned at the source instead and this case is kept only to show that
+    // 0 does not kill the command immediately.
     const zeroStart = Date.now();
     const zero = await sandbox.commands.run("sleep 0.4; echo survived", { timeoutMs: 0 });
-    ok("timeoutMs: 0 means NO timeout, not the default",
+    ok("timeoutMs: 0 does not kill the command (weak: passes under `||` too)",
       zero.stdout.trim() === "survived" && Date.now() - zeroStart >= 350,
       JSON.stringify(zero));
 
@@ -196,23 +204,31 @@ async function main(): Promise<void> {
       "/etc/passwd",
       `${projectDir}/../../escaped-twice.txt`,
     ]) {
-      let blocked = false;
+      // Assert the CONTAINMENT error specifically, not merely "something
+      // threw". A bare try/catch here had a hole: with the guard removed,
+      // writing to /etc/passwd throws EACCES on most machines, which would
+      // have satisfied `blocked` and passed the case for the wrong reason.
+      // Found while reasoning about what a canary for this guard would show.
+      let blockedBy = "";
       try {
         await sandbox.files.write(escape, "should never be written");
-      } catch {
-        blocked = true;
+      } catch (err) {
+        blockedBy = err instanceof Error ? err.message : String(err);
       }
       ok(`write refuses a path outside the project: ${escape.replace(projectDir, "<project>")}`,
-        blocked);
+        /refusing to touch a path outside the project directory/.test(blockedBy),
+        blockedBy === "" ? "nothing threw — the write went through" : blockedBy);
     }
     ok("and nothing escaped", !existsSync(join(root, "escaped.txt")));
-    let cwdBlocked = false;
+    let cwdBlockedBy = "";
     try {
       await sandbox.commands.run("pwd", { cwd: "/etc" });
-    } catch {
-      cwdBlocked = true;
+    } catch (err) {
+      cwdBlockedBy = err instanceof Error ? err.message : String(err);
     }
-    ok("a command's cwd is contained too, not just file paths", cwdBlocked);
+    ok("a command's cwd is contained too, not just file paths",
+      /refusing to touch a path outside the project directory/.test(cwdBlockedBy),
+      cwdBlockedBy === "" ? "the command ran in /etc" : cwdBlockedBy);
 
     // ── 9. THE NO-OP RULE ──────────────────────────────────────────────────
     // Resolves where nothing was promised…
@@ -269,12 +285,17 @@ async function main(): Promise<void> {
   }
 
   // ── 12. the E2B driver WRAPS BY DELEGATION, never by spread ─────────────
-  // This is a source assertion because it cannot be run: constructing a real
-  // E2B sandbox needs the network and an API key. `{ ...sbx, projectDir }`
-  // TYPE-CHECKS PERFECTLY — the shape matches — and produces an object with no
-  // methods at all, because `commands`, `files` and `getHost` live on the
-  // prototype and a spread copies own enumerable properties only. The failure
-  // would land on the first real sandbox in production, not here.
+  // A source assertion because it cannot be run: constructing a real E2B
+  // sandbox needs the network and an API key.
+  //
+  // Canary-measured, and it corrected what this comment first said. A spread
+  // IS caught by typecheck — TypeScript models a class-instance spread as its
+  // own properties, so `getHost`, `setTimeout`, `pause`, `kill` and
+  // `updateNetwork` are reported missing, while `files` and `commands` (which
+  // are instance properties on E2B's Sandbox, not prototype methods) survive.
+  // So this case is a second line of defence, not the only one. Kept anyway:
+  // it names the property in words, and it is the thing that fails first and
+  // most legibly if someone reaches for a spread again.
   const driverSrc = readFileSync("src/preview/sandbox-driver.ts", "utf8");
   // Strip comments LINE BY LINE (bite 27: a block-comment regex eats string
   // literals containing `/*`, and this file's own docstring contains the very
@@ -352,6 +373,27 @@ async function main(): Promise<void> {
     topLevelImports.every((m) => m?.startsWith("node:")),
     `value imports: ${JSON.stringify(topLevelImports)}`);
   ok("it does not import e2b", !/from "e2b"/.test(localSrc));
+
+  // ── 15. the timeout is read with ??, never with || ──────────────────────
+  // See section 5: this is the ONLY practical guard for "timeoutMs: 0 means no
+  // timeout". `||` would turn 0 into the 60s default and kill the dev server
+  // one minute after boot — the exact bug e2b-service.ts's comment records
+  // against E2B's own default. Bite 26's family: a falsy check on a number
+  // whose zero is meaningful.
+  const localCode = localSrc
+    .split("\n")
+    .filter((l) => {
+      const t = l.trim();
+      return !(t.startsWith("//") || t.startsWith("/*") || t.startsWith("*"));
+    })
+    .join("\n");
+  ok("the local driver's comment stripper works too",
+    !localCode.includes("A no-op is honest when") && localCode.includes("export function createLocalDriver"),
+    `${localSrc.length} → ${localCode.length}`);
+  ok("the command timeout is read with ?? so 0 survives",
+    /const timeoutMs = opts\.timeoutMs \?\? 60_000;/.test(localCode)
+      && !/opts\.timeoutMs \|\|/.test(localCode),
+    "`|| 60_000` turns 0 into 60s and kills the dev server a minute after boot");
 }
 
 main().then(() => {
