@@ -95,8 +95,12 @@ assert.ok(
 )
 
 // ── The overlay patch does not run where there is no overlay ─────────────────
+// The handle's type name is not part of the invariant — only that the
+// framework reaches this function, so it cannot patch an index.html that
+// Next.js does not have. Pinning the type made this go red on the 2026-12-16
+// driver seam while every property it protects still held.
 assert.ok(
-  service.includes('async function hideViteOverlay(sandbox: Sandbox, framework: FullstackFramework)'),
+  /async function hideViteOverlay\(sandbox: \w+, framework: FullstackFramework\)/.test(service),
   'hideViteOverlay is told which framework it is patching',
 )
 const overlayStart = service.indexOf('async function hideViteOverlay(')
