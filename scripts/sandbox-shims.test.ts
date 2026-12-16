@@ -81,16 +81,25 @@ assert.ok(
 )
 
 // ── The ui root is chosen by framework, and the loop uses it ─────────────────
+// Re-pinned 2026-12-16: the module constant PROJECT_DIR became
+// `sandbox.projectDir`, so the old literal could not match. The PROPERTY is
+// unchanged and is still the thing worth pinning — this is bite 35's lesson
+// (a case that pins HOW instead of WHAT), so the regex names the framework
+// branch and allows whatever the project directory is spelled as.
 assert.ok(
-  service.includes('const uiRoot = framework === "nextjs" ? PROJECT_DIR : `${PROJECT_DIR}/src`'),
+  /const uiRoot = framework === "nextjs" \? [\w.]+ : `\$\{[\w.]+\}\/src`/.test(service),
   'the ui root is root-relative on nextjs and src/ elsewhere',
 )
 assert.ok(
   service.includes('const path = `${uiRoot}/${relPath}`'),
   'the primitives loop writes through uiRoot',
 )
+// This negative went VACUOUS when PROJECT_DIR was removed — the literal it
+// forbade could no longer appear whatever the code did, so it would have
+// passed for ever while proving nothing. That is worse than a red: a red gets
+// looked at. Re-pinned to forbid the hard-coded src/ in its CURRENT spelling.
 assert.ok(
-  !service.includes('const path = `${PROJECT_DIR}/src/${relPath}`'),
+  !/const path = `\$\{[\w.]+\}\/src\/\$\{relPath\}`/.test(service),
   'the primitives loop no longer hard-codes src/',
 )
 

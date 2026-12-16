@@ -41,6 +41,12 @@ const calls: string[] = [];
 function fakeHandle(id: string): SandboxHandle {
   return {
     sandboxId: id,
+    // Added 2026-12-16 with the two substrate properties. The compiler
+    // REQUIRED this edit, which is the interface doing its job: a fake that
+    // satisfies a widened contract without being touched is a fake that is
+    // no longer testing the contract.
+    projectDir: "/fake/project",
+    previewScheme: "http",
     commands: {
       async run(cmd) {
         calls.push(`run:${cmd}`);
@@ -194,7 +200,7 @@ ok("and it builds sandboxes through the driver",
 // tsc enforces this today, which is why it is asserted loosely here: the value
 // of the case is the LIST, so the next person widening the surface can see at
 // a glance what a second driver has to implement.
-for (const op of ["commands", "files", "getHost", "setTimeout", "pause", "kill", "updateNetwork", "sandboxId"]) {
+for (const op of ["commands", "files", "getHost", "setTimeout", "pause", "kill", "updateNetwork", "sandboxId", "projectDir", "previewScheme"]) {
   ok(`SandboxHandle declares ${op}`, new RegExp(`\\b${op}\\b`).test(driverCode));
 }
 for (const op of ["write", "read", "remove", "exists"]) {

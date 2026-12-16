@@ -204,7 +204,7 @@ console.log("\n— grep: searching contents —");
 console.log("\n— glob and grep: the repository boundary —");
 {
   // After ingest_repo the question is about the user's clone, and every other
-  // read tool answers about it. `runShellCommand` prefixes `cd ${PROJECT_DIR}`,
+  // read tool answers about it. `runShellCommand` prefixes `cd ${sandbox.projectDir}`,
   // so without an explicit cd these two would quietly answer about the project
   // being WRITTEN — found by repo-mode.test.ts the hour the tools were written.
   for (const file of ["glob", "grep"]) {

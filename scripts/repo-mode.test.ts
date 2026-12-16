@@ -98,7 +98,7 @@ for (const name of ["find-dead-code", "find-wiring-gaps", "review-code"]) {
 // a shell command wrote, which is what the old pair was blind to.
 //
 // That strength is what makes this case necessary. `runShellCommand` prefixes
-// `cd ${PROJECT_DIR}`, so a disk search goes to the project the build is
+// `cd ${sandbox.projectDir}`, so a disk search goes to the project the build is
 // writing — right on an ordinary build, wrong after `ingest_repo`, where every
 // other read answers about the clone and `ingest_repo`'s own result text
 // promises that these two do as well. Without the `cd`, that text is a lie the

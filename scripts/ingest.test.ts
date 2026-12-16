@@ -380,21 +380,30 @@ for (const [status, want] of [[404, "404"], [401, "refused"], [403, "refused"], 
 }
 
 // ── the directory must not be one that already means something ───────────
-// Every command here starts with `rm -rf REPO_DIR`. If PROJECT_DIR or
-// TOOLS_DIR ever moved onto the same path, ingesting a repository would delete
-// the generated app or the baked check scripts. Read as text because
+// Every command here starts with `rm -rf REPO_DIR`. If the project directory
+// or TOOLS_DIR ever moved onto the same path, ingesting a repository would
+// delete the generated app or the baked check scripts. Read as text because
 // e2b-service cannot be imported outside the server process (CLAUDE.md #9).
+//
+// The project directory moved on 2026-12-16: it is `E2B_PROJECT_DIR` in
+// `sandbox-driver.ts` now, beside the template that bakes it in, and
+// e2b-service reads it off the handle as `sandbox.projectDir`. So this case
+// reads two files instead of one. TOOLS_DIR did NOT move — it is still a
+// module constant, because the sandbox-side tool scripts are E2B's and have
+// no equivalent on another substrate yet.
 {
   const e2b = readFileSync(new URL("../src/preview/e2b-service.ts", import.meta.url), "utf8");
-  const dirOf = (name: string): string | null => {
-    const m = new RegExp(`const ${name} = "([^"]+)"`).exec(e2b);
+  const sandboxDriver = readFileSync(
+    new URL("../src/preview/sandbox-driver.ts", import.meta.url), "utf8");
+  const dirOf = (name: string, src: string): string | null => {
+    const m = new RegExp(`const ${name} = "([^"]+)"`).exec(src);
     return m?.[1] ?? null;
   };
-  const project = dirOf("PROJECT_DIR");
-  const tools = dirOf("TOOLS_DIR");
+  const project = dirOf("E2B_PROJECT_DIR", sandboxDriver);
+  const tools = dirOf("TOOLS_DIR", e2b);
   ok("the sandbox's own directories are still findable", project !== null && tools !== null,
-     `PROJECT_DIR=${project} TOOLS_DIR=${tools} — if the shape changed, update this test rather than deleting it`);
-  for (const [name, dir] of [["PROJECT_DIR", project], ["TOOLS_DIR", tools]] as const) {
+     `E2B_PROJECT_DIR=${project} TOOLS_DIR=${tools} — if the shape changed, update this test rather than deleting it`);
+  for (const [name, dir] of [["E2B_PROJECT_DIR", project], ["TOOLS_DIR", tools]] as const) {
     if (dir === null) continue;
     ok(`the ingest directory is not ${name}`, dir !== REPO_DIR,
        `both are ${dir} — ingesting would rm -rf it`);

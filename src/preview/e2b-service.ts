@@ -69,7 +69,13 @@ import { executeToolRun, blankToolOutcome } from "../verify/tool-run-exec.js";
 
 export type PreviewLogCallback = (line: string) => void;
 
-const PROJECT_DIR = "/home/user/app";
+// PROJECT_DIR used to live here as `const PROJECT_DIR = "/home/user/app"`.
+// It was removed on 2026-12-16: the project directory belongs to the substrate,
+// not to this module, and is now read from `sandbox.projectDir`. E2B's value
+// still exists — as `E2B_PROJECT_DIR` in `sandbox-driver.ts`, next to the
+// template that bakes it in. The constant was DELETED rather than left as a
+// fallback on purpose: a fallback would have let a missed site keep compiling
+// and keep pointing at a path a local substrate does not have.
 // Internal tooling, with its own node_modules holding playwright (template.ts).
 // Any script that imports from it MUST be written INTO this directory: Node
 // resolves a bare specifier like "playwright" relative to the importing FILE,
@@ -774,7 +780,7 @@ async function writePreviewEnv(sandbox: SandboxHandle, projectId: string, log: P
     return;
   }
   try {
-    await sandbox.files.write(`${PROJECT_DIR}/.env`, env);
+    await sandbox.files.write(`${sandbox.projectDir}/.env`, env);
     // Remember the values, not the names: `shell` redacts its output against
     // these by exact match. A short value is skipped by the redactor itself.
     const injected = new Set<string>();
@@ -810,7 +816,7 @@ async function writePreviewEnv(sandbox: SandboxHandle, projectId: string, log: P
  * rather than going through writeFiles().
  */
 async function patchSandboxTsconfig(sandbox: SandboxHandle, log: PreviewLogCallback): Promise<void> {
-  const path = `${PROJECT_DIR}/tsconfig.json`;
+  const path = `${sandbox.projectDir}/tsconfig.json`;
   try {
     const raw = await sandbox.files.read(path);
     const parsed = JSON.parse(raw) as { compilerOptions?: Record<string, unknown> };
@@ -887,7 +893,7 @@ async function hideViteOverlay(sandbox: SandboxHandle, framework: FullstackFrame
   // ignore the log.
   if (framework === "nextjs") return;
   try {
-    const path = `${PROJECT_DIR}/index.html`;
+    const path = `${sandbox.projectDir}/index.html`;
     const html = await sandbox.files.read(path);
     if (typeof html !== "string" || html.includes("vite-error-overlay")) return;
     await sandbox.files.write(path, html.replace("</head>", `  ${OVERLAY_HIDE_STYLE}\n  </head>`));
@@ -912,7 +918,7 @@ async function patchSandboxTypeShims(
   // framework never needed.
   if (framework !== "nextjs") {
     try {
-      await sandbox.files.write(`${PROJECT_DIR}/src/vite-env.d.ts`, VITE_ENV_DTS);
+      await sandbox.files.write(`${sandbox.projectDir}/src/vite-env.d.ts`, VITE_ENV_DTS);
     } catch (err) {
       logger.warn({ err }, "[e2b] could not write src/vite-env.d.ts");
       log("Could not add asset type declarations — the type check may report CSS imports as errors");
@@ -943,7 +949,7 @@ async function patchSandboxTypeShims(
   // resolves nowhere there. That is a separate bug in that template — the
   // prompt promises an alias the template never defines — and guessing a path
   // for it here would hide it rather than fix it.
-  const uiRoot = framework === "nextjs" ? PROJECT_DIR : `${PROJECT_DIR}/src`;
+  const uiRoot = framework === "nextjs" ? sandbox.projectDir : `${sandbox.projectDir}/src`;
   try {
     // Repair the shipped design foundation for existing and newly resumed sandboxes.
     for (const [relPath, content] of Object.entries(PREBAKED_UI_PRIMITIVES)) {
@@ -1047,7 +1053,7 @@ async function installExtraDependencies(
 
   let already: Record<string, string> = {};
   try {
-    const baked = JSON.parse(await sandbox.files.read(`${PROJECT_DIR}/package.json`)) as {
+    const baked = JSON.parse(await sandbox.files.read(`${sandbox.projectDir}/package.json`)) as {
       dependencies?: Record<string, string>;
       devDependencies?: Record<string, string>;
     };
@@ -1082,7 +1088,7 @@ async function installExtraDependencies(
       // `--` ends option parsing, so everything after it is an operand even if
       // a name somehow got past NPM_NAME_RE.
       `npm install --no-save --legacy-peer-deps --prefer-offline --no-audit --no-fund --progress=false --loglevel=error -- ${toInstall.join(" ")}`,
-      { cwd: PROJECT_DIR, timeoutMs: 180_000 },
+      { cwd: sandbox.projectDir, timeoutMs: 180_000 },
     );
     log(`Installed: ${toInstall.join(", ")}`);
   } catch (err) {
@@ -1915,7 +1921,7 @@ export async function runShellCommand(
     return { ran: false, exitCode: null, stdout: "", stderr: "", secrets };
   }
   try {
-    const r = await sandbox.commands.run(`cd ${PROJECT_DIR} && ${command}`, { timeoutMs });
+    const r = await sandbox.commands.run(`cd ${sandbox.projectDir} && ${command}`, { timeoutMs });
     return { ran: true, exitCode: r.exitCode ?? 0, stdout: r.stdout ?? "", stderr: r.stderr ?? "", secrets };
   } catch (err) {
     // A non-zero exit arrives here as a throw. That is a RESULT, not a
@@ -2002,7 +2008,7 @@ async function writeFiles(
   const writable = Object.entries(files).filter(
     ([path]) =>
       !BAKED_FILES.has(path) &&
-      // LLM-controlled paths: block traversal/absolute escapes out of PROJECT_DIR.
+      // LLM-controlled paths: block traversal/absolute escapes out of the project dir.
       !path.includes("..") &&
       !path.startsWith("/"),
   );
@@ -2011,7 +2017,7 @@ async function writeFiles(
   try {
     await Promise.all(
       writable.map(([path, content]) =>
-        sandbox.files.write(`${PROJECT_DIR}/${path}`, content),
+        sandbox.files.write(`${sandbox.projectDir}/${path}`, content),
       ),
     );
   } catch (err) {
@@ -2169,7 +2175,7 @@ async function startDevServer(
   try {
     log(`Starting dev server (${framework})...`);
     await sandbox.commands.run(cmd, {
-      cwd: PROJECT_DIR,
+      cwd: sandbox.projectDir,
       ...(envs ? { envs } : {}),
       background: true,
       // CRITICAL: the SDK's default command timeout is 60s and it applies to
@@ -2187,10 +2193,16 @@ async function startDevServer(
 }
 
 function previewUrlFor(sandbox: SandboxHandle, framework: FullstackFramework): string {
-  // Use the SDK's getHost() — it returns the correct public preview host for
-  // this E2B deployment (domain + region). A hardcoded "port-{id}.e2b.dev"
+  // Use the handle's getHost() — on E2B it returns the correct public preview
+  // host for this deployment (domain + region). A hardcoded "port-{id}.e2b.dev"
   // string is fragile and was the cause of preview URLs that never resolved.
-  return `https://${sandbox.getHost(devPort(framework))}`;
+  //
+  // The SCHEME comes from the handle too, since 2026-12-16. It was `https://`
+  // written here, which is right for E2B and wrong for any substrate serving on
+  // loopback: a local driver would have returned `https://localhost:5173`, a URL
+  // that never resolves, from a function reporting success. Same class of fault
+  // as the hardcoded host above, one layer up.
+  return `${sandbox.previewScheme}://${sandbox.getHost(devPort(framework))}`;
 }
 
 /**
@@ -2254,7 +2266,7 @@ async function ensureBackendServer(sandbox: SandboxHandle, log: PreviewLogCallba
   let envText = "";
   const detected = await sandbox.commands.run(
     "test -f src/server/index.ts && echo NODE; test -f src/server/main.py && echo PY; cat .env 2>/dev/null || true",
-    { cwd: PROJECT_DIR, timeoutMs: 10_000 },
+    { cwd: sandbox.projectDir, timeoutMs: 10_000 },
   );
   if (detected.stdout.includes("PY")) runtime = "python";
   else if (detected.stdout.includes("NODE")) runtime = "node";
@@ -2292,7 +2304,7 @@ async function ensureBackendServer(sandbox: SandboxHandle, log: PreviewLogCallba
       : "NODE_OPTIONS='--experimental-websocket' tsx src/server/index.ts";
   try {
     await sandbox.commands.run(cmd, {
-      cwd: PROJECT_DIR,
+      cwd: sandbox.projectDir,
       background: true,
       timeoutMs: 0, // lives as long as the sandbox (default 60s would kill it)
       envs,
@@ -2312,7 +2324,7 @@ async function ensureBackendServer(sandbox: SandboxHandle, log: PreviewLogCallba
   try {
     const ready = await sandbox.commands.run(
       "for i in $(seq 1 20); do code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 1 http://127.0.0.1:3001/ 2>/dev/null || true); if [ -n \"$code\" ] && [ \"$code\" != \"000\" ]; then echo \"BACKEND_READY_HTTP_$code\"; exit 0; fi; sleep 1; done; echo BACKEND_NOT_READY; exit 1",
-      { cwd: PROJECT_DIR, timeoutMs: 45_000 },
+      { cwd: sandbox.projectDir, timeoutMs: 45_000 },
     );
     readyOutput = ready.stdout + "\n" + ready.stderr;
   } catch (err) {
@@ -2447,7 +2459,7 @@ export async function verifyPreview(projectId: string): Promise<GateResult> {
   let probe: BackendProbeResult = "unknown";
   try {
     const r = await sandbox.commands.run(BACKEND_PROBE_COMMAND, {
-      cwd: PROJECT_DIR,
+      cwd: sandbox.projectDir,
       timeoutMs: 10_000,
     });
     probe = readBackendProbe(r.stdout);
@@ -2599,7 +2611,7 @@ export async function runTests(projectId: string): Promise<TestRunResult> {
   let output = "";
   try {
     const r = await sandbox.commands.run(command, {
-      cwd: PROJECT_DIR,
+      cwd: sandbox.projectDir,
       // Generously above the per-test 10s in vitest.config.ts: a cold first
       // run pays for vite's transform of every imported module.
       timeoutMs: 180_000,
@@ -2708,7 +2720,7 @@ export async function runTypeCheck(projectId: string): Promise<GateResult> {
   let stdout = "";
   try {
     const r = await sandbox.commands.run("tsc --noEmit --pretty false", {
-      cwd: PROJECT_DIR,
+      cwd: sandbox.projectDir,
       timeoutMs: 60_000,
     });
     stdout = r.stdout;
@@ -2850,7 +2862,7 @@ const SECRET_FILE_RE = /(^|\/)\.env(\.|$)/i;
  * Validate a model-chosen path before it reaches the filesystem.
  *
  * Returns the cleaned project-relative path, or null to refuse. Two things are
- * refused: anything that could escape PROJECT_DIR (absolute paths, `..`), and
+ * refused: anything that could escape the project dir (absolute paths, `..`), and
  * the preview env files. The env refusal is not about this project's own
  * secrets — it holds the shared preview Supabase and MongoDB credentials that
  * every generated app in the fleet uses. The agent never needs them: it writes
@@ -2871,7 +2883,7 @@ export async function readProjectFile(projectId: string, path: string): Promise<
   if (!sandbox) throw new Error("no live sandbox for this project");
   const safe = safeProjectPath(path);
   if (!safe) throw new Error(`refused to read "${path}"`);
-  return sandbox.files.read(`${PROJECT_DIR}/${safe}`);
+  return sandbox.files.read(`${sandbox.projectDir}/${safe}`);
 }
 
 /** Remove one validated project file from the live sandbox. */
@@ -2881,7 +2893,7 @@ export async function deleteProjectFileFromSandbox(projectId: string, path: stri
   if (!sandbox) throw new Error("no live sandbox for this project");
   const safe = safeProjectPath(path);
   if (!safe) throw new Error(`refused to delete "${path}"`);
-  const fullPath = `${PROJECT_DIR}/${safe}`;
+  const fullPath = `${sandbox.projectDir}/${safe}`;
   // E2B remove is not a no-op for missing paths; checking first keeps a retry idempotent.
   if (await sandbox.files.exists(fullPath)) await sandbox.files.remove(fullPath);
 }
@@ -2895,7 +2907,7 @@ export async function listProjectFiles(projectId: string): Promise<string[]> {
     "find . -type f " +
       "-not -path './node_modules/*' -not -path './.git/*' -not -path './dist/*' " +
       "-not -path './.next/*' -not -name '.env*' | sed 's|^\\./||' | sort | head -400",
-    { cwd: PROJECT_DIR, timeoutMs: 15_000 },
+    { cwd: sandbox.projectDir, timeoutMs: 15_000 },
   );
   return r.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
 }
