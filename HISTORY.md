@@ -8960,3 +8960,182 @@ stylesheet import; and the stripper swapped for the block-comment form that eats
 * The seven remaining `sandboxFrameworks.get(projectId) ?? "react"` reads in
   `e2b-service.ts`.
 * `validateSandpackFiles`'s two surviving template-owned assertions.
+
+---
+
+## 2026-12-15 — build 320fe9cc: a readiness probe that contradicted its own evidence, MCP relevance that asked the prompt instead of the build, and an expired Supabase token nobody was told about
+
+The owner reported a "simple store" build taking far too long. It had been running
+**46 minutes** and had not finished: `build_sessions` row `320fe9cc-f36f-4a10-be74-3cf3cc82415a`,
+prompt `"mujhe ik watches ka ecomm store bana k do"`, started 14:56:29 UTC, status still
+`running` at 15:42. `build_messages` for it: **27 thinking rounds, 67 tool calls** —
+`edit_file` ×14, `shell` ×14, `read_file` ×12, `write_files` ×5, `read_logs` ×5, `glob` ×4,
+`look_at_page` ×3, `find_dead_code` ×2, and one each of `grep`, `diff_since`,
+`browser_interact`, `find_wiring_gaps`, `note_finding`, `request_write_action`,
+`search_engineering_decisions`, `supabase_query`.
+
+### What the time actually went on
+
+| Time (UTC) | Event |
+|---|---|
+| 14:56:45 | `[mcp] Supabase project list failed stage=list_projects category=http_401` (×2) |
+| 14:56:47 | `[build] mcp relevance … kept=[] dropped=[railway,sentry,linear,google-stitch,n8n,vercel,framer,cloudflare,notion,github,supabase]` |
+| 14:57:01 | `supabase_query` → `Supabase MCP error: … {"message":"Invalid access token"}` |
+| 14:57–15:18 | the model wrote the app — 12 files, framework `nextjs`. This half worked. |
+| 15:18:38 | `[E2B] Resumed sandbox: iflc6n3ca6bw8pphdyhnw` |
+| 15:20:12 | `[e2b] resume-on-open failed — preview needs a rebuild` — 90 s |
+| 15:21:45 | resumed again |
+| 15:23:19 | same failure — 90 s |
+| 15:23:28 | `[e2b] restore: rebuilding sandbox from stored files count=12 framework=nextjs` |
+| 15:25:02 | `[E2B] FULL ERROR: Dev server did not respond … within 90s` — 90 s |
+| 15:25:16 → 15:37:17 | `[e2b] shell skipped — no live sandbox gate=runShellCommand` — **eight times** |
+| 15:42:18 | still calling `edit_file` |
+
+Roughly **21 minutes** went on sandbox readiness, and the twelve minutes after it were spent
+editing files the model could not verify, because `shell`, `look_at_page` and
+`browser_interact` had nothing to run against. `look_at_page` returned an empty
+`metadata.resultText` on all three calls, as did `browser_interact`.
+
+### Finding 1 — the probe aborted before the server could answer, and said so in a message carrying the proof
+
+`ensureDevServer` and `waitForServerReady` both probed with `AbortSignal.timeout(3_000)`.
+The app was up. `fetchDevServerDiag`'s own output, attached to the thrown error:
+
+```
+✓ Ready in 444ms
+✓ Running next.config.ts took 38ms
+ GET / 200 in 7.8s (next.js: 305ms, application-code: 7.5s)
+ GET / 200 in 7.1s (next.js: 2ms, application-code: 7.1s)
+ … twenty-three more, every one a 200
+```
+
+**3 < 7.1.** Every probe aborted; the server finished rendering seconds later and logged its
+200 to a caller that had already gone. After 90 s the poll threw *"Dev server did not respond
+at … within 90s. Process: ALIVE"* — with twenty-five `GET / 200` lines as its diagnostic. A
+check contradicting its own evidence, three times in five minutes.
+
+Then the domino: `acquireRunningSandbox`'s catch does `sandboxes.delete(projectId)` so a dead
+sandbox is never handed back as live, which is right — but the sandbox was not dead. From that
+point `runShellCommand` found no entry and returned `{ ran: false }` on every call. The message
+the model gets is honest ("This is infrastructure, not your code: do not rewrite working files
+to chase it") and it still kept looping, because nothing ends a build on an unusable sandbox.
+
+**Fixed:** `readyProbeTimeoutMs(framework)` — 20 s for `nextjs`/`tanstack`, 5 s for React/Vite.
+In the poll it is clamped by what remains of the deadline
+(`Math.max(1_000, Math.min(readyProbeTimeoutMs(framework), remainingMs))`), which keeps the
+property the 3 s was there for: E2B's edge can accept a connection for a still-booting sandbox
+and never answer, and the deadline is only re-checked between iterations, so an unbounded fetch
+would hang the whole acquisition. Connection-refused throws at once rather than at the timeout,
+so a long bound costs nothing while the server is still booting — it is only spent once
+something is listening, which is the case worth waiting for. The overall 90 s/30 s budget is
+deliberately unchanged; that is a separate decision (bite 29's "the whole operation").
+
+**Why 7.1 s of application-code time per render is itself suspicious and was NOT chased:** it is
+suspiciously constant, which looks like a fixed timeout inside the generated app's own server
+component — a `fetch` or Supabase call against something unreachable, plausibly the dead token
+in Finding 3. Unmeasured. Recorded so nobody reads the probe fix as an explanation for it.
+
+`scripts/dev-server-probe.test.ts`, 18 cases. The bound is asserted against the **measurement**
+(`>= 15_000`), not against the value written today, so restoring anything at or under the
+measured 7.1 s goes red. Canaries: five reverts, four red; the fifth (swapping the stripper for
+the block-comment form) **did not fire**, which per bite 27 meant suspecting the assertion.
+Measured: the block form keeps **74%** of `e2b-service.ts` and the end-anchor survives, because
+this file carries no `/*` inside a string literal the way `build.ts` does — so the end-anchor
+alone cannot catch the swap here. The stripper is now pinned on the hazard **shape** with a
+synthetic input, and the first two candidates for that input were wrong too: `"app/**/route.ts"`
+does not distinguish the strippers, because `/**/` is itself a complete empty comment and the
+block form removes only that. `"src/*.ts"` — a `/*` the string never closes — does. With that,
+the fifth canary fires.
+
+### Finding 2 — MCP relevance asked the prompt a question only the build could answer
+
+`serversForPrompt` keeps a connected server if its slug is named in the prompt or a
+`CATEGORY_HINTS` regex matches. On this prompt it kept **nothing**, out of eleven connected
+servers, Supabase included, on a fullstack e-commerce build that needs a database.
+
+The first diagnosis — "the regexes are English-only and the owner writes Hinglish" — was
+**half wrong, and the half that was wrong is the one that mattered**. An English prompt saying
+"build me a watch store" mentions a database exactly as little. Users name the product; the
+build knows the infrastructure. The gate was working as written; the writing asked the wrong
+source.
+
+**Fixed, in that order of importance:**
+1. `serversForPrompt` takes a `BuildShape` (`fullstack`, `databaseAccess`) and keeps the
+   `database` category on shape alone, whatever the prompt says, in any language.
+   `build.ts` passes `isFullstackBuild` and `databaseSetupState`.
+   Deliberately narrow — only `database`. `deploy` is **not** kept on shape even on a build that
+   will deploy, because `deploy_app` is a native tool holding the Vercel token directly, so
+   dropping the Vercel MCP server takes nothing away.
+   Absent shape means "keep nothing on my account", never "keep everything": the query path
+   (`build.ts:1340`) passes none, and a caller that cannot describe itself must not widen the set.
+2. The word-list gaps, which were real **in English too**: `cms` carried `storefront` but not
+   `store`, `shop` or `ecomm`, so the commonest way anyone describes a shop matched nothing.
+   `database` gained the auth nouns (`auth|login|signup|account`), because auth needs tables.
+3. A `reasons` map saying which of `named | shape | keyword` kept each server, in the log.
+
+**What was nearly done and must not be:** making the gate advisory and letting `fitToolBudget`
+(bite 31) bound everything downstream. `fitToolBudget` does bound the tool ARRAY — but
+`classifyMcpServers` opens a fresh MCP client to **every kept server on every dispatch** and
+**nothing caches it** (`mcp-tool-classifier.ts:204`, a bare `Promise.all` over
+`discoverServerTools`). Eleven servers × 27 rounds is ~297 handshakes. The cap is load-bearing
+for a cost `fitToolBudget` never sees. `user|users` was pulled back out of the database hint for
+the same reason: too common, and each kept server costs a handshake per dispatch.
+
+**STILL OPEN, not fixed here: there is no tool-discovery cache.** ~297 MCP handshakes per build,
+each bounded by `DISCOVERY_TIMEOUT_MS`, is plausibly a real share of these build times and is
+completely unmeasured.
+
+`scripts/mcp-relevance.test.ts`, +40 cases (68 total), written against the Hinglish **and**
+English forms of the prompt so neither can be satisfied by widening a word list. One case was
+wrong at first — `"push to github"` names the slug, so it reports `named`, not `keyword`;
+`"commit the changes"` is the only way to observe `keyword` distinctly, and a case now asserts
+the prompt really does not contain the slug.
+
+### Finding 3 — the token was dead, the product knew, and said so only to a log
+
+`category: "http_401"`, `{"message":"Invalid access token"}`, nine seconds into the build. The
+owner had reconnected Supabase before it. Nothing refreshes the token and nothing notices it is
+dead.
+
+`projectRefProblem` folded every `unavailable` cause into one sentence — *"could not be asked
+which project to use … Reconnect Supabase from Integrations and choose a project"* — so a dead
+token read identically to a timeout, and the remedy differs: an expired credential is fixed by
+reconnecting **alone**, and telling someone to re-choose a project they already chose sends them
+round a loop that cannot fix anything. That is bite 28/33 again: a reason that exists and is
+discarded.
+
+Worse, **bite 25 verbatim**: `getUserSupabaseMcpAuth` computed that sentence, handed it to
+`logger.warn`, and returned `{ accessToken: token }` — **truthy, with no projectRef**. The build
+went ahead, called `applySupabaseSchema`, and the refusal the user finally read blamed the
+project selection. The `else` branch's `"no Supabase connected"` was wrong too: Supabase was
+connected; its token had expired.
+
+**Fixed:** `SupabaseProjectRefResolution["unavailable"]` carries `category` beside the prose,
+because prose cannot be branched on. `supabaseCredentialExpired()` names `http_401`/`http_403`
+(a revoked or scope-reduced token is the same situation from here). `projectRefProblem` gives it
+its own sentence, which does **not** mention choosing a project. `getUserSupabaseMcpAuth` returns
+`problem` rather than only logging it — optional, so every existing caller is unaffected — and
+`build.ts` checks `auth?.problem` before applying anything, records the sentence as
+`schemaApply.error`, and says it on the preview log.
+
+`scripts/supabase-creds.test.ts`, +23 cases (71 total). Canaries: six reverts, six non-zero
+exits — but **C1's exit was a parse failure, not a case red**, because the surgery left invalid
+TypeScript; C2 is the semantically equivalent revert and fired properly with five case reds, so
+the behaviour is pinned. A case asserts the healthy path still applies a schema, since the cheap
+way to pass all of the above is to stop applying schemas at all.
+
+### Verification
+
+`npm run typecheck` 0 on both halves. `npm test` **exit 0, 5,470 cases, 0 red**, reaching
+`brain-snapshot.test.ts`. `npm run build` 0, 1.77 MB.
+
+### What this run DID prove about the four fixes shipped the previous day
+
+- **Fix #3 (dispatch record) is live and working.** Every gateway line reads
+  `transport="responses" model="gpt-6-sol" reasoningEffort="medium" withTools=true`. This is the
+  **first production evidence that reasoning and tools run together** — the thing bite 16 says
+  was impossible on the chat transport, where every tool-carrying request was pinned to `none`.
+- **Fix #4 is confirmed.** Not one `generated entry point dropped the stylesheet import` line in
+  this Next.js build. Build `9275a67b` had four.
+- **Fixes #1 and #2 are still unproven in production**, because `build_outcome` is written at the
+  end and this build never reached it.

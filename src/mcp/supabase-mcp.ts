@@ -332,7 +332,14 @@ export type SupabaseProjectRefResolution =
   | { kind: "resolved"; projectRef: string; name: string | null }
   | { kind: "ambiguous"; projects: { ref: string; name: string }[] }
   | { kind: "none" }
-  | { kind: "unavailable"; reason: string };
+  /**
+   * `category` is kept BESIDE the prose because the prose cannot be branched on.
+   * `safeMcpFailureCategory` already distinguishes `http_401` from a timeout or
+   * a transport error, and folding that into one sentence is what made an
+   * expired token indistinguishable from a network blip — see
+   * `supabaseCredentialExpired` below.
+   */
+  | { kind: "unavailable"; reason: string; category: string };
 
 /**
  * The projects in a `list_projects` answer.
@@ -421,8 +428,33 @@ export async function resolveSupabaseProjectRef(
   } catch (err) {
     const category = safeMcpFailureCategory(err);
     logger.warn({ stage: "list_projects", category }, "[mcp] Supabase project list failed");
-    return { kind: "unavailable", reason: `${category}: ${sanitizeMcpError(err instanceof Error ? err.message : String(err))}` };
+    return {
+      kind: "unavailable",
+      category,
+      reason: `${category}: ${sanitizeMcpError(err instanceof Error ? err.message : String(err))}`,
+    };
   }
+}
+
+/**
+ * Whether the connection failed because the CREDENTIAL is no longer good,
+ * rather than because something was slow or unreachable.
+ *
+ * MEASURED 2026-12-15, build 320fe9cc: `[mcp] Supabase project list failed
+ * stage=list_projects category=http_401`, twice, nine seconds into the build,
+ * with `{"message":"Invalid access token"}` from the remote server. The owner
+ * had reconnected Supabase before this build — the token had simply expired,
+ * and nothing in this product refreshes it or notices that it is dead.
+ *
+ * It matters because the remedy differs. Every other `unavailable` cause is
+ * answered by "reconnect and choose a project"; this one is answered by
+ * reconnecting ALONE, and telling somebody who has already chosen a project to
+ * choose it again sends them round a loop that cannot fix anything. 403 counts
+ * too: a revoked or scope-reduced token is the same situation from here.
+ */
+export function supabaseCredentialExpired(resolution: SupabaseProjectRefResolution): boolean {
+  return resolution.kind === "unavailable"
+    && (resolution.category === "http_401" || resolution.category === "http_403");
 }
 
 /**
@@ -448,6 +480,13 @@ export function projectRefProblem(resolution: SupabaseProjectRefResolution): str
         "Create a project in Supabase, then reconnect it from Integrations."
       );
     case "unavailable":
+      if (supabaseCredentialExpired(resolution)) {
+        return (
+          "Your Supabase authorisation has expired, so nothing was applied. This is not about which " +
+          "project is selected — reconnecting is the only thing that fixes it. Open Integrations, " +
+          "disconnect Supabase and connect it again."
+        );
+      }
       return (
         "Supabase is connected but could not be asked which project to use, so nothing was applied. " +
         `The reason it gave: ${resolution.reason}. Reconnect Supabase from Integrations and choose a project.`

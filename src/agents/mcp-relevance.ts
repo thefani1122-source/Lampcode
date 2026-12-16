@@ -45,12 +45,12 @@ const CATEGORY_HINTS: Record<string, RegExp> = {
     /\b(deploy|deploys|deploying|deployment|redeploy|rollback|host|hosting|go\s*live|production|ship\s+it|publish)\b/i,
   repo: /\b(github|repo|repos|repository|git|push|commit|commits|branch|pull\s*request|prs?)\b/i,
   automation: /\b(n8n|zapier|make\.com|automation|automate|workflow|webhook|cron)\b/i,
-  cms: /\b(wordpress|shopify|cms|storefront|e-?commerce)\b/i,
+  cms: /\b(wordpress|shopify|cms|storefront|store|shop|shopping|e-?comm(erce)?|dukaa?n)\b/i,
   design: /\b(stitch|stich|google\s*stitch|google\s*stich|framer|design|design\s*file|mockup|wireframe|ui\s*kit|prototype)\b/i,
   tracker: /\b(linear|jira|sentry|issue\s*tracker|bug\s*report)\b/i,
   payment: /\b(stripe|payment|payments|pay|checkout|billing|invoice|subscription|subscriptions|pricing|charge)\b/i,
   content: /\b(notion|wiki|doc|docs|documentation|note|notes|knowledge)\b/i,
-  database: /\b(supabase|postgres|sql|db|database|table|tables|schema|migration|mongo|mongodb)\b/i,
+  database: /\b(supabase|postgres|sql|db|database|databases|table|tables|schema|migration|migrations|mongo|mongodb|auth|login|signup|sign\s*up|account|accounts)\b/i,
 };
 
 /** Which category each known server belongs to. Unknown slugs match by name. */
@@ -102,12 +102,61 @@ function wordsOf(prompt: string): string[] {
  * decision can be logged — a server that silently vanishes is the failure mode
  * this whole area keeps producing.
  */
+/**
+ * What the BUILD is, as opposed to what the prompt says it is.
+ *
+ * Every field is optional and absent means "do not keep anything on my
+ * account" — a caller that cannot describe its shape must not accidentally
+ * widen the set, and the query path (build.ts:1340) deliberately passes none.
+ */
+export interface BuildShape {
+  /** This build writes a backend and a data layer, not just a page. */
+  fullstack?: boolean;
+  /**
+   * The database gate's own reading (`PlanningBuildShape["databaseAccess"]`).
+   * Anything but `"not-applicable"` means the app is meant to have tables.
+   */
+  databaseAccess?: string | undefined;
+}
+
+/**
+ * Which categories the build's own shape puts in play, whatever the prompt says.
+ *
+ * WHY THIS EXISTS, measured 2026-12-15 on build 320fe9cc. The prompt was
+ * "mujhe ik watches ka ecomm store bana k do" and the log read
+ * `kept=[] dropped=[railway,sentry,linear,google-stitch,n8n,vercel,framer,
+ * cloudflare,notion,github,supabase]` — all eleven connected servers dropped,
+ * Supabase among them, on a fullstack e-commerce build that needs a database.
+ *
+ * The gate was working as written. The writing was wrong: it asks the PROMPT
+ * whether a database is in play, and a prompt that says "store" never mentions
+ * one — in English either. A user does not name the infrastructure; they name
+ * the product. The build already knows the answer, so ask the build.
+ *
+ * Deliberately narrow. `deploy` is NOT kept on shape even on a build that will
+ * deploy, because `deploy_app` is a native tool holding the Vercel token
+ * directly (see the note at the top of this file) — dropping the Vercel MCP
+ * server takes nothing away. Only `database` has the property that losing it
+ * silently costs the model the ability to do what the build is for.
+ */
+function categoriesForShape(shape: BuildShape): Set<string> {
+  const out = new Set<string>();
+  if (shape.fullstack && shape.databaseAccess !== "not-applicable") out.add("database");
+  return out;
+}
+
+/** Why a server survived, strongest first. Returned for the log, not for logic. */
+export type KeepReason = "named" | "shape" | "keyword";
+
 export function serversForPrompt(
   prompt: string,
   servers: ActiveMcpServer[],
-): { kept: ActiveMcpServer[]; dropped: string[] } {
+  shape: BuildShape = {},
+): { kept: ActiveMcpServer[]; dropped: string[]; reasons: Record<string, KeepReason> } {
   const kept: ActiveMcpServer[] = [];
   const dropped: string[] = [];
+  const reasons: Record<string, KeepReason> = {};
+  const shapeCategories = categoriesForShape(shape);
 
   for (const s of servers) {
     const slug = s.slug.toLowerCase();
@@ -118,12 +167,20 @@ export function serversForPrompt(
       ? /\b(stitch|stich|google\s*stitch|google\s*stich)\b/i.test(prompt)
       : new RegExp(`\\b${slug.replace(/[^a-z0-9]/g, "\\$&")}\\b`, "i").test(prompt);
     const category = SERVER_CATEGORY[slug];
+    // Shape is checked BEFORE the keyword hint, because it is the stronger
+    // signal and the one that does not depend on the user's vocabulary.
+    const byShape = category ? shapeCategories.has(category) : false;
     const byCategory = category ? CATEGORY_HINTS[category]!.test(prompt) : false;
-    if (named || byCategory) kept.push(s);
-    else dropped.push(s.slug);
+
+    if (named || byShape || byCategory) {
+      kept.push(s);
+      reasons[s.slug] = named ? "named" : byShape ? "shape" : "keyword";
+    } else {
+      dropped.push(s.slug);
+    }
   }
 
-  return { kept, dropped };
+  return { kept, dropped, reasons };
 }
 
 /**

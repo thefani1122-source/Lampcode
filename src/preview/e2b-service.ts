@@ -213,6 +213,33 @@ function readyPollTimeoutMs(framework: FullstackFramework): number {
   return framework === "nextjs" || framework === "tanstack" ? 90_000 : 30_000;
 }
 
+/**
+ * Per-probe HTTP timeout. This is NOT a performance budget: it exists only so a
+ * connection E2B's edge accepts for a still-booting sandbox cannot hang the poll
+ * loop past its deadline. A value SHORTER THAN A LEGITIMATE RESPONSE makes the
+ * probe lie — and did. Measured 2026-12-15 on build 320fe9cc: a generated
+ * Next.js app answered `GET / 200 in 7.1s` (application-code 7.1s) twenty-five
+ * times while the 3 s probe aborted every single one, so `waitForServerReady`
+ * polled for the full 90 s, failed, and threw "Dev server did not respond …
+ * Process: ALIVE" with those twenty-five 200s attached as its own diagnostic.
+ * The check contradicted its own evidence, three times in five minutes, and the
+ * sandbox was then marked dead — after which every `shell` call on that build
+ * returned "no live sandbox" and the model spent twelve more minutes editing
+ * files it could not verify.
+ *
+ * A server-rendered route runs the app's own data fetches before it answers, so
+ * on nextjs/tanstack the first byte legitimately costs seconds. React/Vite
+ * serves a static index.html and answers in milliseconds, so a slow answer there
+ * really is a fault.
+ *
+ * Connection-refused does not wait for this timeout — it throws at once — so a
+ * long bound costs nothing while the server is still booting. It is only spent
+ * once something is listening, which is exactly the case worth waiting for.
+ */
+function readyProbeTimeoutMs(framework: FullstackFramework): number {
+  return framework === "nextjs" || framework === "tanstack" ? 20_000 : 5_000;
+}
+
 const redis = createRedis();
 
 // Redis is only a CACHE of projectId → sandboxId here, never the source of
@@ -390,10 +417,14 @@ async function waitForServerReady(url: string, framework: FullstackFramework): P
       // The deadline above is only re-checked between iterations, so an
       // unbounded fetch here would hang this loop (and the whole sandbox
       // acquisition) indefinitely — E2B's edge can accept the connection for a
-      // still-booting sandbox and then never respond. Same 3s bound the
-      // ensureDevServer probe already uses; a timeout just means "not ready
-      // yet", which the catch below already handles as keep-polling.
-      const res = await fetch(url, { method: "GET", signal: AbortSignal.timeout(3_000) });
+      // still-booting sandbox and then never respond. Bounded by the framework's
+      // probe timeout AND by what is left of the overall budget, so a probe can
+      // neither outlive the deadline nor abort before a legitimately slow
+      // server-rendered route answers (see readyProbeTimeoutMs). A timeout just
+      // means "not ready yet", which the catch below handles as keep-polling.
+      const remainingMs = deadline - Date.now();
+      const probeMs = Math.max(1_000, Math.min(readyProbeTimeoutMs(framework), remainingMs));
+      const res = await fetch(url, { method: "GET", signal: AbortSignal.timeout(probeMs) });
       if (res.ok || res.status < 500) return true;
     } catch {
       // Connection refused / not yet listening / probe timed out — keep polling
@@ -2176,7 +2207,10 @@ async function ensureDevServer(
   const url = previewUrlFor(sandbox, framework);
   let serverUp = false;
   try {
-    const res = await fetch(url, { method: "GET", signal: AbortSignal.timeout(3_000) });
+    // Framework-aware for the same reason as the poll: at 3 s this probe
+    // declared a healthy Next.js dev server down and paid for a kill-and-restart
+    // on every single acquisition (readyProbeTimeoutMs).
+    const res = await fetch(url, { method: "GET", signal: AbortSignal.timeout(readyProbeTimeoutMs(framework)) });
     serverUp = res.ok || res.status < 500;
   } catch {
     // not listening — restart below
