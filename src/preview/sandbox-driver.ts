@@ -46,6 +46,10 @@
 // at runtime and cannot threaten the import-safety described above. The shape
 // is NOT copied: a duplicated type is the drift this codebase keeps recording.
 import type { NetworkSetting } from "../verify/tool-run-plan.js";
+// Also type-only, and deliberately so: it gives the compiler the real SDK
+// shape to check `wrapE2bSandbox`'s delegation against, while erasing to
+// nothing at runtime. A VALUE import of "e2b" here would end import-safety.
+import type { Sandbox as E2bSandbox } from "e2b";
 
 /**
  * The result of a command that RAN. A non-zero `exitCode` is still a run:
@@ -82,6 +86,22 @@ export interface SandboxRunOptions {
  */
 export interface SandboxHandle {
   readonly sandboxId: string;
+  /**
+   * Where this substrate keeps the project. E2B's is `/home/user/app`, baked
+   * into its template; a local substrate's is wherever the user's folder is,
+   * which is why this cannot stay a module constant. Until 2026-12-16 it was
+   * one — `const PROJECT_DIR = "/home/user/app"` — read from 18 sites, and a
+   * local driver built against it would have been a fake: correct inside a
+   * container nobody owns, wrong on the machine the code is meant to run on.
+   */
+  readonly projectDir: string;
+  /**
+   * `https` on E2B, `http` for a substrate serving on loopback. `previewUrlFor`
+   * hardcoded `https://` until 2026-12-16, so a local driver would have handed
+   * out `https://localhost:5173` — a URL that never resolves, from a driver
+   * reporting success. The scheme belongs to the substrate, not to the caller.
+   */
+  readonly previewScheme: "http" | "https";
   readonly commands: {
     run(cmd: string, opts?: SandboxRunOptions): Promise<SandboxCommandResult>;
   };
@@ -144,6 +164,77 @@ export function isCommandExit(err: unknown): err is SandboxCommandResult {
   return typeof e.stdout === "string" && typeof e.exitCode === "number";
 }
 
+/** Where the E2B template puts the project. Baked into `e2b-template/template.ts`
+ *  as `.setWorkdir('/home/user/app')`, so this value and that one move together. */
+export const E2B_PROJECT_DIR = "/home/user/app";
+
+/**
+ * Wraps an E2B sandbox as a `SandboxHandle`, adding the two properties the SDK
+ * object does not carry.
+ *
+ * THIS MUST DELEGATE, NEVER SPREAD. `{ ...sbx, projectDir }` produces an
+ * object missing every method, because `commands` and `files` are instance
+ * properties on E2B's `Sandbox` while `getHost`, `setTimeout`, `pause`, `kill`
+ * and `updateNetwork` live on the prototype, and a spread copies own
+ * enumerable properties only.
+ *
+ * MEASURED, because the first version of this comment claimed the opposite.
+ * It said typecheck would NOT catch a spread. It does: TypeScript models the
+ * spread of a class instance as its own properties, so the five prototype
+ * methods are reported missing at compile time —
+ *   `TS2739: Type '{ … files: Filesystem; commands: Commands; … }' is missing
+ *    the following properties from type 'SandboxHandle': getHost, setTimeout,
+ *    pause, kill, updateNetwork`
+ * while `files` and `commands` survive. So the compiler catches the prototype
+ * half and the case in `local-driver.test.ts` is belt-and-braces rather than
+ * the only guard — which is a better position to be in, and worth stating
+ * accurately rather than keeping the scarier story.
+ *
+ * Delegation is still what this does, for a reason the spread cannot give:
+ * each method below is called ON ITS OWNER, so `this` is whatever the SDK
+ * expects, and the compiler checks every argument and return against the real
+ * SDK types at one named place. That check is what found the
+ * `exactOptionalPropertyTypes` mismatch the Step-1 blanket cast had hidden.
+ */
+function wrapE2bSandbox(sbx: E2bSandbox): SandboxHandle {
+  return {
+    projectDir: E2B_PROJECT_DIR,
+    previewScheme: "https",
+    get sandboxId() { return sbx.sandboxId; },
+    // Two casts, both at this one boundary, both for reasons worth naming.
+    //  * `opts`: this codebase compiles with `exactOptionalPropertyTypes`, so
+    //    our `background?: boolean | undefined` is not assignable to the SDK's
+    //    `background?: boolean`. Identical at runtime, different to the
+    //    checker. The Step-1 blanket cast hid this; delegation surfaced it.
+    //  * the result: the SDK returns a `CommandHandle` instead of a result
+    //    when `background: true`, a distinction `SandboxCommandResult` does
+    //    not model. Callers that pass `background` already know that.
+    // `files.write` needs NEITHER: `string | ArrayBuffer` is a subset of the
+    // SDK's data union, so the compiler checks that one for real. A cast there
+    // would have been noise pretending to be rigour — and `Parameters<>` on an
+    // overloaded method resolves to its LAST overload, which for `write` is the
+    // batch form, so the cast I first wrote was not just unnecessary but wrong.
+    commands: {
+      run: (cmd, opts) =>
+        sbx.commands.run(
+          cmd,
+          opts as Parameters<E2bSandbox["commands"]["run"]>[1],
+        ) as Promise<SandboxCommandResult>,
+    },
+    files: {
+      write: (path, content) => sbx.files.write(path, content),
+      read: (path) => sbx.files.read(path),
+      remove: (path) => sbx.files.remove(path),
+      exists: (path) => sbx.files.exists(path),
+    },
+    getHost: (port) => sbx.getHost(port),
+    setTimeout: (timeoutMs) => sbx.setTimeout(timeoutMs),
+    pause: () => sbx.pause(),
+    kill: () => sbx.kill(),
+    updateNetwork: (update) => sbx.updateNetwork(update),
+  };
+}
+
 /**
  * The E2B driver. The ONLY place in this process that constructs an E2B
  * sandbox, which is what `gate-evidence.test.ts` asserts so that the create
@@ -153,17 +244,17 @@ export const e2bDriver: SandboxDriver = {
   name: "e2b",
   async create(templateId, opts) {
     const { Sandbox } = await import("e2b");
-    return (await Sandbox.create(templateId, {
+    return wrapE2bSandbox(await Sandbox.create(templateId, {
       ...(opts.apiKey ? { apiKey: opts.apiKey } : {}),
       timeoutMs: opts.timeoutMs,
-    })) as unknown as SandboxHandle;
+    }));
   },
   async connect(sandboxId, opts) {
     const { Sandbox } = await import("e2b");
-    return (await Sandbox.connect(sandboxId, {
+    return wrapE2bSandbox(await Sandbox.connect(sandboxId, {
       ...(opts.apiKey ? { apiKey: opts.apiKey } : {}),
       timeoutMs: opts.timeoutMs,
-    })) as unknown as SandboxHandle;
+    }));
   },
 };
 
