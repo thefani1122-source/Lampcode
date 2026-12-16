@@ -51,9 +51,13 @@ check(
     preview.includes("return `e2b:framework:${projectId}`;"),
 );
 check(
+  // The subject here is the KEY. The handle's type name is deliberately not
+  // pinned: it became `SandboxHandle` when the driver seam landed (2026-12-16)
+  // and this case went red without a single property changing — bite #35, a
+  // case pinning HOW instead of WHAT.
   "live sandboxes and in-flight acquisition locks are keyed by project ID",
-  preview.includes("const sandboxes = new Map<string, Sandbox>();") &&
-    preview.includes("const warmingSandboxes = new Map<string, Promise<Sandbox>>();") &&
+  /const sandboxes = new Map<string, \w+>\(\);/.test(preview) &&
+    /const warmingSandboxes = new Map<string, Promise<\w+>>\(\);/.test(preview) &&
     preview.includes("sandboxes.get(projectId)"),
 );
 check(

@@ -9139,3 +9139,123 @@ way to pass all of the above is to stop applying schemas at all.
   this Next.js build. Build `9275a67b` had four.
 - **Fixes #1 and #2 are still unproven in production**, because `build_outcome` is written at the
   end and this build never reached it.
+
+## 2026-12-16 — the sandbox substrate is twelve operations wide, not 3,651 lines, and now has a seam
+
+**Why this was done.** The owner asked what separates an agent that runs in a terminal on the
+user's own device from one that runs in a browser, and whether Lampcode could do both the way
+Claude Code does — with the standing instruction: *"chaiy kam kam ik ik kr k le but kare poora jo
+baad me break na krta phire."* One step, finished, not half.
+
+The answer to the first question is one sentence, and every verification bug in this product is
+downstream of it: **a CLI agent's observations are of the same machine the code will run on; a
+browser agent's are of a different machine, at a different time.** `look_at_page` returning empty
+three times on build `320fe9cc`, eight `[e2b] shell skipped — no live sandbox` lines, `types=never`
+— none of that is the model being weak. It is a replica that was gone when it was looked at.
+
+**What was measured first, and what the measurement got wrong.**
+
+| | |
+|---|---|
+| `e2b` imported in production | **one file** — `src/preview/e2b-service.ts:1` (plus `scripts/probe-self-tool-sandbox.ts`) |
+| Sandbox CONSTRUCTION sites | **two** — `createSandboxWithRetry`, `tryResumeSandbox` |
+| Tests reading `e2b-service.ts` as TEXT | **22 files, 982 assertions** |
+| Tests pinned to the `Sandbox.create` spelling | **1 file, 3 assertions** (`sandbox-retry.test.ts` mentions it only in a comment) |
+
+Those 982 assertions decided the shape of the fix. Moving code OUT of `e2b-service.ts` would have
+meant touching 22 test files — precisely the sprawl that produces a half-finished change. And the
+22 `sandbox.commands.run` call sites did not need to move either, because **E2B's own object shape
+is a serviceable interface**. So the seam went UNDER construction, inside the same file, and
+3,649 of its 3,651 lines were left alone.
+
+**The first count said NINE operations. It was wrong, and `tsc` said so in one pass.** `files.exists`
+was missing from the grep pattern, `updateNetwork` (required by `ToolSandbox` in
+`src/verify/tool-run-exec.ts`, which every self-authored tool run is handed) was lost in a
+truncated count, and `files.write` was assumed to take a string when two sites hand it an
+`ArrayBuffer` — an ingested repository arrives as bytes. The real surface is **twelve**:
+
+```
+commands.run x22   files.write x14 (string AND ArrayBuffer)   sandboxId x11
+files.read    x6   setTimeout   x2                            getHost     x2
+files.remove  x2   pause        x1   kill x1   files.exists x1   updateNetwork x1
+```
+
+Grep proposes, the compiler decides. That sentence is now in the file, because the next person to
+widen this interface will be tempted to grep for the surface too.
+
+**`src/preview/sandbox-driver.ts` (NEW, 180 lines).** `SandboxHandle` (the twelve),
+`SandboxDriver` (`create`/`connect`), a swappable registry whose `setSandboxDriver` returns a
+restore function, and `isCommandExit`. It imports **nothing** at the top level, and must never
+start to: `e2b@2.55.0` is CommonJS and drags chalk, config and Redis with it (bite #9), so a seam
+that cannot be loaded in a test is a seam no fake can be injected into — which makes the interface
+decoration rather than a boundary. The E2B driver does `await import("e2b")` inside `create` and
+`connect` instead. The visible cost, pinned by a case: a broken SDK now fails at first sandbox
+creation rather than at module load. That is the better of the two, but it IS a change.
+
+**`isCommandExit` is the load-bearing part, and the reason is not obvious.** It replaces
+`err instanceof CommandExitError` at the two sites that matter — `runTests` and `runTypeCheck`.
+That class is E2B's, so no other driver can ever throw it, and without this a local or CI driver
+would report every `tsc` type error as `unavailable: true`: **a build that looks green and checked
+nothing.** This is the silent break the seam would otherwise have shipped with, and it is the one
+thing in the whole change that had to be got right rather than merely moved.
+
+Two traps inside it, both verified against `node_modules/e2b/dist/index.d.ts:5696`:
+
+* **E2B exposes `stdout`/`exitCode` as prototype GETTERS**, not own properties
+  (`CommandExitError implements CommandResult` through four getters). So `Object.hasOwn` returns
+  **false on the very class this must recognise** — it would pass every other case and fail the
+  only real one. The check reads by property ACCESS, and a case constructs a getter-shaped error
+  and asserts `!Object.hasOwn(e, "stdout")` so the hazard cannot quietly stop being a hazard.
+* **`exitCode: 0` is falsy.** A truthiness check would call a clean run "never ran".
+
+**`e2b-service.ts` no longer imports the `e2b` package at all.** Three edits: the import line, two
+construction expressions (`Sandbox.create` → `sandboxDriver().create`, same for `connect`), the two
+`instanceof` sites, and 22 type positions retyped from `Sandbox` to `SandboxHandle`. The eight
+remaining occurrences of the word are comments and log strings, left alone deliberately —
+`tryResumeSandbox`'s docstring explaining that the SDK resumes through `Sandbox.connect()` is a
+true statement about the SDK and should stay true.
+
+**Three source assertions elsewhere were pinned to the spelling and went red without a single
+property changing** — the fifth time this has happened (bites #27, #35). All three were re-pinned
+to the PROPERTY, with a comment saying why, so the next rename does not cost another debugging
+session:
+
+* `gate-evidence.test.ts` — "exactly one create site, inside the retry wrapper, asking whether the
+  error is worth retrying". Now asserted on `sandboxDriver().create(` **and** on the absence of any
+  direct `Sandbox.create|connect(` in code, because a seam a caller can step around is not a seam.
+* `project-isolation.test.ts` — the invariant is the KEY (`Map<string, …>` reached by `projectId`),
+  never the value's type name.
+* `sandbox-shims.test.ts` — the invariant is that `hideViteOverlay` RECEIVES the framework, so it
+  cannot patch an `index.html` Next.js does not have (bite #21).
+
+**`scripts/sandbox-driver.test.ts` (NEW, 47 cases).** A fake driver written **without importing
+e2b**, actually injected, actually serving — the handle runs a command, writes text and bytes,
+answers `exists`, maps a port, resumes a snapshot — then restored, because the suites are
+`&&`-joined and a leaked fake fails the WRONG file. Plus seventeen `isCommandExit` cases, the
+import-safety check nothing else can enforce, and the proof that `e2b-service.ts` has stopped
+speaking E2B.
+
+**The canary run found a hole in this test's own assertions — bite #27, verbatim, on the first
+try.** Seven reverts: `Object.hasOwn` → 4 red; truthy `exitCode` → 2; a top-level `e2b` import → 1;
+a no-op restore → 1; bypassing the driver → 3 (+1 in `gate-evidence`); a broken comment stripper →
+17. **Deleting the lazy `await import("e2b")` produced ZERO red.** The assertion was
+`/await import\("e2b"\)/.test(driverSrc)` — and this file's own docstring contains those words as
+prose, so the regex was satisfied by a comment while the real import was gone. Fixed by stripping
+comments LINE BY LINE (never a block-comment regex — bite #27's second half) and counting **two**
+occurrences in code, one for `create` and one for `connect`. Only then did C6 fire.
+
+**Verification.** `npm run typecheck` 0 both halves · `npm test` **exit 0, 5,522 ✔, 0 ✘**, reaching
+`brain-snapshot.test.ts` · `npm run build` 0, 1.77 MB (no size change) · seven canaries, all seven
+red after the assertion was fixed, tree restored and green after each.
+
+**What this step deliberately does NOT do, so nobody reads it as more than it is.** There is no
+`LocalDriver`, no CLI, no `bin`, and `DATABASE_URL`/`REDIS_URL` are still hard-required. Lampcode
+still runs only on the server. What exists now is the PLACE a second substrate plugs into without
+touching `e2b-service.ts` — and a test proving a second substrate can satisfy the interface without
+the E2B SDK, which is the only honest evidence that the place is real.
+
+**The sequence from here**, each step green before the next: (2) `LocalDriver` + error
+normalisation · (3) lift the build loop out of `src/server/routes/build.ts` (7,358 lines, holding
+the main dispatch, all 13 repairs and 10 route handlers) into a callable library · (4) put
+Postgres/Redis behind a `store` interface so neither is required locally · (5) `bin` plus the
+user's own API key.

@@ -25,7 +25,7 @@ live preview. Competitors: Lovable, Bolt, Replit. This repo is the **backend**; 
 | Build | tsup → `dist/` |
 | Deploy | **Railway** again (new account, $5 credit), Railpack from `main`; `Dockerfile` and `render.yaml` are portable fallbacks |
 | LLM | OpenAI-compatible gateway → **Azure AI Foundry**, see below |
-| Sandbox | E2B v2 SDK, template `lampcode-vite` (`e2b-template/template.ts` + `build.ts`) |
+| Sandbox | E2B v2 SDK, template `lampcode-vite` (`e2b-template/template.ts` + `build.ts`). Since 2026-12-16 construction goes through `src/preview/sandbox-driver.ts` — a 12-operation `SandboxHandle` — so `e2b-service.ts` no longer imports the `e2b` package and a second substrate can be plugged in without touching it. **There is no second driver yet.** |
 | Sandbox state | Redis, key `e2b:sandbox:{projectId}` |
 | DB | Supabase Postgres + Drizzle |
 | Realtime | Socket.IO |
@@ -435,9 +435,10 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
    a change is live — wait for the host to report the deploy finished before verifying anything
    or starting an eval. Its `commit` field is the real check, and in a container that field is
    only populated if `GIT_COMMIT` was passed as a build argument.
-9. **Importing `e2b-service.ts` outside the server process hangs** (it pulls config, Redis and
-   the E2B SDK). `review-units.ts` copies its baked-file list instead, guarded by a case that
-   reads the file as TEXT.
+9. **Importing `e2b-service.ts` outside the server process hangs** (it pulls config and Redis.
+   The E2B SDK left that list on 2026-12-16 — see the Sandbox row above — but the other two are
+   enough, so every rule here is unchanged). `review-units.ts` copies its baked-file list instead,
+   guarded by a case that reads the file as TEXT.
 10. **`selectTemplate` is FAIL-CLOSED, and Next.js is the default build.**
     `DEFAULT_BUILD_FRAMEWORK` is `nextjs`, so most builds ask for the Next.js template — and
     `selectTemplate("nextjs")` **throws** unless `NEXTJS_TEMPLATE_ID` matches

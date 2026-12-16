@@ -136,15 +136,30 @@ for (const [what, file] of [
 // `Sandbox.create` was called once, unguarded. A single transient refusal left
 // the project with no sandbox, which makes EVERY gate unavailable — so the
 // retry is part of this file's subject, not a separate concern.
-const bareCreates = [...e2b.matchAll(/(?<!\/\/ *)Sandbox\.create\(/g)].length;
-ok("Sandbox.create is called from exactly one place", bareCreates === 1,
+//
+// Since 2026-12-16 construction goes through `sandboxDriver()` (the seam that
+// lets a second substrate exist at all), so the SPELLING moved. The invariant
+// did not: exactly one site, inside the retry wrapper, asking whether the
+// error is worth retrying. Asserted on the new spelling AND on the absence of
+// the old one, because a seam a caller can step around is not a seam.
+const bareCreates = [...e2b.matchAll(/(?<!\/\/ *)sandboxDriver\(\)\.create\(/g)].length;
+ok("a sandbox is created from exactly one place", bareCreates === 1,
    `found ${bareCreates} call sites — each one that is not behind the retry can fail a whole build`);
+
+const directSdk = [...e2b.matchAll(/(?<![`'"\w.])Sandbox\.(create|connect)\(/g)]
+  .filter((m) => {
+    // The line must be code, not the docstring that explains the SDK's API.
+    const line = e2b.slice(e2b.lastIndexOf("\n", m.index) + 1, e2b.indexOf("\n", m.index));
+    return !/^\s*(\*|\/\/)/.test(line);
+  });
+ok("and nothing constructs an E2B sandbox directly any more", directSdk.length === 0,
+   `found ${directSdk.length} direct SDK call(s) — each one bypasses the driver, so a second substrate silently never runs there`);
 
 const retryFn = e2b.match(/async function createSandboxWithRetry\([\s\S]*?\n\}/);
 ok("the retrying wrapper still exists", retryFn !== null);
 if (retryFn) {
-  ok("and the single Sandbox.create lives inside it",
-     /Sandbox\.create\(/.test(retryFn[0]),
+  ok("and the single create call lives inside it",
+     /sandboxDriver\(\)\.create\(/.test(retryFn[0]),
      "if the call moved out of the wrapper, the retry is decoration");
   ok("and it asks whether the error is worth retrying",
      /isRetryableSandboxError/.test(retryFn[0]),
