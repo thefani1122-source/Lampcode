@@ -332,8 +332,12 @@ async function main(): Promise<void> {
 
     const inner = src.slice(innerAt);
     ok(
-      "and the work it covers — the toolchain probe onwards — is in the inner half",
-      inner.includes("probeToolchain(ctx.projectDir)"),
+      "and the work it covers starts with the readiness checks",
+      /readyToBuild\(ctx\)/.test(inner),
+    );
+    ok(
+      "which are what run the toolchain probe",
+      /async function readyToBuild\([\s\S]*?probeToolchain\(ctx\.projectDir\)/.test(src),
     );
     ok(
       "the handler's restore runs whatever the inner half does",
@@ -341,14 +345,39 @@ async function main(): Promise<void> {
       outer.slice(-300),
     );
 
-    const routeImportAt = src.indexOf('import("../server/routes/build.js")');
-    const e2bImportAt = src.indexOf('import("../preview/e2b-service.js")');
-    ok("cleanup reaches killSandbox", e2bImportAt >= 0);
-    ok(
-      "and only AFTER the build route has pulled e2b-service into the graph — importing it cold hangs (bite #9)",
-      routeImportAt >= 0 && e2bImportAt > routeImportAt,
-      `route ${routeImportAt}, e2b ${e2bImportAt}`,
-    );
+    ok("cleanup reaches killSandbox", src.includes('import("../preview/e2b-service.js")'));
+
+    // This used to compare the two imports' positions IN THE FILE, which was
+    // true only while they sat in the same function. Once `killSandbox`'s
+    // import moved into `registerCleanup`, source position stopped proving
+    // anything about execution order and the case went red on correct code —
+    // bite #35's "a case that pins HOW instead of WHAT", again.
+    //
+    // What actually has to hold: in EVERY function that registers cleanup, the
+    // registration happens after the build route has been imported, because
+    // that import is what pulls e2b-service into the graph. Importing it cold
+    // hangs (bite #9), so a cleanup that imports it first is a cleanup that
+    // hangs — worse than none. Checked per call site, so a third one cannot be
+    // added in the wrong order.
+    // The declaration matches the same text, so it is filtered out — without
+    // this the case reports the definition as a call site in the wrong order,
+    // which is a red on nothing.
+    const allMatches = [...src.matchAll(/registerCleanup\(/g)].map((m) => m.index!);
+    const callSites = allMatches.filter((at) => !src.slice(0, at).endsWith("function "));
+    ok("the declaration was filtered out", allMatches.length === callSites.length + 1, `${allMatches.length} matches, ${callSites.length} calls`);
+    ok("cleanup is registered somewhere", callSites.length >= 1);
+    for (const at of callSites) {
+      const fnStart = Math.max(
+        src.lastIndexOf("async function ", at),
+        src.lastIndexOf("function ", at),
+      );
+      const before = src.slice(fnStart, at);
+      ok(
+        `the registration at ${at} happens after the build route is imported in the same function`,
+        before.includes('import("../server/routes/build.js")'),
+        `no route import between the function start (${fnStart}) and the call`,
+      );
+    }
 
     // The money sentence. If this text goes, an interrupted e2b build leaves a
     // billing VM and says nothing about it.

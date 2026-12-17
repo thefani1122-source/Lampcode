@@ -97,14 +97,53 @@ async function main(): Promise<void> {
 
     // An empty directory is not a project, and the probe says which thing is
     // wrong rather than reporting the machine as broken.
-    ok("an empty directory reports no package.json", bare.packageJson.present === false);
+    ok("an empty directory reports no package.json", bare.packageJson.state === "absent");
+    // The property this case exists for, added 2026-12-17: an empty directory
+    // is where a NEW PROJECT starts, and `canBuild` used to require a manifest,
+    // so `lampcode build` refused there — in exactly the place the product is
+    // for. On the e2b driver the local directory is not even where the build
+    // runs, since that template is an OS image.
+    ok(
+      "and an empty directory can still START a build — it is a new project, not a fault",
+      bare.canBuild,
+      `blockers: ${bare.blockers.map((b) => b.name).join(", ")}, nodeTooOld: ${JSON.stringify(bare.nodeTooOld)}`,
+    );
     ok("and says what that means in words",
-      /not a JavaScript project yet/.test(bare.packageJson.problem ?? ""),
+      /new project/.test(bare.packageJson.problem ?? ""),
+      String(bare.packageJson.problem));
+    ok(
+      "and does not tell the person to go and fix it",
+      /not something to fix first/.test(bare.packageJson.problem ?? ""),
       String(bare.packageJson.problem));
     ok("and says dependencies are not installed", bare.dependenciesInstalled === false);
-    ok("canBuild is false without a package.json", bare.canBuild === false);
     ok("but no REQUIRED tool is blamed for it", bare.blockers.length === 0,
       bare.blockers.map((b) => b.name).join(" "));
+    ok(
+      "the absent manifest is not printed as a ✗, which reads as a blocker",
+      !describeToolchain(bare).some((l) => l.includes("✗") && l.includes("new project")),
+      describeToolchain(bare).filter((l) => l.includes("new project")).join("\n"));
+
+    // The OTHER half of the three states, and the one that must still block: a
+    // manifest that is THERE and cannot be read. Writing into a project whose
+    // package.json is broken loses whatever it was meant to say, so this is a
+    // fault with a remedy, unlike an absent one. Driven, because the two
+    // arrive by different code paths and used to be one boolean.
+    const brokenDir = await mkdtemp(join(tmpdir(), "lampcode-broken-"));
+    try {
+      await writeFile(join(brokenDir, "package.json"), "{ this is not json", "utf8");
+      const broken = await probeToolchain(brokenDir);
+      ok("a package.json that cannot be parsed is `unreadable`, not `absent`",
+        broken.packageJson.state === "unreadable", broken.packageJson.state);
+      ok("it says the file IS there, which is the difference that matters",
+        /is here but could not be read/.test(broken.packageJson.problem ?? ""),
+        String(broken.packageJson.problem));
+      ok("and it DOES stop a build", broken.canBuild === false);
+      ok("and it is printed as a ✗",
+        describeToolchain(broken).some((l) => l.includes("✗") && l.includes("could not be read")),
+        describeToolchain(broken).join("\n"));
+    } finally {
+      await rm(brokenDir, { recursive: true, force: true });
+    }
 
     // ── 5. the distinction that cannot be shown from source ────────────────
     // A tool that IS on the machine but cannot answer must come back
