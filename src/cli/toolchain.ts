@@ -101,7 +101,25 @@ export interface ToolchainReport {
   /** True when node_modules exists; nothing project-local can run without it. */
   readonly dependenciesInstalled: boolean;
   /** Whether package.json could be read, and why not when it could not. */
-  readonly packageJson: { readonly present: boolean; readonly problem: string | null };
+  /**
+   * Three states, not two, for the reason the tool probes have three.
+   *
+   * `absent` means there is no package.json — which is what a NEW PROJECT looks
+   * like, and the whole product is "type a prompt, get an app", so an empty
+   * directory is the normal starting point rather than a fault. `unreadable`
+   * means one is there and could not be read or parsed, which IS a fault and
+   * must stop a build: writing into a project whose manifest is broken loses
+   * whatever that manifest was supposed to say.
+   *
+   * These were one boolean until 2026-12-17, and `canBuild` required it: a
+   * build refused to start in an empty directory, i.e. in exactly the place a
+   * person starts a new app. Bite #25 — the two states had opposite remedies
+   * and the only thing telling them apart was a sentence in `problem`.
+   */
+  readonly packageJson: {
+    readonly state: "absent" | "readable" | "unreadable";
+    readonly problem: string | null;
+  };
   /** Required tools that are missing or could not be checked. */
   readonly blockers: readonly ToolProbe[];
   /** Node is present but older than the floor. Its own field: it is a different fix. */
@@ -310,7 +328,7 @@ export async function probeToolchain(
   const dependenciesInstalled = await exists(join(projectDir, "node_modules"));
 
   let declared = new Set<string>();
-  let packageJson: { present: boolean; problem: string | null } = { present: false, problem: null };
+  let packageJson: ToolchainReport["packageJson"] = { state: "absent", problem: null };
   try {
     const parsed = JSON.parse(await readFile(join(projectDir, "package.json"), "utf8")) as {
       dependencies?: Record<string, string>;
@@ -320,16 +338,21 @@ export async function probeToolchain(
       ...Object.keys(parsed.dependencies ?? {}),
       ...Object.keys(parsed.devDependencies ?? {}),
     ]);
-    packageJson = { present: true, problem: null };
+    packageJson = { state: "readable", problem: null };
   } catch (err) {
     const e = err as NodeJS.ErrnoException;
-    packageJson = {
-      present: false,
-      problem:
-        e.code === "ENOENT"
-          ? "there is no package.json in this directory, so it is not a JavaScript project yet"
-          : `package.json could not be read: ${e.message}`,
-    };
+    packageJson =
+      e.code === "ENOENT"
+        ? {
+            state: "absent",
+            problem:
+              "there is no package.json here yet, so this is a new project. A build starts one; " +
+              "it is not something to fix first.",
+          }
+        : {
+            state: "unreadable",
+            problem: `package.json is here but could not be read: ${e.message}`,
+          };
   }
 
   const projectTools: ProjectToolProbe[] = [];
@@ -360,7 +383,11 @@ export async function probeToolchain(
     packageJson,
     blockers,
     nodeTooOld,
-    canBuild: blockers.length === 0 && nodeTooOld === null && packageJson.present,
+    // A MISSING package.json does not stop a build; an unreadable one does.
+    // Requiring one meant `lampcode build` refused in an empty directory, which
+    // is where a new app begins — and on the e2b driver the local directory is
+    // not even where the build runs, since that template is an OS image.
+    canBuild: blockers.length === 0 && nodeTooOld === null && packageJson.state !== "unreadable",
   };
 }
 
@@ -399,8 +426,12 @@ export function describeToolchain(report: ToolchainReport): string[] {
     lines.push(`  ✗ node ${report.nodeTooOld.version} is older than ${report.nodeTooOld.floor}. ${NODE_FLOOR_REASON}`);
   }
 
-  if (!report.packageJson.present) {
-    lines.push(`  ✗ ${report.packageJson.problem ?? "package.json is not readable"}`);
+  if (report.packageJson.state !== "readable") {
+    // An absent manifest is reported with a "·", not a "✗": it is information
+    // about where the build will start, not something blocking it. Only an
+    // unreadable one is a fault.
+    const mark = report.packageJson.state === "unreadable" ? "✗" : "·";
+    lines.push(`  ${mark} ${report.packageJson.problem ?? "package.json is not readable"}`);
   }
 
   if (!report.dependenciesInstalled) {
