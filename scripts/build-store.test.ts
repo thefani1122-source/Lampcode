@@ -190,6 +190,39 @@ for (const [op, a, b] of [
   ok(`${op}() writes the buildSessions row too`, start > -1 && body.includes(b));
 }
 
+// ── 5b. an absent outcome must not become a written null ─────────────────
+// Asserted at the SOURCE, and that is a deliberate choice rather than
+// laziness: there is no database in this process, so the only behavioural
+// witness would be a Postgres connection the test suite is built never to
+// need. The canary that found this gap changed the conditional spread to
+// `buildOutcome: args.buildOutcome ?? null` and produced ZERO reds, because
+// every behavioural case above runs against the FAKE store (bite #27: when a
+// canary does not fire, suspect the case).
+//
+// It matters more than "an absent field stays absent". `addRepairUsage` and
+// `patchOutcome` write outcomes DURING the build, so a failure at the end
+// writing an explicit null would erase a measurement that had already landed —
+// the row would read as a build that measured nothing rather than one that
+// failed after measuring (bite #29, bite #25).
+{
+  const failBody = pgCode.slice(pgCode.indexOf("async failBuild("), pgCode.indexOf("async finishQueryTurn("));
+  ok("failBuild() has a body to inspect", failBody.length > 50);
+  ok(
+    "failBuild() omits buildOutcome when there is none, rather than writing null",
+    /\.\.\.\(args\.buildOutcome \? \{ buildOutcome: args\.buildOutcome \} : \{\}\)/.test(failBody),
+    failBody.slice(0, 400),
+  );
+  ok(
+    "and never writes a null or empty outcome explicitly",
+    !/buildOutcome: null/.test(failBody) && !/buildOutcome: \{\}/.test(failBody),
+  );
+  const repairBody = pgCode.slice(pgCode.indexOf("async addRepairUsage("), pgCode.indexOf("async patchOutcome("));
+  ok(
+    "addRepairUsage() omits it the same way, for the same reason",
+    /\.\.\.\(args\.buildOutcome \? \{ buildOutcome: args\.buildOutcome \} : \{\}\)/.test(repairBody),
+  );
+}
+
 // ── 6. registration happens before anything can be served ────────────────
 // `buildStore()` throws, so a request arriving between `serve()` and a
 // registration placed further down would fail a build for a reason that has
