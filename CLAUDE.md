@@ -25,7 +25,7 @@ live preview. Competitors: Lovable, Bolt, Replit. This repo is the **backend**; 
 | Build | tsup → `dist/` |
 | Deploy | **Railway** again (new account, $5 credit), Railpack from `main`; `Dockerfile` and `render.yaml` are portable fallbacks |
 | LLM | OpenAI-compatible gateway → **Azure AI Foundry**, see below |
-| Sandbox | E2B v2 SDK, template `lampcode-vite` (`e2b-template/template.ts` + `build.ts`). Since 2026-12-16 construction goes through `src/preview/sandbox-driver.ts` — a 14-member `SandboxHandle` (12 operations plus `projectDir` and `previewScheme`) — so `e2b-service.ts` no longer imports the `e2b` package, no longer holds `PROJECT_DIR` (that constant was DELETED, not kept as a fallback) and no longer hardcodes the preview scheme. `src/preview/local-driver.ts` is the second driver, on `node:child_process` + `node:fs/promises`, with 58 cases against a real temp directory. **Nothing selects it yet, and it does not materialise a template** — the E2B template is an OS image, not a file set, so `create()` requires a directory that is already a project. Its `updateNetwork` **throws**: see bite #37. |
+| Sandbox | E2B v2 SDK, template `lampcode-vite` (`e2b-template/template.ts` + `build.ts`). Since 2026-12-16 construction goes through `src/preview/sandbox-driver.ts` — a 14-member `SandboxHandle` (12 operations plus `projectDir` and `previewScheme`) — so `e2b-service.ts` no longer imports the `e2b` package, no longer holds `PROJECT_DIR` (that constant was DELETED, not kept as a fallback) and no longer hardcodes the preview scheme. `src/preview/local-driver.ts` is the second driver, on `node:child_process` + `node:fs/promises`, with 58 cases against a real temp directory. `src/preview/driver-selection.ts` is what chooses between them — fail-closed, see "The second surface" below. **It does not materialise a template** — the E2B template is an OS image, not a file set, so `create()` requires a directory that is already a project. Its `updateNetwork` **throws**: see bite #37. |
 | Sandbox state | Redis, key `e2b:sandbox:{projectId}` |
 | DB | Supabase Postgres + Drizzle |
 | Realtime | Socket.IO |
@@ -807,6 +807,20 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     on code that had simply vanished. Strip comments LINE BY LINE — drop a line whose
     trimmed form starts `//`, `/*` or `*` — and assert the stripped source is still roughly
     the size of the original, not merely that stripping happened.
+
+    **Four more on 2026-12-17, all found by canarying suites written the same day**, which
+    is what makes the canary worth its cost rather than a formality. The shapes, because
+    they recur: an **ordering** assertion that cannot fail, `indexOf(a) < indexOf(b)`, since
+    `indexOf` returns −1 for something absent and −1 is less than everything — split it into
+    "a exists" AND "a precedes b". A **timing** assertion compared against the wall clock of
+    the same call, so a serial pass is trivially ≤ its own elapsed time — give the mock a
+    known hold and assert against the hold, plus a second case that the hold was really
+    served. A **phrase** match anywhere in a file, satisfied by a doc comment elsewhere
+    reading `See "<the phrase>" above` after the block itself was deleted — anchor it to the
+    section header at the start of a line. And a **deliverable with no case at all**: the
+    one `logger.info` the whole "the cost is observable" argument rests on, which could have
+    been deleted in silence. **Ask of every case: what single edit makes this red?** If the
+    answer is "none", it is documentation wearing a tick.
 28. **A nudge is only as safe as the applicability check behind it — and a missing column may
     mean the feature shipped after the row.** Two halves of the same 2026-12-08 work.
 
@@ -1171,6 +1185,101 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     reason. Bite 27, fifth or sixth time: when a case will not go red under a canary, suspect the
     case.
 
+## The second surface — Lampcode in a terminal (2026-12-17)
+
+The product was a browser-only surface whose build loop reached straight for a
+WebSocket, a Postgres and E2B. It now runs from a terminal on the user's own
+machine as well, and **the same `runFastBuild` serves both** — there is no
+second build loop, which is the only reason this does not become bite 4 at
+scale.
+
+Three seams made that possible, and all three share one shape — a module-level
+registry with a `setX(impl)` that returns a `restore()`, and an `x()` the
+callers use. Nothing imports a concrete implementation across a seam.
+
+| Seam | Interface | Browser implementation | Terminal implementation |
+|---|---|---|---|
+| `src/preview/sandbox-driver.ts` | `SandboxHandle`, 14 members | E2B v2 | `local-driver.ts` |
+| `src/websocket/build-reporter.ts` | `BuildReporter` | `WebSocketServer` | `TerminalReporter` |
+| `src/server/build-store.ts` | `BuildStore`, 17 operations | Drizzle + Postgres | `src/cli/local-build-store.ts` |
+
+**`BuildStore` is the one that mattered most, and the reason is the absent
+outcome.** Five of its seventeen operations are read-modify-write, and two of
+them — `failBuild` and `addRepairUsage` — take an OPTIONAL `buildOutcome`. A
+store that writes the field unconditionally nulls a measurement taken
+mid-build, which is bite 25 wearing a different hat. Both implementations
+spread it conditionally, and the property is pinned at the source in
+`build-store.test.ts` **and** behaviourally in `build-store-local.test.ts`,
+where the record is read back off the disk — because the source assertion can
+only see the shape of the code, and the only witness to the value is the file.
+
+**The local store honours `userId`; it does not ignore it.** A single-user CLI
+is the obvious place to drop the column, and a shared store with a vestigial
+tenant field is how cross-tenant reads get written later. `attachOutputDir`
+**throws** for a session recorded against a different user, and
+`lastRecoverableOutputDir` skips another owner's row.
+
+**Writes are atomic by rename, and corruption is not read as absence.** A
+partial write looks exactly like an absent record to the next reader, so every
+write goes to a temp file, is `fsync`ed and renamed. `readJson` maps `ENOENT`
+to `null` and a parse failure to **`LocalStoreCorruptError`**, which names the
+path and says the record is damaged rather than missing, and that nothing has
+been overwritten. The temp name carries a monotonic counter as well as the pid
+and the clock, because two writers in the same millisecond chose the same name
+and the loser's `rename` took the whole suite down with it.
+
+**`localStoreLimitations()` RETURNS its four sentences rather than logging
+them** — records live on this machine only, no credits are checked or
+deducted, no history is shared across machines, and nothing serialises two
+builds in one directory. A limitation written to a log is a limitation the
+product does not have (bite 25).
+
+### The CLI
+
+`src/cli/bin.ts` is the entry (`"bin": { "lampcode": "dist/bin.js" }`), and it
+has **zero static imports** — on purpose. The Node floor is bite 13: below
+20.19.0 the process dies at boot with `ERR_REQUIRE_ESM` before it can print
+anything, so the floor check must run before any import that could trigger it.
+The floor is therefore inlined as a literal `[20, 19, 0]`, with a case
+asserting it equals `NODE_FLOOR` and that `process.exit(1)` both exists and
+precedes the dynamic import.
+
+`npm run build` is **two sequential tsup passes**, not one. A single pass with
+two entries from different directories makes tsup mirror the source tree, so
+`dist/index.js` becomes `dist/server/index.js` — and `npm start`, the
+`Dockerfile` `CMD` and every host start command name `dist/index.js`. The npm
+script passes its entry on the command line, which **overrides**
+`tsup.config.ts`'s `entry` field; that is why the field still reads
+`["src/server/index.ts"]` and says so in a comment.
+
+Commands today: `lampcode doctor` (toolchain, identity, driver, records,
+preflight — and it deliberately does **not** create the record directory) and
+`lampcode build "<prompt>"`. Value flags `--dir`, `--driver local|e2b`,
+`--store`; boolean flags `--color` / `--no-color`, `--yes`, `--help`/`-h`,
+`--version`/`-v`. An unknown flag is a REFUSAL naming it, never an ignore, and
+a value flag followed by another flag is refused rather than swallowing it —
+`--dir --driver local` would otherwise set the directory to `"--driver"`.
+
+**Driver selection is fail-closed.** Absent, empty or whitespace gives `e2b`;
+anything else **throws** `UnknownDriverError` naming the value and where it
+came from. `local` with no project directory throws rather than defaulting to
+`process.cwd()` — a silent default there writes a build into whatever
+directory the user happened to be standing in.
+
+**`toolchain.ts` separates `missing` from `unavailable`.** `ENOENT` is
+missing; a non-zero exit, a timeout or EACCES is `unavailable` **with the
+reason**, because "git is not installed" and "git is installed and broken"
+have different remedies. Versions are compared numerically — `"20.9.0" >
+"20.19.0"` is true as strings, which is the floor check failing open.
+`installDependencies` requires exit 0 **and** `node_modules` on disk.
+
+**What is NOT done.** The build loop is still inside
+`src/server/routes/build.ts`, which imports `db` at line 14 for its 18
+out-of-loop accesses — measured 2026-12-17: importing that module costs
+**1,646 ms** and exits cleanly, so the CLI reaches `runFastBuild` through a
+dynamic import and pays that once. Extracting the loop out of the route file
+is the next structural step and has not been taken.
+
 ## What makes this product different — and why it is currently invisible
 
 The build loop is table stakes; every competitor has one, on better models. Three things here
@@ -1228,7 +1337,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # tsc --noEmit, src/ and scripts/
-npm test             # ~5,106 cases across 135 suites, costs nothing, needs no credentials
+npm test             # ~6,131 cases across 150 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

@@ -9490,3 +9490,211 @@ command and a real background process.
 * **The build loop is still inside `src/server/routes/build.ts`** (7,358 lines),
   and Postgres and Redis are still reached directly rather than through a store
   interface. Both are real work, both deliberately not started here.
+
+---
+
+## 2026-12-17 — the terminal surface: three seams, a CLI, and a cache that was measured and then not built
+
+The owner asked for the remaining work to make Lampcode "like Claude Code" — a
+system that runs in a terminal on the user's own machine as well as in a
+browser — and asked for it to be finished without step-by-step review. Six
+tasks (#35–#40). This entry holds the measurements; `CLAUDE.md`'s new "The
+second surface" section holds what is true now.
+
+### The rule that decided the shape
+
+**One build loop, two surfaces.** `runFastBuild` is unchanged and serves both.
+A second loop written for the terminal would be bite 4 at scale — two
+implementations of the same contract, drifting, with the prompt describing
+whichever one its author had in mind. Everything below exists so that the ONE
+loop can reach a different substrate, not so a second loop can exist.
+
+### #35 — the local BuildStore (`src/cli/local-build-store.ts`)
+
+Seventeen operations, JSON files, no Postgres. Five of the seventeen are
+read-modify-write, so each path has a promise chain (`serialised(key, work)`).
+
+**The absent outcome is the property that mattered.** `failBuild` and
+`addRepairUsage` both take an OPTIONAL `buildOutcome`; a store that writes the
+field unconditionally nulls a measurement taken mid-build. Both
+implementations spread it conditionally. `build-store.test.ts` could only pin
+that at the source — it has no disk — so `build-store-local.test.ts` pins it
+behaviourally: `addRepairUsage` writes an outcome, `failBuild` is then called
+with none, and the record is read back **off the disk** and must still hold the
+measurement. That is the case the source assertion cannot be.
+
+**`userId` is honoured, not ignored.** A single-user CLI is the obvious place
+to drop the tenant column, and a store with a vestigial tenant field is how a
+cross-tenant read gets written six months later. `attachOutputDir` throws for a
+session recorded against a different user; `lastRecoverableOutputDir` skips
+another owner's row.
+
+**Atomic by rename.** A partial write is indistinguishable from an absent
+record, so: `mkdir` → write temp → `fsync` → `rename`, with `unlink` on a
+failed rename. `readJson` maps `ENOENT` to `null` and a parse failure to
+`LocalStoreCorruptError`, which names the path and says the record is damaged
+rather than missing, and that nothing has been overwritten.
+
+**Canary C5 crashed instead of reporting.** Removing the serialisation did not
+produce a red — it killed the suite at case 39 of 68 and hid the other 29.
+Two unserialised writers had picked the same temp filename (`pid` +
+`Date.now()`), so the loser's `rename` hit ENOENT. Fixed twice over: a
+monotonic counter in the temp name, and the concurrent-write case wrapped so a
+throw fails that case rather than the run. Re-canaried → 1 clean red.
+
+Eight canaries, all firing: direct write instead of rename → 3 reds; a corrupt
+file read as `null` → 2; the owner check dropped → 2; an absent outcome written
+as `null` → 3; serialisation removed → 1 (after hardening); the credits
+limitation deleted → 1; a runtime import of the store → 1; `attachOutputDir`'s
+owner check removed → 4.
+
+### #36 — the toolchain probe (`src/cli/toolchain.ts`)
+
+The local driver's missing half: E2B's container is a known image, a user's
+machine is not.
+
+**`missing` and `unavailable` are different states.** `ENOENT` is missing; a
+non-zero exit, a timeout, EACCES or EPERM is `unavailable` **with the reason**.
+"git is not installed" and "git is installed and broken" have different
+remedies, and collapsing them hands the user the wrong one.
+
+**Versions are compared numerically.** `"20.9.0" > "20.19.0"` is true as
+strings — that is the Node floor check failing open on the exact version range
+bite 13 is about. Canary C1 (string comparison) → 4 reds, 3 of them
+behavioural.
+
+**Three cases shadow the real PATH**, because this probes the real machine: a
+`git` that exits 3, a `git` that hangs against a 300 ms budget, and a `node`
+printing `v20.9.0` so the floor DECISION is measured rather than read off the
+source.
+
+**A rejected approach, recorded so nobody repeats it.** The first
+`unavailable` case shadowed `git` with a **non-executable** file, expecting
+EACCES. POSIX `execvp` skips a non-executable PATH entry and keeps searching,
+so it found the real git and reported `found` — the probe was right and the
+case was wrong. The attempt is documented in the test as deliberately not used.
+
+Six canaries, all firing. On this machine the probe found node 22.23.5, npm
+10.9.9, npx 10.9.9, git 2.43.0, python3 3.13.18, pip3 24.0.0, and reported
+vite/vitest as undeclared.
+
+### #37 — fail-closed driver selection (`src/preview/driver-selection.ts`)
+
+Absent, empty or whitespace → `e2b`. Anything else **throws**
+`UnknownDriverError`, carrying the value and where it came from. `local` with
+no `projectDir` throws rather than defaulting to `process.cwd()`: a silent
+default there writes a build into whatever directory the user was standing in.
+Only static import is `import type`; both drivers are reached with
+`await import`, so selecting one does not load the other.
+
+**Canary C2 crashed at case 3 and hid 48 cases** — the absence cases called
+`parseDriverName` bare, so a fail-closed bug was an exception, not a red. A
+`parsed()` wrapper now turns a throw into a comparable value. Five canaries,
+all firing: a `?? DEFAULT_DRIVER` fallback → 17 reds; empty treated as wrong →
+2 (after hardening); `projectDir ?? process.cwd()` → 9; install swallowing the
+refusal → 1; a static import → 1.
+
+### #38/#39 — the CLI entry point
+
+`src/cli/bin.ts` has **zero static imports**, and that is the whole design.
+Bite 13: below Node 20.19.0 the process dies with `ERR_REQUIRE_ESM` before it
+can print anything, so the floor check must precede any import that could
+trigger it. The floor is inlined as `[20, 19, 0]`; a case asserts it equals
+`NODE_FLOOR`, and two more assert `process.exit(1)` exists AND precedes the
+dynamic import.
+
+`runCli(argv, io)` returns an exit code and never calls `process.exit`, so the
+cases can drive it. `doctor` reports toolchain, identity, driver, records and
+preflight, and deliberately does not create the record directory. Local
+identity hashes the **resolved absolute path** (`local-user-<sha24>`,
+`local-<sha24>`) and says plainly "This is not a Lampcode account."
+`preflight.ts` duplicates the variable names from `config.ts` on purpose —
+importing config validates the whole environment and prints banners.
+
+**`npm run build` was wrong twice before it was right.** `dist/bin.js` was not
+produced at all, because the npm script passes its entry on the command line,
+which **overrides** the config's `entry`. The first fix (`"build": "tsup"`) was
+worse: with two entries from different directories tsup mirrors the source
+tree, so `dist/index.js` became `dist/server/index.js` — and `npm start`, the
+`Dockerfile` `CMD` and every host start command name `dist/index.js`. A deploy
+would have failed with a file-not-found on a change that looked like tooling.
+Final shape: two sequential single-entry passes, both `--out-dir dist`.
+Verified: `dist/index.js` 1.87 MB and `dist/bin.js` 1,023 B with the shebang
+intact, both running.
+
+**Canary C3 produced ZERO reds** — see the vacuous-ordering shape now recorded
+in `CLAUDE.md` bite 27. Eight canaries after the gap was closed, all firing.
+
+### #40 — "cache MCP tool discovery, measured first". Measured; not cached.
+
+The task's own acceptance criteria put the measurement first, and the
+measurement argues against the feature. What shipped is the decision, the
+instrumentation that makes the cost observable, and the case that fails if the
+arithmetic stops being true.
+
+| measured | value |
+|---|---|
+| `classifyMcpServers` call sites in `src/` | **2** — `dispatcher.ts:550`, `integrations.ts:1524` |
+| classification frequency | once per **dispatch**, not per round |
+| `.dispatch(` call sites | 24, eighteen of them in `build.ts` |
+| sites passing `mcpServers` | **2** — `build.ts:1418` (query) and `build.ts:2378` (build) |
+| handshakes per build | 1 connect + `initialize` + `tools/list` **per server**, in parallel, each bounded by `DISCOVERY_TIMEOUT_MS` (5 s) |
+| `triggerFixAgent` / `mcp-action-agent.ts` | carry no `mcpServers`, do no discovery |
+
+So there is nothing on a build for a cache to save. What a cache WOULD risk is
+the authorization boundary: `allowed: true` is what lets the model run an MCP
+tool **without asking the user**, so a stale read-only verdict for a tool the
+server has since made destructive is a silent authorization bug. Zero
+handshakes saved against that is not a trade.
+
+`mcp-tool-classifier.ts` carries the arithmetic and the argument in a header
+beside `DISCOVERY_TIMEOUT_MS`, and returns an `McpDiscoverySummary` (servers,
+tools, allowed, failed, durationMs) logged once per pass — so the cost is
+observable in production rather than argued here, which is what would justify
+re-opening this.
+
+`scripts/mcp-discovery.test.ts` is the guard: 31 cases against a real HTTP
+server speaking real MCP through the real SDK. The one that matters is the
+last — exactly two classify sites, and exactly one `build.ts` dispatch carrying
+`mcpServers`. **If a second dispatch starts carrying them, a build's handshake
+count doubles and the decision is worth re-taking.**
+
+### What the canaries found in the suites, which is the point of running them
+
+Seven canaries on #40's suite, and **three should have gone red and did not**.
+All three shapes, plus the ordering shape from #38, are now recorded in
+`CLAUDE.md` bite 27 with the fix for each. The general form:
+
+> **Ask of every case: what single edit makes this red?** If the answer is
+> "none", it is documentation wearing a tick.
+
+### Verification, end to end
+
+`npm run typecheck` 0 and 0 (it is two `tsc` invocations — a bare
+`tsc --noEmit` covers half). `npm test` **exit 0, 6,131 passed, 0 failed**,
+reaching `brain-snapshot.test.ts`, the last file in the `&&` chain.
+`npm run build` 0, both outputs present and running. Thirty-four canaries across
+tasks #35–#40; every one fires, four of them only after a gap in the case itself
+was closed.
+
+### What is NOT done, named rather than implied
+
+* **The build loop is still inside `src/server/routes/build.ts`**, which
+  imports `db` at line 14 for its 18 out-of-loop accesses. Measured today:
+  importing `src/server/routes/build.js` costs **1,646 ms** and exits 0
+  (printing the `REQUIRED_VARS` and `[redis]` banners), and `db/client.js`
+  costs **373 ms** — so the CLI reaches `runFastBuild` through a dynamic import
+  and pays that once. Extracting the loop is the next structural step and has
+  not been taken.
+* **No end-to-end terminal build has been run.** `doctor` works and `build`
+  refuses correctly for want of `LLM_ENDPOINT_URL` / `LLM_API_KEY` /
+  `LLM_MODEL_NAME`, which this container does not have. A real local build
+  costs the owner money and was not run unasked.
+* The gaps already on the list are unchanged: `prompt-builder.ts:280` vs
+  `:1180` contradicting each other about `src/index.tsx`; seven raw
+  `sandboxFrameworks.get(projectId) ?? "react"` reads in `e2b-service.ts`;
+  `validateSandpackFiles` asserting two template-owned files are missing;
+  `parseVitestOutput`'s `total === 0 → "none"`; `REQUIRED_VARS` not being
+  provider-aware; `check_page` naming in three user-visible labels; the
+  `tanstack` template's absent `@/` alias (bite 21); and the eight npm audit
+  advisories keeping CI's `audit` job red on `main`.
