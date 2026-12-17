@@ -20,7 +20,7 @@
  *    something unrelated.
  */
 
-export type Command = "build" | "doctor" | "config" | "help" | "version";
+export type Command = "build" | "doctor" | "config" | "session" | "help" | "version";
 
 export interface ParsedArgs {
   readonly command: Command;
@@ -50,6 +50,7 @@ const BOOLEAN_FLAGS = new Set(["--color", "--no-color", "--yes", "--help", "-h",
 export const USAGE = `lampcode — build an app from a prompt, on this machine or in a sandbox
 
   lampcode                         start an interactive session in this directory
+  lampcode session                 the same thing, named
   lampcode doctor                  check whether this machine can build
   lampcode config                  show which settings are in force, and from where
   lampcode build "<prompt>"        build once from a prompt, then exit
@@ -111,7 +112,10 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
       );
     }
 
-    if (command === null && (arg === "build" || arg === "doctor" || arg === "config")) {
+    if (
+      command === null &&
+      (arg === "build" || arg === "doctor" || arg === "config" || arg === "session")
+    ) {
       command = arg;
       continue;
     }
@@ -124,7 +128,12 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   if (askedVersion) return blank("version");
 
   if (command === null) {
-    if (positionals.length === 0) return blank("help");
+    // Bare `lampcode` opens a session, which is what someone typing the name of
+    // a tool with no arguments is asking for. `--help` still wins above, so the
+    // usage text is one flag away and nothing is hidden. The one risk — opening
+    // a prompt loop where stdin is a pipe or a CI log — is refused by the
+    // session itself, with `lampcode build` named as the thing to use instead.
+    if (positionals.length === 0) return blank("session");
     throw new ArgumentError(
       `"${positionals[0]}" is not a command. Did you mean \`lampcode build "${positionals.join(" ")}"\`?\n\n${USAGE}`,
     );

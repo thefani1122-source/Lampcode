@@ -74,8 +74,15 @@ async function main(): Promise<void> {
       r.ok && r.args.prompt === "a recipe app", JSON.stringify(r));
   }
   ok("doctor needs no prompt", parse(["doctor"]).ok);
-  ok("no arguments at all prints usage rather than erroring",
-    (() => { const r = parse([]); return r.ok && r.args.command === "help"; })());
+  // Changed deliberately when the session landed: bare `lampcode` opens a
+  // session, which is what typing a tool's name with no arguments asks for.
+  // `--help` still wins over everything, so the usage text is one flag away.
+  ok("no arguments at all opens a session rather than erroring",
+    (() => { const r = parse([]); return r.ok && r.args.command === "session"; })());
+  ok("`session` can also be named outright",
+    (() => { const r = parse(["session"]); return r.ok && r.args.command === "session"; })());
+  ok("--help still wins over the bare form",
+    (() => { const r = parse(["--help"]); return r.ok && r.args.command === "help"; })());
   for (const flag of ["--help", "-h"]) {
     const r = parse([flag]);
     ok(`${flag} asks for help`, r.ok && r.args.command === "help");

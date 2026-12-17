@@ -32,7 +32,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs, ArgumentError, USAGE, type ParsedArgs } from "./args.js";
 import { describeConfig, loadCliConfig, type LoadedConfig } from "./config.js";
 import { installInterruptHandler } from "./interrupt.js";
-import { describeIdentity, localIdentity } from "./identity.js";
+import { describeIdentity, localIdentity, type LocalIdentity } from "./identity.js";
 import { buildPreflight, describePreflight, PREFLIGHT_VARS } from "./preflight.js";
 import { createLocalBuildStore, localStoreLimitations } from "./local-build-store.js";
 import { TerminalReporter } from "./terminal-reporter.js";
@@ -132,6 +132,18 @@ export async function runCli(argv: readonly string[], io: CliIo = stdio): Promis
   if (args.command === "doctor") {
     return doctor({ io, projectDir, storeDir, driverName, config });
   }
+
+  if (args.command === "session") {
+    return session({
+      io,
+      projectDir,
+      storeDir,
+      driverName,
+      config,
+      color: args.color,
+      assumeYes: args.assumeYes,
+    });
+  }
   return build({
     io,
     projectDir,
@@ -188,6 +200,124 @@ async function doctor(ctx: CommandContext): Promise<number> {
   return report.canBuild && pre.ok ? 0 : 1;
 }
 
+/**
+ * The checks every build-capable command runs first, cheapest and most certain
+ * first: the version floor needs no filesystem, the toolchain probe no network,
+ * the preflight no request. Only once all three pass is a dispatch made, so a
+ * misconfigured machine costs nothing to find out about.
+ *
+ * Returns null when it is safe to go on; otherwise the exit code to return.
+ */
+async function readyToBuild(ctx: CommandContext): Promise<number | null> {
+  const { io } = ctx;
+
+  const report = await probeToolchain(ctx.projectDir);
+  if (!report.canBuild) {
+    for (const line of describeToolchain(report)) io.err(line);
+    io.err("");
+    io.err("Nothing has been started. Resolve the ✗ lines above and run this again.");
+    return 1;
+  }
+
+  const pre = buildPreflight(process.env, ctx.driverName);
+  if (!pre.ok) {
+    for (const line of describePreflight(pre)) io.err(line);
+    return 1;
+  }
+
+  return null;
+}
+
+/**
+ * Installs the three seams a local build runs on and returns one restore.
+ *
+ * Installed ONCE per command rather than once per build: a session runs many
+ * builds through the same driver, store and reporter, and re-registering them
+ * between turns would mean a window in which the process points at a store
+ * that has gone away.
+ */
+async function installPieces(
+  ctx: CommandContext & { readonly color: boolean },
+): Promise<{ readonly reporter: TerminalReporter; readonly restore: () => void }> {
+  const { installSandboxDriver } = await import("../preview/driver-selection.js");
+  const { setBuildStore } = await import("../server/build-store.js");
+  const { setBuildReporter } = await import("../websocket/build-reporter.js");
+
+  const reporter = new TerminalReporter({ write: ctx.io.out, color: ctx.color });
+  const restoreReporter = setBuildReporter(reporter);
+  const restoreStore = setBuildStore(createLocalBuildStore({ root: ctx.storeDir }));
+  const installed = await installSandboxDriver(ctx.driverName, "--driver", {
+    projectDir: ctx.projectDir,
+  });
+
+  return {
+    reporter,
+    restore: () => {
+      installed.restore();
+      restoreStore();
+      restoreReporter();
+    },
+  };
+}
+
+/** The lines `/where` prints, and the ones a session opens with. */
+function whereLines(ctx: CommandContext, identity: LocalIdentity): string[] {
+  return [
+    ...describeIdentity(identity),
+    "",
+    `Driver ${ctx.driverName}`,
+    ctx.driverName === "local"
+      ? `  builds in ${ctx.projectDir} on this machine. Per-tool network limits cannot be applied here, so an approved-and-limited tool will refuse to run rather than run unlimited.`
+      : `  builds in a remote E2B sandbox. Your project's files are uploaded to it.`,
+    "",
+    `Records ${ctx.storeDir}`,
+    ...localStoreLimitations(ctx.storeDir).map((l) => `  · ${l}`),
+  ];
+}
+
+/**
+ * Registers the two things an interrupt has to release, in the order that
+ * matters. See `interrupt.ts` for the reasoning; the short version is that
+ * steps run in reverse, so the record is written about a sandbox that has
+ * already been told to stop, and the sandbox step must be registered only after
+ * the build route has pulled `e2b-service` into the module graph, because
+ * importing that module cold hangs (bite #9).
+ *
+ * `currentSession` is read at STOP time, not at registration time, so one pair
+ * of steps covers every turn of a session rather than accumulating a pair per
+ * turn.
+ */
+function registerCleanup(
+  ctx: CommandContext,
+  interrupt: ReturnType<typeof installInterruptHandler>,
+  projectId: string,
+  currentSession: () => string,
+): void {
+  interrupt.onStop({
+    what: "recorded this build as interrupted",
+    ifUnfinished: `The record in ${ctx.storeDir} may still say this build is running. Nothing is lost; the next build overwrites it.`,
+    run: async () => {
+      const { buildStore } = await import("../server/build-store.js");
+      await buildStore().markBuildFailed(
+        projectId,
+        currentSession(),
+        "Interrupted from the terminal before it finished.",
+      );
+    },
+  });
+  interrupt.onStop({
+    what: ctx.driverName === "e2b" ? "stopped the remote sandbox" : "stopped the local dev servers",
+    ifUnfinished:
+      ctx.driverName === "e2b"
+        ? "The sandbox may still be RUNNING AND BILLING on E2B until its own 30-minute idle timeout. Stop it from the E2B dashboard."
+        : "A dev server may still be holding its port. Find it with `lsof -i :5173` (and :3001) and stop it.",
+    run: async () => {
+      const { killSandbox } = await import("../preview/e2b-service.js");
+      await killSandbox(projectId);
+    },
+  });
+}
+
 async function build(
   ctx: CommandContext & { readonly prompt: string; readonly color: boolean },
 ): Promise<number> {
@@ -213,87 +343,21 @@ async function buildInner(
 ): Promise<number> {
   const { io } = ctx;
 
-  // 1. Can this machine build at all? Costs nothing and needs no network.
-  const report = await probeToolchain(ctx.projectDir);
-  if (!report.canBuild) {
-    for (const line of describeToolchain(report)) io.err(line);
-    io.err("");
-    io.err("Nothing has been started. Resolve the ✗ lines above and run this again.");
-    return 1;
-  }
+  const notReady = await readyToBuild(ctx);
+  if (notReady !== null) return notReady;
 
-  // 2. Is the model reachable at all? Still costs nothing.
-  const pre = buildPreflight(process.env, ctx.driverName);
-  if (!pre.ok) {
-    for (const line of describePreflight(pre)) io.err(line);
-    return 1;
-  }
-
-  // 3. From here on the pieces are installed. Each registration returns its
-  //    own restore function and they are all undone in the finally, so a build
-  //    cannot leave this process pointing at a store or a reporter that has
-  //    gone away.
   const identity = localIdentity(ctx.projectDir);
-  const { installSandboxDriver } = await import("../preview/driver-selection.js");
-  const { setBuildStore } = await import("../server/build-store.js");
-  const { setBuildReporter } = await import("../websocket/build-reporter.js");
-
-  const reporter = new TerminalReporter({ write: io.out, color: ctx.color });
-  const restoreReporter = setBuildReporter(reporter);
-  const restoreStore = setBuildStore(createLocalBuildStore({ root: ctx.storeDir }));
-  const installed = await installSandboxDriver(ctx.driverName, "--driver", {
-    projectDir: ctx.projectDir,
-  });
+  const pieces = await installPieces(ctx);
 
   try {
     for (const line of describeIdentity(identity)) io.out(line);
     io.out("");
 
-    // 4. From the moment a build can write a record, an interrupt must be able
-    //    to close it. Without this the row says "building" for ever, which is
-    //    bite #25: an absence that cannot say why it is there. Registered
-    //    before the sandbox step so it runs AFTER it — the last thing acquired
-    //    is the first released, so the record is written about a sandbox that
-    //    has already been told to stop.
-    interrupt.onStop({
-      what: "recorded this build as interrupted",
-      ifUnfinished: `The record in ${ctx.storeDir} may still say this build is running. Nothing is lost; the next build overwrites it.`,
-      run: async () => {
-        const { buildStore } = await import("../server/build-store.js");
-        await buildStore().markBuildFailed(
-          identity.projectId,
-          identity.sessionId,
-          "Interrupted from the terminal before it finished.",
-        );
-      },
-    });
-
-    // 5. The build loop. Imported here, not at the top, because this module is
-    //    also what `--help` runs through: a static import would make printing
-    //    usage pull Drizzle, Redis and the whole route graph (bite #9).
+    // The build loop. Imported here, not at the top, because this module is
+    // also what `--help` runs through: a static import would make printing
+    // usage pull Drizzle, Redis and the whole route graph (bite #9).
     const { runFastBuild } = await import("../server/routes/build.js");
-
-    // 6. Only NOW is stopping the sandbox registered, and the order is the
-    //    point: `killSandbox` lives in `e2b-service.ts`, which hangs when it is
-    //    imported outside the server process (bite #9). The import above has
-    //    already pulled it into the graph, so this one resolves from cache —
-    //    registering it any earlier would mean an interrupt whose CLEANUP
-    //    hangs, which is worse than no cleanup at all.
-    //
-    //    `killSandbox` rather than `pause`: its own comment names "explicit
-    //    user cancel" as a case it is for, and Ctrl-C is exactly that. On the
-    //    e2b driver it is also what stops the VM billing.
-    interrupt.onStop({
-      what: ctx.driverName === "e2b" ? "stopped the remote sandbox" : "stopped the local dev servers",
-      ifUnfinished:
-        ctx.driverName === "e2b"
-          ? "The sandbox may still be RUNNING AND BILLING on E2B until its own 30-minute idle timeout. Stop it from the E2B dashboard."
-          : "A dev server may still be holding its port. Find it with `lsof -i :5173` (and :3001) and stop it.",
-      run: async () => {
-        const { killSandbox } = await import("../preview/e2b-service.js");
-        await killSandbox(identity.projectId);
-      },
-    });
+    registerCleanup(ctx, interrupt, identity.projectId, () => identity.sessionId);
 
     await runFastBuild(
       identity.sessionId,
@@ -309,8 +373,103 @@ async function buildInner(
     io.err(`The build stopped: ${err instanceof Error ? err.message : String(err)}`);
     return 1;
   } finally {
-    installed.restore();
-    restoreStore();
-    restoreReporter();
+    pieces.restore();
+  }
+}
+
+/**
+ * The interactive session.
+ *
+ * Everything heavy is set up ONCE — the toolchain probe, the preflight, the
+ * three seams, the build route's import, the interrupt handler — and each turn
+ * only mints a fresh `sessionId`. A session row is one run; the project is the
+ * directory, so the build loop's own history and memory carry between turns
+ * without anything new being invented.
+ */
+async function session(
+  ctx: CommandContext & { readonly color: boolean; readonly assumeYes: boolean },
+): Promise<number> {
+  const { io } = ctx;
+
+  // Refused rather than attempted: a prompt loop fed by a pipe reads the pipe
+  // as answers and then hits EOF, which looks like the tool ignoring its input.
+  if (!process.stdin.isTTY) {
+    io.err("A session needs a terminal to read from, and this input is not one.");
+    io.err(`Use \`lampcode build "<prompt>"\` for a single build that can be scripted or piped.`);
+    return 2;
+  }
+
+  const notReady = await readyToBuild(ctx);
+  if (notReady !== null) return notReady;
+
+  const interrupt = installInterruptHandler({ io, exit: (code) => process.exit(code) });
+  const pieces = await installPieces(ctx);
+
+  // One identity for the project; one fresh session id per turn.
+  const base = localIdentity(ctx.projectDir);
+  let turn = base;
+
+  const { createInterface } = await import("node:readline/promises");
+  const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+
+  try {
+    const { runFastBuild } = await import("../server/routes/build.js");
+    registerCleanup(ctx, interrupt, base.projectId, () => turn.sessionId);
+
+    const { runSession } = await import("./session.js");
+    const result = await runSession({
+      io,
+      banner: [
+        `lampcode — interactive session in ${ctx.projectDir}`,
+        "",
+        ...whereLines(ctx, base),
+        "",
+        // Said once, not per turn. Typing a prompt IS the ask; a confirmation
+        // on every turn turns a conversation into a form. What it must not do
+        // is leave the cost unsaid.
+        `Every prompt you type runs a REAL build and spends real money, up to the`,
+        `configured ceiling per build (MAX_BUILD_COST_USD, default $1.00).`,
+        "",
+        `/help for commands. Ctrl-D or /exit to leave.`,
+        "",
+      ],
+      readLine: async () => {
+        try {
+          return await rl.question("lampcode> ");
+        } catch {
+          // readline rejects on close — Ctrl-C at an empty prompt, or the
+          // stream ending. Both mean "no more input", which is not an error.
+          return null;
+        }
+      },
+      describeWhere: () => whereLines(ctx, base),
+      showConfig: () => {
+        for (const line of describeConfig(ctx.config, [...PREFLIGHT_VARS])) io.out(line);
+      },
+      runDoctor: () => doctor(ctx),
+      runBuild: async (prompt) => {
+        // A fresh session id per turn: the store keys a record by it, and two
+        // turns of the same project must not write over each other's record.
+        turn = localIdentity(ctx.projectDir);
+        // readline and the reporter both write to stdout; without this the
+        // prompt redraws itself in the middle of the build's output.
+        rl.pause();
+        try {
+          await runFastBuild(turn.sessionId, base.projectId, prompt, base.userId, false, true);
+          return 0;
+        } catch (err) {
+          io.err("");
+          io.err(`The build stopped: ${err instanceof Error ? err.message : String(err)}`);
+          return 1;
+        } finally {
+          rl.resume();
+        }
+      },
+    });
+    return result.exitCode;
+  } finally {
+    rl.close();
+    pieces.restore();
+    interrupt.restore();
   }
 }
