@@ -12,6 +12,7 @@ const projects = readFileSync(new URL("../src/server/routes/projects.ts", import
 const storage = readFileSync(new URL("../src/storage/project-files.ts", import.meta.url), "utf8");
 const preview = readFileSync(new URL("../src/preview/e2b-service.ts", import.meta.url), "utf8");
 const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+const pgStore = readFileSync(new URL("../src/server/build-store-postgres.ts", import.meta.url), "utf8");
 
 let checks = 0;
 function check(name: string, ok: boolean): void {
@@ -66,10 +67,27 @@ check(
 );
 
 // A later build session may recover only this project's source.
+//
+// This is the SECOND time this file has gone red for the same reason: the note
+// above records `SandboxHandle` breaking it when the driver seam landed, and
+// the build loop's persistence moving behind `BuildStore` on 2026-12-17 broke
+// this one, with the scoping unchanged. Fourteenth case this month to pin HOW
+// instead of WHAT (bite #35). Re-pinned on both sides of the seam: the loop
+// must pass BOTH identifiers, and the implementation must use both in the
+// query — either half alone would let a recovery widen.
 check(
-  "build recovery queries the current project ID and current owner",
-  build.includes("eq(buildSessions.projectId, projectId)") &&
-    build.includes("eq(buildSessions.userId, userId)"),
+  "build recovery asks for the current project and the current owner",
+  build.includes("buildStore().lastRecoverableOutputDir(projectId, userId)"),
+);
+check(
+  "and the store scopes the recovery query by both",
+  pgStore.includes("eq(buildSessions.projectId, projectId)") &&
+    pgStore.includes("eq(buildSessions.userId, userId)"),
+);
+check(
+  "attaching the recoverable source directory is owner-scoped at the write too",
+  build.includes("buildStore().attachOutputDir(sessionId, userId, outputDir)") &&
+    /attachOutputDir[\s\S]{0,400}and\(eq\(buildSessions\.id, sessionId\), eq\(buildSessions\.userId, userId\)\)/.test(pgStore),
 );
 check(
   "persistent file restore is passed the current project ID",

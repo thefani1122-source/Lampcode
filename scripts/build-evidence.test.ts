@@ -109,8 +109,14 @@ function ok(name: string, condition: boolean, detail = ""): void {
      /used to be captured HERE, and that was wrong/.test(build));
   ok("the shot is still taken only once",
      (build.match(/capturePreviewScreenshot\(projectId\)/g) ?? []).length === 1);
+  // Ninth of the month: this read the Drizzle `.set({ previewImage: path })`
+  // out of build.ts and went red on 2026-12-17 when the loop's persistence
+  // moved behind `BuildStore`, with the thumbnail still being written (bite
+  // #35). Re-pinned across the seam — the loop hands the path over, and the
+  // implementation is what puts it on the row.
   ok("it still updates the project thumbnail, so nothing lost that move",
-     /set\(\{ previewImage: path \}\)/.test(build));
+     /buildStore\(\)\.setProjectPreviewImage\(projectId, path\)/.test(build) &&
+       /set\(\{ previewImage \}\)/.test(readFileSync("src/server/build-store-postgres.ts", "utf8")));
   ok("a failed capture cannot fail the build",
      /Preview screenshot capture failed/.test(build));
 

@@ -151,7 +151,16 @@ check(
   queryBody.includes(': "completed",'),
   true,
 );
-check("query branch resets project status to live", queryBody.includes('status: "live"'), true);
+// Fifteenth case this month to pin HOW instead of WHAT (bite #35): the literal
+// `status: "live"` left build.ts for `BuildStore` on 2026-12-17 and this went
+// red while the query branch still flipped the project live. The property is
+// that it flips it — asserted by the call it now makes, with the write itself
+// covered by scripts/build-store.test.ts.
+check(
+  "query branch resets project status to live",
+  queryBody.includes("buildStore().markProjectLive(projectId)"),
+  true,
+);
 
 // ── THE GATE, at the END of the file ─────────────────────────────────────
 // It used to sit mid-file (or be missing), with assertions appended after it,

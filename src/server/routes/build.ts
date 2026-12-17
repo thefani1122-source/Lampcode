@@ -48,6 +48,7 @@ import {
   type ParsedFile,
 } from "../../agents/file-parser.js";
 import { buildReporter, type BuildReporter } from "../../websocket/build-reporter.js";
+import { buildStore } from "../build-store.js";
 import { logger } from "../logger.js";
 import { assertHasBudget, getUserPlan } from "../../build/credits.js";
 import { isAdmin } from "../../auth/admin.js";
@@ -1123,12 +1124,9 @@ export async function runFastBuild(
   let memoryRules: string | undefined;
   let brainFiles: Array<{ path: string; content: string }> = [];
   try {
-    const rows = await db.select({ businessContext: projects.businessContext, settings: projects.settings })
-      .from(projects)
-      .where(and(eq(projects.id, projectId), eq(projects.userId, userId)))
-      .limit(1);
-    businessContext = rows[0]?.businessContext ?? {};
-    memoryRules = rows[0]?.settings?.memoryRules;
+    const projectCtx = await buildStore().loadProjectContext(projectId, userId);
+    businessContext = projectCtx?.businessContext ?? {};
+    memoryRules = projectCtx?.memoryRules;
     if (!memoryRules) {
       try { memoryRules = await readFile(join(WORKSPACE_BASE, projectId, "MEMORY_RULES.md"), "utf8"); } catch { /* no legacy rules */ }
     }
@@ -1181,10 +1179,7 @@ export async function runFastBuild(
   );
 
   // Mark project building + session started (moved from handler hot-path)
-  await Promise.all([
-    db.update(projects).set({ status: "building" }).where(eq(projects.id, projectId)),
-    db.update(buildSessions).set({ startedAt: new Date(), phase: 1 }).where(eq(buildSessions.id, sessionId)),
-  ]);
+  await buildStore().markBuildStarted(projectId, sessionId);
 
   // ── Emit agent_start ──────────────────────────────────────────────────────
   // Use the actual tier-1 frontend model rather than a hardcoded name so the
@@ -1223,12 +1218,7 @@ export async function runFastBuild(
       logs: "",
       timestamp: new Date().toISOString(),
     });
-    await Promise.all([
-      db.update(buildSessions)
-        .set({ status: "failed", error: reason, completedAt: new Date() })
-        .where(eq(buildSessions.id, sessionId)),
-      db.update(projects).set({ status: "failed" }).where(eq(projects.id, projectId)),
-    ]);
+    await buildStore().markBuildFailed(projectId, sessionId, reason);
     // Nothing to refund — no dispatch ran before this rejection, so no real
     // usage was incurred (usage is deducted per-dispatch, not pre-charged).
     console.log(`[build] unsupported runtime request rejected, no usage incurred: ${prompt.slice(0, 80)}`);
@@ -1242,20 +1232,13 @@ export async function runFastBuild(
     // "verification did not pass", not "throw away the app". Selecting only
     // status=success made the next repair prompt a fresh build, so a reply with
     // only the corrected schema/security helpers failed "missing src/App.tsx".
-    const lastRecoverableRow = await db
-      .select({ outputDir: buildSessions.outputDir, status: buildSessions.status })
-      .from(buildSessions)
-      .where(and(
-        eq(buildSessions.projectId, projectId),
-        eq(buildSessions.userId, userId),
-        inArray(buildSessions.status, [...RECOVERABLE_BUILD_STATUSES]),
-        isNotNull(buildSessions.outputDir),
-      ))
-      .orderBy(desc(buildSessions.createdAt))
-      .limit(1);
+    // `null` here means the same thing the old `lastRecoverableRow[0]`
+    // absence meant: the query filters on `isNotNull(outputDir)`, so a row
+    // existing and its outputDir being set were already one condition.
+    const recoveredOutputDir = await buildStore().lastRecoverableOutputDir(projectId, userId);
 
-    let existingFiles = lastRecoverableRow[0]?.outputDir
-      ? await loadProjectFiles(lastRecoverableRow[0].outputDir)
+    let existingFiles = recoveredOutputDir
+      ? await loadProjectFiles(recoveredOutputDir)
       : {};
 
     // Backward compatibility for failed builds created before output_dir was
@@ -1264,7 +1247,7 @@ export async function runFastBuild(
     // entrypoint; ten isolated security helper files must not turn a failed
     // first build into an "existing application" and bypass entrypoint checks.
     let restoredFromProjectStorage = false;
-    if (!lastRecoverableRow[0] && Object.keys(existingFiles).length === 0) {
+    if (!recoveredOutputDir && Object.keys(existingFiles).length === 0) {
       const storedFiles = await downloadProjectFiles(projectId).catch((err) => {
         logger.warn({ sessionId, projectId, err }, "Could not recover failed build source from project storage");
         return {};
@@ -1349,16 +1332,11 @@ export async function runFastBuild(
       const { kept: queryMcpServers } = serversForPrompt(prompt, userMcpServers);
       let deployCtx: { vercelToken: string; teamId?: string; projectName: string } | undefined;
       if (vercelDeployToken) {
-        const named = await db
-          .select({ name: projects.name })
-          .from(projects)
-          .where(eq(projects.id, projectId))
-          .limit(1)
-          .catch(() => []);
+        const named = await buildStore().projectName(projectId);
         deployCtx = {
           vercelToken: vercelDeployToken,
           ...(vercelTeamId ? { teamId: vercelTeamId } : {}),
-          projectName: named[0]?.name ?? "lampcode-app",
+          projectName: named ?? "lampcode-app",
         };
       }
 
@@ -1484,14 +1462,10 @@ export async function runFastBuild(
       // of this file: the margin multiplier is applied once, here.
       const queryUsageUsd = queryDispatchResult.costUsd * config.USAGE_MARGIN_MULTIPLIER;
 
-      await db
-        .update(buildSessions)
-        .set({
-          status: answered ? "success" : "completed",
-          usageUsd: queryUsageUsd,
-          completedAt: new Date(),
-        })
-        .where(eq(buildSessions.id, sessionId));
+      await buildStore().finishQueryTurn(sessionId, {
+        status: answered ? "success" : "completed",
+        usageUsd: queryUsageUsd,
+      });
 
       // One line per query turn, so the ceiling can be chosen from a spread of
       // real turns rather than from one screenshot. `budgetExhausted` is the
@@ -1523,10 +1497,7 @@ export async function runFastBuild(
         );
       }
 
-      await db
-        .update(projects)
-        .set({ status: "live" })
-        .where(eq(projects.id, projectId));
+      await buildStore().markProjectLive(projectId);
 
       return;
     }
@@ -2298,16 +2269,11 @@ export async function runFastBuild(
       : undefined;
     let deployCtx: { vercelToken: string; teamId?: string; projectName: string } | undefined;
     if (vercelDeployToken) {
-      const named = await db
-        .select({ name: projects.name })
-        .from(projects)
-        .where(eq(projects.id, projectId))
-        .limit(1)
-        .catch(() => []);
+      const named = await buildStore().projectName(projectId);
       deployCtx = {
         vercelToken: vercelDeployToken,
         ...(vercelTeamId ? { teamId: vercelTeamId } : {}),
-        projectName: named[0]?.name ?? "lampcode-app",
+        projectName: named ?? "lampcode-app",
       };
     }
 
@@ -2381,7 +2347,7 @@ export async function runFastBuild(
       sessionId,
       userId,
       projectId,
-      projectSkillDir: lastRecoverableRow[0]?.outputDir ?? undefined,
+      projectSkillDir: recoveredOutputDir ?? undefined,
       // Tool-calling (load_skill/read_project_file/request_write_action, plus
       // any connected services' read-only MCP tools) is scoped to this, the
       // original generation dispatch — the fix loops below already give the
@@ -2507,8 +2473,8 @@ export async function runFastBuild(
     // previous app. Prefer its session directory; old failed builds may only
     // have the project-scoped Storage snapshot, which must be materialised here.
     if (preserveExistingFiles) {
-      if (lastRecoverableRow[0]?.outputDir) {
-        const copied = await copyExistingFiles(lastRecoverableRow[0].outputDir, outputDir);
+      if (recoveredOutputDir) {
+        const copied = await copyExistingFiles(recoveredOutputDir, outputDir);
         console.log(`[build] copied ${copied} existing files from recoverable session to new outputDir`);
       } else {
         await writeProjectFilesToDirectory(existingFiles, outputDir);
@@ -2746,12 +2712,7 @@ export async function runFastBuild(
               logs: "",
               timestamp: new Date().toISOString(),
             });
-            await Promise.all([
-              db.update(buildSessions)
-                .set({ status: "failed", error: reason, completedAt: new Date() })
-                .where(eq(buildSessions.id, sessionId)),
-              db.update(projects).set({ status: "failed" }).where(eq(projects.id, projectId)),
-            ]);
+            await buildStore().markBuildFailed(projectId, sessionId, reason);
             console.log(`[build] cost ceiling reached before missing-files retry, build aborted: ${prompt.slice(0, 80)}`);
             return;
           }
@@ -2951,12 +2912,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
             logs: "",
             timestamp: new Date().toISOString(),
           });
-          await Promise.all([
-            db.update(buildSessions)
-              .set({ status: "failed", error: reason, completedAt: new Date() })
-              .where(eq(buildSessions.id, sessionId)),
-            db.update(projects).set({ status: "failed" }).where(eq(projects.id, projectId)),
-          ]);
+          await buildStore().markBuildFailed(projectId, sessionId, reason);
           console.log(`[build] cost ceiling reached before syntax/orphan fix dispatch, build aborted: ${prompt.slice(0, 80)}`);
           return;
         }
@@ -3233,12 +3189,9 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     // A failed session with a complete source tree is a repairable draft, not a
     // dead end. This is deliberately not marked success; the normal final
     // outcome still determines the session status.
-    await db.update(buildSessions)
-      .set({ outputDir })
-      .where(and(eq(buildSessions.id, sessionId), eq(buildSessions.userId, userId)))
-      .catch((err) => {
-        logger.error({ sessionId, projectId, err }, "Could not attach recoverable source directory to build session");
-      });
+    await buildStore().attachOutputDir(sessionId, userId, outputDir).catch((err: unknown) => {
+      logger.error({ sessionId, projectId, err }, "Could not attach recoverable source directory to build session");
+    });
 
     // A rejected sandbox write can leave Promise.all's successful file writes
     // in place while other paths fail. Never run a verifier against that
@@ -3429,12 +3382,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
             logs: "",
             timestamp: new Date().toISOString(),
           });
-          await Promise.all([
-            db.update(buildSessions)
-              .set({ status: "failed", error: reason, completedAt: new Date() })
-              .where(eq(buildSessions.id, sessionId)),
-            db.update(projects).set({ status: "failed" }).where(eq(projects.id, projectId)),
-          ]);
+          await buildStore().markBuildFailed(projectId, sessionId, reason);
           console.log("[build] security verification unavailable, build aborted");
           return;
         }
@@ -3462,12 +3410,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
             logs: "",
             timestamp: new Date().toISOString(),
           });
-          await Promise.all([
-            db.update(buildSessions)
-              .set({ status: "failed", error: reason, completedAt: new Date() })
-              .where(eq(buildSessions.id, sessionId)),
-            db.update(projects).set({ status: "failed" }).where(eq(projects.id, projectId)),
-          ]);
+          await buildStore().markBuildFailed(projectId, sessionId, reason);
           console.log(`[build] security hard-block, build aborted: ${prompt.slice(0, 80)}`);
           return;
         }
@@ -3504,12 +3447,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
             logs: "",
             timestamp: new Date().toISOString(),
           });
-          await Promise.all([
-            db.update(buildSessions)
-              .set({ status: "failed", error: reason, completedAt: new Date() })
-              .where(eq(buildSessions.id, sessionId)),
-            db.update(projects).set({ status: "failed" }).where(eq(projects.id, projectId)),
-          ]);
+          await buildStore().markBuildFailed(projectId, sessionId, reason);
           console.log(`[build] cost ceiling reached before security-fix dispatch, build aborted: ${prompt.slice(0, 80)}`);
           return;
         }
@@ -3634,12 +3572,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
         logs: "",
         timestamp: new Date().toISOString(),
       });
-      await Promise.all([
-        db.update(buildSessions)
-          .set({ status: "failed", error: reason, completedAt: new Date() })
-          .where(eq(buildSessions.id, sessionId)),
-        db.update(projects).set({ status: "failed" }).where(eq(projects.id, projectId)),
-      ]);
+      await buildStore().markBuildFailed(projectId, sessionId, reason);
       return;
     }
     const unresolvedSecurity = blockingSecurityFindings(finalSecurityScan.report.checks);
@@ -3659,12 +3592,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
         logs: "",
         timestamp: new Date().toISOString(),
       });
-      await Promise.all([
-        db.update(buildSessions)
-          .set({ status: "failed", error: reason, completedAt: new Date() })
-          .where(eq(buildSessions.id, sessionId)),
-        db.update(projects).set({ status: "failed" }).where(eq(projects.id, projectId)),
-      ]);
+      await buildStore().markBuildFailed(projectId, sessionId, reason);
       return;
     }
 
@@ -4464,7 +4392,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
         return;
       }
       try {
-        await db.update(buildSessions).set({ previewUrl: url }).where(eq(buildSessions.id, sessionId));
+        await buildStore().setPreviewUrl(sessionId, url);
       } catch (err) {
         logger.warn({ sessionId, projectId, err }, "Could not persist preview URL early");
       }
@@ -4887,7 +4815,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       // Never fails the build: a preview that cannot be recorded is still a
       // preview the socket just delivered.
       try {
-        await db.update(buildSessions).set({ previewUrl: url }).where(eq(buildSessions.id, sessionId));
+        await buildStore().setPreviewUrl(sessionId, url);
       } catch (err) {
         logger.warn({ sessionId, projectId, err }, "Could not persist the preview URL — the socket event is now its only delivery");
       }
@@ -4934,22 +4862,13 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
           // dispatches above take seconds, so that write has long landed —
           // but reading it means an unexpected ordering under-reports by a
           // repair instead of discarding the whole build's figures.
-          const [row] = await db
-            .select({ usageUsd: buildSessions.usageUsd, buildOutcome: buildSessions.buildOutcome })
-            .from(buildSessions)
-            .where(eq(buildSessions.id, sessionId))
-            .limit(1);
+          const row = await buildStore().readSession(sessionId);
           if (row) {
             const prior = row.buildOutcome;
-            await db
-              .update(buildSessions)
-              .set({
-                usageUsd: row.usageUsd + repairCostUsd * config.USAGE_MARGIN_MULTIPLIER,
-                ...(prior
-                  ? { buildOutcome: { ...prior, costUsd: cumulativeCostUsd } }
-                  : {}),
-              })
-              .where(eq(buildSessions.id, sessionId));
+            await buildStore().addRepairUsage(sessionId, {
+              usageUsd: row.usageUsd + repairCostUsd * config.USAGE_MARGIN_MULTIPLIER,
+              ...(prior ? { buildOutcome: { ...prior, costUsd: cumulativeCostUsd } } : {}),
+            });
           }
         } catch (err) {
           if (!(err instanceof SkipReconciliation)) {
@@ -5058,22 +4977,13 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       // in it. Cannot fail the build — the user already has the app — so a
       // failure here costs the record and nothing else.
       try {
-        const [row] = await db
-          .select({ buildOutcome: buildSessions.buildOutcome })
-          .from(buildSessions)
-          .where(eq(buildSessions.id, sessionId))
-          .limit(1);
+        const row = await buildStore().readSession(sessionId);
         if (row?.buildOutcome) {
-          await db
-            .update(buildSessions)
-            .set({
-              buildOutcome: {
-                ...row.buildOutcome,
-                hollowTests: hollowNow,
-                interactions: { ran: interaction.ran, ...interactionTally },
-              },
-            })
-            .where(eq(buildSessions.id, sessionId));
+          await buildStore().patchOutcome(sessionId, {
+            ...row.buildOutcome,
+            hollowTests: hollowNow,
+            interactions: { ran: interaction.ran, ...interactionTally },
+          });
         }
       } catch (err) {
         logger.warn(
@@ -5777,7 +5687,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
           const path = await uploadPreviewScreenshot(projectId, png);
           if (!path) return null;
           const capturedAtMs = Date.now();
-          await db.update(projects).set({ previewImage: path }).where(eq(projects.id, projectId));
+          await buildStore().setProjectPreviewImage(projectId, path);
           console.log(`[thumbnail] captured preview for project=${projectId} (${png.length} bytes)`);
           return { path, capturedAtMs };
         } catch (err) {
@@ -6337,12 +6247,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     // it. Six rows back is enough for that and still one indexed query.
     let priorRows: readonly RowSnapshot[] | undefined;
     try {
-      const recent = await db
-        .select({ id: buildSessions.id, buildOutcome: buildSessions.buildOutcome })
-        .from(buildSessions)
-        .where(eq(buildSessions.projectId, projectId))
-        .orderBy(desc(buildSessions.createdAt))
-        .limit(6);
+      const recent = await buildStore().recentOutcomes(projectId, 6);
       priorRows = recent.find(
         (row) => row.id !== sessionId && (row.buildOutcome?.checkRows?.length ?? 0) > 0,
       )?.buildOutcome?.checkRows;
@@ -6458,30 +6363,20 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     try {
       const newMemory = generateProjectMemory({ files: allFiles, prompt, existingMemory: projectMemory });
       const newManifest = generateFileManifest(allFiles);
-      await db.update(projects).set({ projectMemory: newMemory, projectManifest: newManifest })
-        .where(eq(projects.id, projectId));
+      await buildStore().saveProjectMemory(projectId, newMemory, newManifest);
       logger.info({ projectId, sessionId }, "Saved verified project memory and manifest");
     } catch (err) {
       logger.error({ projectId, sessionId, err }, "Could not save final project memory");
     }
 
-    await db
-      .update(buildSessions)
-      .set({
-        status: buildIncomplete ? "completed" : "success",
-        phase: 2,
-        outputDir,
-        creditsUsed,
-        usageUsd,
-        buildOutcome: { ...outcome, checkRows: snapshotRows(checksCard.rows) },
-        completedAt: new Date(),
-      })
-      .where(eq(buildSessions.id, sessionId));
-
-    await db
-      .update(projects)
-      .set({ status: "live" })
-      .where(eq(projects.id, projectId));
+    await buildStore().finishBuild(projectId, sessionId, {
+      status: buildIncomplete ? "completed" : "success",
+      phase: 2,
+      outputDir,
+      creditsUsed,
+      usageUsd,
+      buildOutcome: { ...outcome, checkRows: snapshotRows(checksCard.rows) },
+    });
     outcomeRecorded = true;
 
     // ── Emit complete — the last word, and only now ─────────────────────────
@@ -6777,24 +6672,15 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     });
     await recorder.flush();
 
-    await db
-      .update(buildSessions)
-      .set({
-        status: "failed",
-        error: errorMsg,
-        // Null when the failure happened before the generation dispatch
-        // returned — there is genuinely nothing to record in that case.
-        ...(outcomeDraft
-          ? { buildOutcome: { ...outcomeDraft, durationMs: Date.now() - buildStartedMs } }
-          : {}),
-        completedAt: new Date(),
-      })
-      .where(eq(buildSessions.id, sessionId));
-
-    await db
-      .update(projects)
-      .set({ status: "failed" })
-      .where(eq(projects.id, projectId));
+    await buildStore().failBuild(projectId, sessionId, {
+      error: errorMsg,
+      // Absent when the failure happened before the generation dispatch
+      // returned — there is genuinely nothing to record in that case, and
+      // an absence must not be faked as an empty outcome (bite #29).
+      ...(outcomeDraft
+        ? { buildOutcome: { ...outcomeDraft, durationMs: Date.now() - buildStartedMs } }
+        : {}),
+    });
 
     server?.buildFailed(sessionId, {
       sessionId,

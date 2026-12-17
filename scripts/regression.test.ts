@@ -175,8 +175,18 @@ const was = (id: string, status: RowSnapshot["status"]): RowSnapshot => ({ id, s
      /\.\.\.checksCard,/.test(build) && build.match(/buildChecksCard\(\{/g)?.length === 1);
   ok("its rows are stored in the same write that records the build",
      /buildOutcome: \{ \.\.\.outcome, checkRows: snapshotRows\(checksCard\.rows\) \},/.test(build));
-  ok("the baseline is looked up for THIS project, newest first",
-     /eq\(buildSessions\.projectId, projectId\)\)\s*\n\s*\.orderBy\(desc\(buildSessions\.createdAt\)\)/.test(build));
+  // This used to read the Drizzle `where`/`orderBy` straight out of build.ts.
+  // It went red on 2026-12-17 when the loop's persistence moved behind
+  // `BuildStore`, with the lookup unchanged in every respect that matters —
+  // the EIGHTH case this month to pin HOW instead of WHAT (bite #35). The
+  // property lives on both sides of the seam now, so both are checked: the
+  // loop asks for THIS project's recent builds, and the implementation is the
+  // thing that filters and orders them.
+  ok("the loop asks for THIS project's recent builds",
+     /buildStore\(\)\.recentOutcomes\(projectId, 6\)/.test(build));
+  const pgStore = readFileSync("src/server/build-store-postgres.ts", "utf8");
+  ok("and the store filters by project and returns them newest first",
+     /eq\(buildSessions\.projectId, projectId\)\)\s*\n\s*\.orderBy\(desc\(buildSessions\.createdAt\)\)/.test(pgStore));
   ok("the current session can never be its own baseline",
      /row\.id !== sessionId/.test(build));
   ok("a build with no rows is skipped rather than taken as an empty baseline",

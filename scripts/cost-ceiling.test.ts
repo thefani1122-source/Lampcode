@@ -122,17 +122,25 @@ ok(
   /const queryUsageUsd = queryDispatchResult\.costUsd \* config\.USAGE_MARGIN_MULTIPLIER;/.test(build),
 );
 
-// `usageUsd: queryUsageUsd` appears TWICE in the source — once on the database
-// update and once in the log line — so matching the bare string proved nothing:
-// a canary that deleted the database write left the log's copy behind and this
-// stayed green. It has to be pinned to the `.set({ ... })` call.
+// `usageUsd: queryUsageUsd` appears TWICE in the source — once on the write
+// that records the turn and once in the log line — so matching the bare string
+// proved nothing: a canary that deleted the database write left the log's copy
+// behind and this stayed green.
+//
+// It used to be pinned to `.set({ … })`, the Drizzle call, and went red on
+// 2026-12-17 when the build loop's persistence moved behind `BuildStore` —
+// with the cost still reaching the session row, through
+// `buildStore().finishQueryTurn`. That is the SEVENTH case this month to pin
+// HOW instead of WHAT (bite #35). Re-pinned to the property: the figure must
+// reach the call that records the turn, and must travel on the same call as
+// the status so one cannot land without the other.
 ok(
   "and writes it onto the session row, not merely into the log",
-  /\.set\(\{[^}]*usageUsd: queryUsageUsd,[^}]*\}\)/s.test(build),
+  /finishQueryTurn\([^)]*usageUsd: queryUsageUsd,/s.test(build),
 );
 
 ok(
-  "the write happens on the same update as the status, so one cannot land without the other",
+  "the write happens on the same call as the status, so one cannot land without the other",
   /status: answered \? "success" : "completed",\s*\n\s*usageUsd: queryUsageUsd,/.test(build),
 );
 

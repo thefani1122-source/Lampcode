@@ -33,6 +33,8 @@ import { adminRouter } from "./routes/admin.js";
 import { inventoryRouter } from "./routes/inventory.js";
 import { skillsRouter } from "./routes/skills.js";
 import { createWebSocketServer } from "../websocket/server.js";
+import { setBuildStore } from "./build-store.js";
+import { postgresBuildStore } from "./build-store-postgres.js";
 import { killAllSandboxes } from "../preview/e2b-service.js";
 import { execFileSync } from "node:child_process";
 
@@ -80,6 +82,17 @@ console.log("ENV CHECK:", {
     ?.replace(/:\/\/[^@]+@/, "://***@") ?? "MISSING",
   FRONTEND_ORIGIN: process.env["FRONTEND_ORIGIN"] ?? process.env["FRONTEND_URL"] ?? "default",
 });
+
+// ── Where a build's record goes ───────────────────────────────────────────────
+// Registered BEFORE the app is built, let alone served: `buildStore()` throws
+// when nothing is registered, so a request arriving between `serve()` and a
+// registration placed further down would fail a build for a reason that has
+// nothing to do with the build. The throw is deliberate (a build with nowhere
+// to record its outcome has lost the receipt), which is exactly why the
+// registration must not sit in a race with the listener.
+//
+// `scripts/build-store.test.ts` fails if this moves below `const app`.
+setBuildStore(postgresBuildStore);
 
 const app = new Hono();
 

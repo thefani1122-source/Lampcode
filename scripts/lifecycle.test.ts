@@ -83,9 +83,14 @@ const awaitChain = at("await withTimeout(previewWork, POST_BUILD_WAIT_MS");
 const freshness = at("const staleBefore = projectOutcome([");
 const audit = at("── Completion audit, pass 2 of 2");
 const architecture = at("const architectureFindings = findArchitectureGaps(allFiles);");
-// The status is now decided by the gates, so this anchors on the write itself
-// rather than on the literal it used to contain.
-const dbSuccess = at('        status: buildIncomplete ? "completed" : "success",');
+// The status is decided by the gates, so this anchors on the write itself
+// rather than on the literal it used to contain — and as of 2026-12-17 on the
+// CALL rather than on the statement, because the loop's persistence moved
+// behind `BuildStore` and the old anchor carried eight spaces of Drizzle
+// indentation with it. Eleventh case this month to pin HOW instead of WHAT
+// (bite #35); an anchor that breaks when a write is moved, with the same write
+// still happening in the same place in the order, was never pinning the order.
+const dbSuccess = at("await buildStore().finishBuild(projectId, sessionId, {");
 const terminalEvent = at('      type: "build/end",');
 
 check("the repair chain is awaited before the completion audit", awaitChain < audit);
@@ -216,9 +221,17 @@ check(
 // websocket event therefore lost the preview permanently, and the message
 // shown to the user was guaranteed rather than diagnostic.
 
+// Twelfth of the month (bite #35): the Drizzle statement moved behind
+// `BuildStore` on 2026-12-17 and this went red while the URL still reached the
+// row. The property is that the socket emit is FOLLOWED by a durable write of
+// the same url, so a lost websocket event does not lose the preview — checked
+// on both sides, since the write itself now lives in the implementation.
 check(
   "the preview URL is persisted where the poll can find it",
-  /emitPreviewUrl\(sessionId[\s\S]{0,1400}db\.update\(buildSessions\)\.set\(\{ previewUrl: url \}\)/.test(build),
+  /emitPreviewUrl\(sessionId[\s\S]{0,1400}buildStore\(\)\.setPreviewUrl\(sessionId, url\)/.test(build) &&
+    /set\(\{ previewUrl: url \}\)\.where\(eq\(buildSessions\.id, sessionId\)\)/.test(
+      readFileSync("src/server/build-store-postgres.ts", "utf8"),
+    ),
 );
 check(
   "and failing to persist it never fails the build",
@@ -229,9 +242,14 @@ check(
   /return c\.json\(\{[\s\S]{0,600}previewUrl: session\.previewUrl/.test(build),
 );
 // The bug in one line: every write to this column set it to null.
+// Thirteenth of the month (bite #35) — `previewUrl: url` left build.ts for the
+// store on 2026-12-17 while still being written. The property is that a REAL
+// url is written somewhere, not only null, so it is checked where each now
+// lives: the null writes in the loop, the real one in the implementation.
 check(
   "the column is no longer only ever set to null",
-  (build.match(/previewUrl: null/g) ?? []).length > 0 && build.includes("previewUrl: url"),
+  (build.match(/previewUrl: null/g) ?? []).length > 0 &&
+    readFileSync("src/server/build-store-postgres.ts", "utf8").includes("previewUrl: url"),
 );
 
 // ── A failing gate has to reach the person, not just the record ────────────

@@ -460,8 +460,20 @@ console.log("\n— both run in the build —");
   );
   ok(
     "a scanner exception persists failed session and project states",
-    scanFailureHandling.includes('.set({ status: "failed", error: reason, completedAt: new Date() })') &&
-      scanFailureHandling.includes('db.update(projects).set({ status: "failed" })'),
+    // Tenth case this month to pin HOW instead of WHAT (bite #35). This read
+    // the two Drizzle statements out of build.ts and went red on 2026-12-17
+    // when the loop's persistence moved behind `BuildStore` — with both rows
+    // still being written, now as one operation that cannot land halfway.
+    // Checked on both sides of the seam so this file stays self-sufficient.
+    scanFailureHandling.includes("buildStore().markBuildFailed(projectId, sessionId, reason)") &&
+      (() => {
+        const pg = readFileSync("src/server/build-store-postgres.ts", "utf8");
+        const body = pg.slice(pg.indexOf("async markBuildFailed("), pg.indexOf("async finishBuild("));
+        return (
+          body.includes('.set({ status: "failed", error: reason, completedAt: new Date() })') &&
+          body.includes('db.update(projects).set({ status: "failed" })')
+        );
+      })(),
   );
   ok(
     "the build returns before normal security findings or preview work continue",
