@@ -206,9 +206,18 @@ async function main(): Promise<void> {
     ok("the floor inlined in bin.ts is the same floor",
       code.includes(`const FLOOR = [${NODE_FLOOR.split(".").join(", ")}];`),
       `NODE_FLOOR is ${NODE_FLOOR}; bin.ts says ${/const FLOOR = \[[^\]]*\]/.exec(code)?.[0]}`);
-    ok("bin.ts refuses an old version before it loads anything",
-      code.indexOf("process.exit(1)") < code.indexOf('await import("./main.js")'),
-      "a check that runs after the import is not a check");
+    // Both halves, because `indexOf` returns -1 for something absent and -1 is
+    // less than everything: an ordering assertion alone PASSES when the exit is
+    // deleted. Canary C3 removed it and produced zero reds (2026-12-17) — the
+    // same disarming-by-absence that bite #37 records for negative assertions,
+    // in positive form.
+    const exitAt = code.indexOf("process.exit(1)");
+    const importAt = code.indexOf('await import("./main.js")');
+    ok("bin.ts stops the process on an old version",
+      exitAt >= 0, "without an exit the message is a warning, and the build then dies elsewhere");
+    ok("and it stops BEFORE it loads anything",
+      exitAt >= 0 && importAt >= 0 && exitAt < importAt,
+      `exit at ${exitAt}, import at ${importAt} — a check that runs after the import is not a check`);
     ok("bin.ts exits explicitly, because the build route leaves a Redis timer",
       /process\.exit\(code\)/.test(code));
     ok("bin.ts carries a shebang so it can be a bin entry",
