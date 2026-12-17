@@ -1,0 +1,144 @@
+/**
+ * WHAT THE COMMAND LINE SAID.
+ *
+ * Parsing only — no file reading, no probing, no side effects — so the result
+ * can be checked against the words a user typed without starting anything. A
+ * parser that also acted would make "did it understand me?" and "did it work?"
+ * one question.
+ *
+ * TWO RULES.
+ *
+ * 1. **An unrecognised flag is an ERROR, never ignored.** `--drivr local`
+ *    silently ignored means a build runs on the default substrate while the
+ *    person watches a command they believe asked for something else. Same
+ *    doctrine as `driver-selection.ts`, one layer up: a typo is something the
+ *    person must see.
+ *
+ * 2. **A flag that takes a value and was given none is an error too**, rather
+ *    than swallowing the next flag as its value. `--dir --driver local` would
+ *    otherwise set the directory to "--driver" and then complain about
+ *    something unrelated.
+ */
+
+export type Command = "build" | "doctor" | "help" | "version";
+
+export interface ParsedArgs {
+  readonly command: Command;
+  /** The build prompt, joined from every positional after the command. */
+  readonly prompt: string;
+  /** `--dir`, unresolved. Empty means "not given". */
+  readonly dir: string;
+  /** `--driver`, unvalidated here — `parseDriverName` owns that vocabulary. */
+  readonly driver: string;
+  /** `--store`, where the local build store keeps its records. */
+  readonly store: string;
+  readonly color: boolean;
+  /** `--yes`: do not stop to confirm anything. */
+  readonly assumeYes: boolean;
+}
+
+export class ArgumentError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ArgumentError";
+  }
+}
+
+const VALUE_FLAGS = new Set(["--dir", "--driver", "--store"]);
+const BOOLEAN_FLAGS = new Set(["--color", "--no-color", "--yes", "--help", "-h", "--version", "-v"]);
+
+export const USAGE = `lampcode — build an app from a prompt, on this machine or in a sandbox
+
+  lampcode doctor                  check whether this machine can build
+  lampcode build "<prompt>"        build from a prompt
+  lampcode --help                  this text
+  lampcode --version               the version
+
+Options
+  --dir <path>        the project directory (default: the current directory)
+  --driver <name>     e2b (a remote sandbox, the default) or local (this machine)
+  --store <path>      where build records are kept (default: <dir>/.lampcode)
+  --color             colour the output (off by default, including on a terminal)
+  --yes               do not stop to confirm anything
+`;
+
+export function parseArgs(argv: readonly string[]): ParsedArgs {
+  let command: Command | null = null;
+  const positionals: string[] = [];
+  let dir = "";
+  let driver = "";
+  let store = "";
+  let color = false;
+  let assumeYes = false;
+  let askedHelp = false;
+  let askedVersion = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]!;
+
+    if (VALUE_FLAGS.has(arg)) {
+      const value = argv[i + 1];
+      // A missing value, or the next flag mistaken for one. Swallowing
+      // `--driver` as the value of `--dir` produces a complaint about
+      // something entirely unrelated two steps later.
+      if (value === undefined || value.startsWith("-")) {
+        throw new ArgumentError(
+          `${arg} needs a value and none was given.${value === undefined ? "" : ` The next word is "${value}", which is a flag, not a value.`}\n\n${USAGE}`,
+        );
+      }
+      if (arg === "--dir") dir = value;
+      else if (arg === "--driver") driver = value;
+      else store = value;
+      i += 1;
+      continue;
+    }
+
+    if (BOOLEAN_FLAGS.has(arg)) {
+      if (arg === "--color") color = true;
+      else if (arg === "--no-color") color = false;
+      else if (arg === "--yes") assumeYes = true;
+      else if (arg === "--help" || arg === "-h") askedHelp = true;
+      else askedVersion = true;
+      continue;
+    }
+
+    if (arg.startsWith("-")) {
+      throw new ArgumentError(
+        `"${arg}" is not an option this understands. It has NOT been ignored: a flag that is ` +
+          `quietly dropped means a command does something other than what you asked for.\n\n${USAGE}`,
+      );
+    }
+
+    if (command === null && (arg === "build" || arg === "doctor")) {
+      command = arg;
+      continue;
+    }
+    positionals.push(arg);
+  }
+
+  // --help and --version win over a command, because that is what someone
+  // typing them is asking for, whatever else is on the line.
+  if (askedHelp) return blank("help");
+  if (askedVersion) return blank("version");
+
+  if (command === null) {
+    if (positionals.length === 0) return blank("help");
+    throw new ArgumentError(
+      `"${positionals[0]}" is not a command. Did you mean \`lampcode build "${positionals.join(" ")}"\`?\n\n${USAGE}`,
+    );
+  }
+
+  const prompt = positionals.join(" ").trim();
+  if (command === "build" && prompt === "") {
+    throw new ArgumentError(
+      `\`lampcode build\` needs something to build. Put the prompt in quotes:\n` +
+        `  lampcode build "a recipe app with a shopping list"\n\n${USAGE}`,
+    );
+  }
+
+  return { command, prompt, dir, driver, store, color, assumeYes };
+
+  function blank(c: Command): ParsedArgs {
+    return { command: c, prompt: "", dir, driver, store, color, assumeYes };
+  }
+}
