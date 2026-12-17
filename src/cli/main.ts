@@ -30,8 +30,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseArgs, ArgumentError, USAGE, type ParsedArgs } from "./args.js";
+import { describeConfig, loadCliConfig, type LoadedConfig } from "./config.js";
 import { describeIdentity, localIdentity } from "./identity.js";
-import { buildPreflight, describePreflight } from "./preflight.js";
+import { buildPreflight, describePreflight, PREFLIGHT_VARS } from "./preflight.js";
 import { createLocalBuildStore, localStoreLimitations } from "./local-build-store.js";
 import { TerminalReporter } from "./terminal-reporter.js";
 import { describeToolchain, probeToolchain } from "./toolchain.js";
@@ -111,10 +112,34 @@ export async function runCli(argv: readonly string[], io: CliIo = stdio): Promis
   const projectDir = resolve(args.dir === "" ? process.cwd() : args.dir);
   const storeDir = args.store === "" ? join(projectDir, ".lampcode") : resolve(args.store);
 
-  if (args.command === "doctor") {
-    return doctor({ io, projectDir, storeDir, driverName });
+  // Configuration is loaded HERE, before any command reads process.env and
+  // before any dynamic import pulls `src/server/config.ts` — which validates the
+  // whole environment at module load, so a value arriving after it would never
+  // be seen. `--help` and `--version` returned above and never touch a file.
+  const config = await loadCliConfig({ projectDir });
+  for (const warning of config.warnings) io.err(`! ${warning}`);
+
+  if (args.command === "config") {
+    io.out(`Configuration for ${projectDir}`);
+    for (const line of describeConfig(config, [...PREFLIGHT_VARS])) io.out(line);
+    // Exit 0 even with problems: this command's job is to REPORT the state of
+    // the configuration, so "there is no key yet" is a successful answer to the
+    // question asked. `doctor` is the command that judges.
+    return 0;
   }
-  return build({ io, projectDir, storeDir, driverName, prompt: args.prompt, color: args.color });
+
+  if (args.command === "doctor") {
+    return doctor({ io, projectDir, storeDir, driverName, config });
+  }
+  return build({
+    io,
+    projectDir,
+    storeDir,
+    driverName,
+    config,
+    prompt: args.prompt,
+    color: args.color,
+  });
 }
 
 interface CommandContext {
@@ -122,6 +147,7 @@ interface CommandContext {
   readonly projectDir: string;
   readonly storeDir: string;
   readonly driverName: "e2b" | "local";
+  readonly config: LoadedConfig;
 }
 
 async function doctor(ctx: CommandContext): Promise<number> {
@@ -148,6 +174,9 @@ async function doctor(ctx: CommandContext): Promise<number> {
   // the command is to say what is missing, so it must not stop at the first
   // thing.
   const pre = buildPreflight(process.env, ctx.driverName);
+  io.out("");
+  io.out("Configuration");
+  for (const line of describeConfig(ctx.config, [...PREFLIGHT_VARS])) io.out(line);
   io.out("");
   if (pre.ok) {
     io.out(`Model configuration looks complete for provider mode "${pre.providerMode}".`);

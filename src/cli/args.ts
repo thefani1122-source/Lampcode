@@ -20,7 +20,7 @@
  *    something unrelated.
  */
 
-export type Command = "build" | "doctor" | "help" | "version";
+export type Command = "build" | "doctor" | "config" | "help" | "version";
 
 export interface ParsedArgs {
   readonly command: Command;
@@ -49,8 +49,10 @@ const BOOLEAN_FLAGS = new Set(["--color", "--no-color", "--yes", "--help", "-h",
 
 export const USAGE = `lampcode — build an app from a prompt, on this machine or in a sandbox
 
+  lampcode                         start an interactive session in this directory
   lampcode doctor                  check whether this machine can build
-  lampcode build "<prompt>"        build from a prompt
+  lampcode config                  show which settings are in force, and from where
+  lampcode build "<prompt>"        build once from a prompt, then exit
   lampcode --help                  this text
   lampcode --version               the version
 
@@ -109,7 +111,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
       );
     }
 
-    if (command === null && (arg === "build" || arg === "doctor")) {
+    if (command === null && (arg === "build" || arg === "doctor" || arg === "config")) {
       command = arg;
       continue;
     }
