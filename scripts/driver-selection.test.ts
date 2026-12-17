@@ -29,6 +29,24 @@ import {
 } from "../src/preview/driver-selection.js";
 import { sandboxDriver } from "../src/preview/sandbox-driver.js";
 
+/**
+ * `parseDriverName`, but a throw becomes a value a case can compare against.
+ *
+ * The cases below that assert absence gives the default are the ones a
+ * fail-closed bug breaks, and calling the real function bare meant such a bug
+ * CRASHED the run at case three and hid the other forty-eight. A crash gets a
+ * suite looked at; a crash that eats the cases after it does not. (Third time
+ * this is the lesson in one session — terminal-reporter, build-store-local,
+ * here.)
+ */
+function parsed(raw: string | undefined | null, source: string): string {
+  try {
+    return parseDriverName(raw, source);
+  } catch (err) {
+    return `threw: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
 let failures = 0;
 function ok(name: string, condition: boolean, detail = ""): void {
   if (condition) { console.log(`✔ ${name}`); return; }
@@ -39,24 +57,27 @@ function ok(name: string, condition: boolean, detail = ""): void {
 async function main(): Promise<void> {
   // ── 1. absent means the default, in every form absence takes ────────────
   ok("undefined gives the default driver",
-    parseDriverName(undefined, "LAMPCODE_SANDBOX_DRIVER") === "e2b");
+    parsed(undefined, "LAMPCODE_SANDBOX_DRIVER") === "e2b",
+    parsed(undefined, "LAMPCODE_SANDBOX_DRIVER"));
   ok("null gives the default driver",
-    parseDriverName(null, "LAMPCODE_SANDBOX_DRIVER") === "e2b");
+    parsed(null, "LAMPCODE_SANDBOX_DRIVER") === "e2b",
+    parsed(null, "LAMPCODE_SANDBOX_DRIVER"));
   ok("an empty string gives the default, it is not a wrong value",
-    parseDriverName("", "LAMPCODE_SANDBOX_DRIVER") === "e2b",
-    "an empty variable killed a boot once (bite 30); empty means absent everywhere now");
+    parsed("", "LAMPCODE_SANDBOX_DRIVER") === "e2b",
+    `${parsed("", "LAMPCODE_SANDBOX_DRIVER")} — an empty variable killed a boot once (bite 30); empty means absent everywhere now`);
   ok("whitespace gives the default too",
-    parseDriverName("   ", "LAMPCODE_SANDBOX_DRIVER") === "e2b");
+    parsed("   ", "LAMPCODE_SANDBOX_DRIVER") === "e2b",
+    parsed("   ", "LAMPCODE_SANDBOX_DRIVER"));
   ok("and the default is e2b, which is what every deployment already runs",
     DEFAULT_DRIVER === "e2b");
 
   // ── 2. a known value is taken, however it was typed ─────────────────────
-  ok("`e2b` is taken", parseDriverName("e2b", "x") === "e2b");
-  ok("`local` is taken", parseDriverName("local", "x") === "local");
-  ok("surrounding whitespace is tolerated", parseDriverName("  local \n", "x") === "local");
-  ok("case is tolerated", parseDriverName("LOCAL", "x") === "local");
+  ok("`e2b` is taken", parsed("e2b", "x") === "e2b");
+  ok("`local` is taken", parsed("local", "x") === "local");
+  ok("surrounding whitespace is tolerated", parsed("  local \n", "x") === "local");
+  ok("case is tolerated", parsed("LOCAL", "x") === "local");
   ok("every declared name parses to itself",
-    DRIVER_NAMES.every((n) => parseDriverName(n, "x") === n), DRIVER_NAMES.join(","));
+    DRIVER_NAMES.every((n) => parsed(n, "x") === n), DRIVER_NAMES.join(","));
 
   // ── 3. THE DECISION: an unrecognised value throws ───────────────────────
   for (const bad of ["loca", "e2bb", "E2B_LOCAL", "docker", "true", "1", "off", "none"]) {
