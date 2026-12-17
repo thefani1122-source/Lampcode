@@ -1,0 +1,404 @@
+/**
+ * THE SECOND REPORTER — the same build, rendered to a terminal.
+ *
+ * WHY THIS EXISTS. `src/websocket/build-reporter.ts` claims the build
+ * pipeline's output is 14 operations wide and can be implemented a second
+ * time. An interface with exactly one implementation is a claim nobody has
+ * tested; this file is the test, and the product feature at the same time.
+ *
+ * WHAT IT IS NOT. It is not a second build loop, a second event vocabulary or a
+ * second set of decisions about what a build does. `build.ts` is untouched by
+ * it. The loop says WHAT happened; this says where it lands when the surface is
+ * a terminal rather than a browser.
+ *
+ * THE RULE THAT DECIDED EVERY LINE: nothing is swallowed silently.
+ *
+ * A reporter is the only thing standing between a build and a user watching it,
+ * so a renderer that drops an event it does not recognise turns a working build
+ * into a hung one, from the user's side — and the recorder in
+ * `websocket/message-recorder.ts` already learned that lesson the expensive way.
+ * So `renderEvent` is a table of KNOWN events plus a fallback that prints the
+ * event name and its payload. The direction is deliberate and is the opposite
+ * of bite #30/#34's deny-list tell: an unrecognised event is LOUD here, and the
+ * only quiet events are the ones named in `DELIBERATELY_QUIET` with a reason.
+ *
+ * ONE TABLE, TWO DOORS. The typed methods (`thinking`, `progress`, …) do not
+ * render anything themselves — they call `renderEvent` with the same event name
+ * the socket implementation puts on the wire. `emitToRoom` calls it too. Two
+ * renderers for one event is how the socket side ended up emitting
+ * `build_failed` and `build:error` with different text in them; one table
+ * cannot drift from itself.
+ *
+ * IMPORT SAFETY. Only `node:` imports and `import type`. It must be loadable
+ * from a CLI that has no server, no Redis and no socket.io (bite #9).
+ */
+
+import type { BuildReporter } from "../websocket/build-reporter.js";
+import type {
+  AgentStartEvent,
+  BuildFailedEvent,
+  FileUpdateEvent,
+  PhaseCompleteEvent,
+  ProgressEvent,
+} from "../websocket/types.js";
+
+/**
+ * Events that are KNOWN and deliberately produce no line, each for a stated
+ * reason. This set is the only licence to be quiet; everything else prints.
+ *
+ * It is empty today, and that is the honest state: every event this pipeline
+ * emits says something a person watching a terminal wants to know. The set
+ * exists so that the day one of them becomes noise, silencing it is a named
+ * decision with a reason beside it rather than a missing table entry nobody
+ * can tell from an oversight.
+ */
+export const DELIBERATELY_QUIET: ReadonlySet<string> = new Set<string>();
+
+export interface TerminalReporterOptions {
+  /**
+   * Where lines go. Defaults to stdout. Injectable because a renderer that can
+   * only be observed by running a real build is a renderer with no cases.
+   */
+  write?: (line: string) => void;
+  /**
+   * ANSI colour. Defaults to false — NOT to "detect a TTY", because this object
+   * may be constructed long before anyone knows where its output is piped, and
+   * a default that reads the environment is a default that behaves differently
+   * in CI than on a laptop for reasons the caller never chose.
+   */
+  color?: boolean;
+}
+
+/** Kept small and local on purpose: a colour library is not worth a dependency. */
+const ANSI = {
+  reset: "\u001b[0m",
+  dim: "\u001b[2m",
+  red: "\u001b[31m",
+  green: "\u001b[32m",
+  yellow: "\u001b[33m",
+  cyan: "\u001b[36m",
+} as const;
+
+type Colour = keyof typeof ANSI;
+
+/**
+ * JSON that cannot throw.
+ *
+ * A circular or getter-throwing payload would otherwise take down the build it
+ * is reporting on — the reporter must never be the thing that fails. The
+ * failure is NAMED rather than hidden, because an event rendered as nothing is
+ * the one outcome this file exists to prevent.
+ */
+function safeJson(value: unknown): string {
+  try {
+    const out = JSON.stringify(value);
+    return out === undefined ? "[unserialisable payload]" : out;
+  } catch {
+    return "[unserialisable payload]";
+  }
+}
+
+/** Compact single-line form of an unknown event's data, bounded. */
+function compact(data: Record<string, unknown>, limit = 300): string {
+  const json = safeJson(data);
+  return json.length <= limit ? json : `${json.slice(0, limit)}… (${json.length} chars)`;
+}
+
+/** `{"a.ts": "...", "b.ts": "..."}` → `2 files`, without printing their contents. */
+function fileCount(value: unknown): number {
+  return value !== null && typeof value === "object" ? Object.keys(value).length : 0;
+}
+
+function str(data: Record<string, unknown>, key: string): string {
+  const v = data[key];
+  return typeof v === "string" ? v : "";
+}
+
+function num(data: Record<string, unknown>, key: string): number | null {
+  const v = data[key];
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+/** One rendered line: its text, and the colour it is printed in. */
+interface Line {
+  text: string;
+  colour: Colour | null;
+}
+
+function line(text: string, colour: Colour | null = null): Line {
+  return { text, colour };
+}
+
+/**
+ * THE ONE TABLE. Keyed by the event name the socket implementation puts on the
+ * wire, so the two surfaces describe the same build in the same words.
+ *
+ * A renderer returns the lines to print. Returning an empty array is NOT a way
+ * to be quiet — `DELIBERATELY_QUIET` is — and a case asserts no renderer here
+ * returns nothing for a populated payload.
+ */
+const RENDERERS: Record<string, (d: Record<string, unknown>) => Line[]> = {
+  // ── the model's own voice ────────────────────────────────────────────────
+  "build:thinking": (d) => {
+    const text = str(d, "text") || str(d, "token");
+    if (text.length === 0) return [line("(an empty thinking event)", "dim")];
+    // `internal: true` is pipeline status, not reasoning. Both are shown — a
+    // dropped status line is how a working build looks hung — but they are
+    // marked apart, because the recorder learned that weaving status text into
+    // stored reasoning replays as though the model had thought it.
+    return d["internal"] === true ? [line(`· ${text}`, "dim")] : [line(text, null)];
+  },
+  "build:token": (d) => RENDERERS["build:thinking"]!(d),
+
+  // ── files ───────────────────────────────────────────────────────────────
+  "build:file_write": (d) => [
+    line(`  ${d["isBackend"] === true ? "backend" : "frontend"}  ${str(d, "path")}`, "cyan"),
+  ],
+  file_update: (d) => {
+    const changed = num(d, "linesChanged");
+    return [line(`  edit     ${str(d, "path")}${changed === null ? "" : ` (${changed} lines)`}`, "cyan")];
+  },
+  "file:created": (d) => [line(`  create   ${str(d, "path") || compact(d)}`, "cyan")],
+
+  // ── pipeline shape ──────────────────────────────────────────────────────
+  agent_start: (d) => [
+    line(
+      `▸ ${str(d, "taskName") || str(d, "agentType") || "agent"}` +
+        `${str(d, "model") ? ` — ${str(d, "model")}` : ""}`,
+      "cyan",
+    ),
+  ],
+  progress: (d) => {
+    const pct = num(d, "percent");
+    return [line(`${pct === null ? "  " : `${String(pct).padStart(3)}%`} ${str(d, "message")}`)];
+  },
+  phase_complete: (d) => {
+    const credits = num(d, "creditsUsed");
+    return [
+      line(
+        `✓ ${str(d, "phase")} done` +
+          `${str(d, "nextPhase") ? ` → ${str(d, "nextPhase")}` : ""}` +
+          `${credits === null ? "" : ` (${credits} credits)`}`,
+        "green",
+      ),
+    ];
+  },
+
+  // ── warnings and tool results ───────────────────────────────────────────
+  "build:warning": (d) => [line(`! ${str(d, "message") || compact(d)}`, "yellow")],
+  "build:tool_result": (d) => {
+    const name = str(d, "tool") || str(d, "name") || "tool";
+    const okFlag = d["ok"] === false || d["success"] === false ? "failed" : "ok";
+    return [line(`  ${name}: ${okFlag}`, okFlag === "ok" ? "dim" : "yellow")];
+  },
+  "build:preview_log": (d) => [line(`  ${str(d, "line")}`, "dim")],
+
+  // ── the approval conversation — never quiet, this one blocks a human ─────
+  "build:question_asked": (d) => [line(`? ${str(d, "question") || compact(d)}`, "yellow")],
+  "build:write_action_approval_required": (d) => [
+    line(`? approval needed: ${str(d, "summary") || str(d, "tool") || compact(d)}`, "yellow"),
+  ],
+  "build:write_action_denied": (d) => [line(`✗ write action denied: ${str(d, "reason") || compact(d)}`, "red")],
+  "build:write_action_declined": (d) => [line(`✗ write action declined: ${str(d, "reason") || compact(d)}`, "red")],
+  "build:write_action_cancelled": (d) => [line(`✗ write action cancelled: ${str(d, "reason") || compact(d)}`, "red")],
+
+  // ── outcomes ────────────────────────────────────────────────────────────
+  "build:backend_ready": (d) => [
+    line(`✓ backend ready — ${num(d, "backendFileCount") ?? fileCount(d["files"])} files`, "green"),
+    ...(str(d, "note") ? [line(`  ${str(d, "note")}`, "dim")] : []),
+  ],
+  "build:complete": (d) => {
+    const out: Line[] = [
+      line(
+        `✓ build complete — ${num(d, "totalFiles") ?? fileCount(d["files"])} files` +
+          `, ${num(d, "backendFileCount") ?? fileCount(d["backendFiles"])} backend`,
+        "green",
+      ),
+    ];
+    const url = str(d, "previewUrl");
+    // A null previewUrl is reported as itself. "no preview" and "preview at
+    // http://…" are different outcomes and printing neither reads as success.
+    out.push(url ? line(`  preview: ${url}`, "green") : line("  preview: none", "dim"));
+    if (str(d, "summary")) out.push(line(`  ${str(d, "summary")}`));
+    if (str(d, "hint")) out.push(line(`  ${str(d, "hint")}`, "dim"));
+    return out;
+  },
+  build_failed: (d) => {
+    const out = [line(`✗ build failed in ${str(d, "phase") || "an unnamed phase"}: ${str(d, "reason") || "no reason given"}`, "red")];
+    // The logs are the evidence (bite #32: a check that cannot say WHY cannot
+    // be acted on). Tail-bounded rather than dropped.
+    const logs = str(d, "logs");
+    if (logs) {
+      const tail = logs.split("\n").slice(-20);
+      out.push(line("  --- last 20 log lines ---", "dim"));
+      for (const l of tail) out.push(line(`  ${l}`, "dim"));
+    }
+    return out;
+  },
+  "build:error": (d) => [line(`✗ ${str(d, "message") || compact(d)}`, "red")],
+  // ── the receipt ─────────────────────────────────────────────────────────
+  // `ChecksCard` is the build's verdict on itself in the user's own words, and
+  // CLAUDE.md records that it is currently invisible: the card was pulled from
+  // the web UI because its language was written for a maintainer. A terminal is
+  // where a maintainer IS the audience, so it is rendered in full here.
+  //
+  // The card's first rule is carried through verbatim: a gate that did not run
+  // is `skip`, never `pass`. Rounding a skip up to a tick would be the exact
+  // lie the completion audit exists to catch, so the four statuses get four
+  // distinct marks and `skip` is never one of the ticks.
+  "build:checks": (d) => {
+    const out: Line[] = [line("── checks ──", "dim")];
+    const rows = Array.isArray(d["rows"]) ? (d["rows"] as Array<Record<string, unknown>>) : [];
+    for (const row of rows) {
+      const status = str(row, "status");
+      const mark =
+        status === "pass" ? "✓" : status === "fail" ? "✗" : status === "warn" ? "!" : "–";
+      const colour: Colour | null =
+        status === "pass" ? "green" : status === "fail" ? "red" : status === "warn" ? "yellow" : "dim";
+      const detail = str(row, "detail");
+      out.push(line(`  ${mark} ${str(row, "label")}${detail ? ` — ${detail}` : ""}`, colour));
+    }
+    if (rows.length === 0) out.push(line("  (the card carried no rows)", "dim"));
+
+    // An EMPTY missing list and an ABSENT one are different claims. "what you
+    // asked for that is not there: nothing" is the strongest statement this
+    // card makes, so it is only printed when the list is actually present.
+    const missing = Array.isArray(d["missing"]) ? (d["missing"] as Array<Record<string, unknown>>) : null;
+    if (missing !== null && missing.length > 0) {
+      out.push(line("  not shown to be done:", "yellow"));
+      for (const m of missing) {
+        out.push(line(`    · ${str(m, "text")}${str(m, "note") ? ` — ${str(m, "note")}` : ""}`, "yellow"));
+      }
+    }
+    const repairs = Array.isArray(d["repairs"]) ? (d["repairs"] as unknown[]) : null;
+    if (repairs !== null && repairs.length > 0) {
+      out.push(line(`  fixed before showing you: ${repairs.length}`, "dim"));
+      for (const r of repairs) out.push(line(`    · ${typeof r === "string" ? r : safeJson(r)}`, "dim"));
+    }
+    return out;
+  },
+  "build:cancelled": () => [line("✗ build cancelled", "yellow")],
+
+  // ── preview ─────────────────────────────────────────────────────────────
+  "build:preview_loading": (d) => {
+    const ms = num(d, "timeoutMs");
+    return [line(`… starting preview${ms === null ? "" : ` (up to ${Math.round(ms / 1000)}s)`}`, "dim")];
+  },
+  "build:preview_url": (d) => [line(`✓ preview: ${str(d, "url")}`, "green")],
+  "build:preview_error": (d) => [line(`✗ preview failed: ${str(d, "message") || compact(d)}`, "red")],
+  "build:preview_failed": (d) => [line(`✗ preview failed: ${str(d, "message") || compact(d)}`, "red")],
+};
+
+/** The event names this reporter renders deliberately rather than generically. */
+export const RENDERED_EVENTS: readonly string[] = Object.keys(RENDERERS);
+
+export class TerminalReporter implements BuildReporter {
+  private readonly out: (line: string) => void;
+  private readonly colour: boolean;
+
+  /** Every event seen, in order, whether rendered by name or by fallback. */
+  readonly seen: Array<{ event: string; known: boolean }> = [];
+
+  constructor(options: TerminalReporterOptions = {}) {
+    this.out = options.write ?? ((l: string) => process.stdout.write(`${l}\n`));
+    this.colour = options.color ?? false;
+  }
+
+  private paint(text: string, colour: Colour | null): string {
+    if (!this.colour || colour === null) return text;
+    return `${ANSI[colour]}${text}${ANSI.reset}`;
+  }
+
+  /**
+   * The single entry point. Everything the pipeline says passes through here,
+   * and anything this table does not know is printed rather than dropped.
+   */
+  private renderEvent(event: string, data: Record<string, unknown>): void {
+    const renderer = RENDERERS[event];
+    this.seen.push({ event, known: renderer !== undefined });
+
+    if (renderer !== undefined) {
+      for (const l of renderer(data)) this.out(this.paint(l.text, l.colour));
+      return;
+    }
+    if (DELIBERATELY_QUIET.has(event)) return;
+
+    // The fallback. An unknown event is a gap in this table, and the gap is
+    // shown to the user rather than kept from them: the event's name says what
+    // to add, and the payload says what it carried.
+    this.out(this.paint(`· ${event} ${compact(data)}`, "dim"));
+  }
+
+  // ── BuildReporter: every member delegates to the one table ───────────────
+
+  emitToRoom(_room: string, event: string, data: Record<string, unknown>): void {
+    this.renderEvent(event, data);
+  }
+
+  thinking(_sessionId: string, data: { text: string; sessionId: string; internal?: boolean }): void {
+    this.renderEvent("build:thinking", { ...data });
+  }
+
+  fileWrite(_sessionId: string, data: { path: string; isBackend: boolean; sessionId: string }): void {
+    this.renderEvent("build:file_write", { ...data });
+  }
+
+  fileUpdate(_sessionId: string, event: FileUpdateEvent): void {
+    this.renderEvent("file_update", { ...event });
+  }
+
+  agentStart(_sessionId: string, event: AgentStartEvent): void {
+    this.renderEvent("agent_start", { ...event });
+  }
+
+  progress(_sessionId: string, event: ProgressEvent): void {
+    this.renderEvent("progress", { ...event });
+  }
+
+  phaseComplete(_sessionId: string, event: PhaseCompleteEvent): void {
+    this.renderEvent("phase_complete", { ...event });
+  }
+
+  backendReady(
+    _sessionId: string,
+    data: { sessionId: string; files: Record<string, string>; backendFileCount: number; note: string },
+  ): void {
+    this.renderEvent("build:backend_ready", { ...data });
+  }
+
+  buildComplete(
+    _sessionId: string,
+    data: {
+      sessionId: string;
+      files: Record<string, string>;
+      backendFiles: Record<string, string>;
+      backendFileCount: number;
+      previewUrl: string | null;
+      totalFiles: number;
+      summary?: string;
+      hint?: string;
+    },
+  ): void {
+    this.renderEvent("build:complete", { ...data });
+  }
+
+  buildFailed(_sessionId: string, event: BuildFailedEvent): void {
+    this.renderEvent("build_failed", { ...event });
+  }
+
+  buildCancelled(sessionId: string): void {
+    this.renderEvent("build:cancelled", { sessionId });
+  }
+
+  emitPreviewLoading(_sessionId: string, data: { sessionId: string; timeoutMs?: number }): void {
+    this.renderEvent("build:preview_loading", { ...data });
+  }
+
+  emitPreviewUrl(_sessionId: string, data: { sessionId: string; url: string }): void {
+    this.renderEvent("build:preview_url", { ...data });
+  }
+
+  emitPreviewError(_sessionId: string, data: { sessionId: string; message: string }): void {
+    this.renderEvent("build:preview_error", { ...data });
+  }
+}

@@ -1,0 +1,304 @@
+/**
+ * THE SECOND REPORTER ACTUALLY RENDERS. Run by `npm test`.
+ *
+ * WHY THIS EXISTS. `BuildReporter` was extracted on the claim that the build
+ * pipeline's output could be implemented a second time. `TerminalReporter` is
+ * that second implementation, so this file is where the claim either holds or
+ * does not: every one of the 14 members is DRIVEN here and its output read.
+ *
+ * The case that matters most is the fallback. A reporter is the only thing
+ * between a build and the person watching it, so an event it does not
+ * recognise must be printed, not dropped — a dropped event turns a working
+ * build into one that looks hung, which is the quietest failure this product
+ * can have. The cheap way to pass "it renders everything" is to render nothing
+ * and assert nothing, so the second direction is asserted too: a quiet event is
+ * only quiet if it is NAMED in DELIBERATELY_QUIET.
+ */
+import { readFileSync } from "node:fs";
+import {
+  TerminalReporter,
+  DELIBERATELY_QUIET,
+  RENDERED_EVENTS,
+} from "../src/cli/terminal-reporter.js";
+import type { BuildReporter } from "../src/websocket/build-reporter.js";
+
+let failures = 0;
+function ok(name: string, condition: boolean, detail = ""): void {
+  if (condition) { console.log(`✔ ${name}`); return; }
+  failures++;
+  console.log(`✘ ${name}${detail ? `\n    ${detail}` : ""}`);
+}
+
+function stripComments(src: string): string {
+  return src
+    .split("\n")
+    .filter((line) => {
+      const t = line.trim();
+      return !(t.startsWith("//") || t.startsWith("/*") || t.startsWith("*"));
+    })
+    .join("\n");
+}
+
+/** A reporter whose output is captured instead of printed. */
+function capture(color = false): { r: TerminalReporter; lines: string[] } {
+  const lines: string[] = [];
+  return { r: new TerminalReporter({ write: (l) => lines.push(l), color }), lines };
+}
+
+const reporterSrc = readFileSync("src/cli/terminal-reporter.ts", "utf8");
+const reporterCode = stripComments(reporterSrc);
+const serverCode = stripComments(readFileSync("src/websocket/server.ts", "utf8"));
+
+ok(
+  "comment stripping keeps the code (bite #27)",
+  reporterCode.length > reporterSrc.length * 0.35 && !reporterCode.includes("nothing is swallowed silently"),
+  `${reporterSrc.length}→${reporterCode.length}`,
+);
+
+// ── 1. it satisfies the contract, structurally and by declaration ──────────
+const asContract: BuildReporter = new TerminalReporter({ write: () => undefined });
+ok("a TerminalReporter is usable wherever a BuildReporter is", typeof asContract.emitToRoom === "function");
+ok(
+  "TerminalReporter declares `implements BuildReporter`",
+  /export class TerminalReporter implements BuildReporter \{/.test(reporterCode),
+);
+
+// ── 2. ALL FOURTEEN members produce output ────────────────────────────────
+// Driven one at a time so a member that renders nothing is named, rather than
+// hidden inside a total.
+const S = "sess-1";
+const drives: Array<[string, (r: TerminalReporter) => void]> = [
+  ["emitToRoom", (r) => r.emitToRoom(S, "build:warning", { message: "a warning" })],
+  ["thinking", (r) => r.thinking(S, { text: "I am thinking", sessionId: S })],
+  ["fileWrite", (r) => r.fileWrite(S, { path: "src/App.tsx", isBackend: false, sessionId: S })],
+  ["fileUpdate", (r) => r.fileUpdate(S, { sessionId: S, path: "src/App.tsx", content: "x", linesChanged: 3, timestamp: "t" })],
+  ["agentStart", (r) => r.agentStart(S, { taskId: "t1", sessionId: S, agentType: "frontend", taskName: "Frontend", model: "gpt-6-astra", tier: 1, timestamp: "t" })],
+  ["progress", (r) => r.progress(S, { sessionId: S, percent: 40, message: "halfway" , timestamp: "t" })],
+  ["phaseComplete", (r) => r.phaseComplete(S, { sessionId: S, phase: "BUILD", nextPhase: "VERIFY", creditsUsed: 2, timestamp: "t" })],
+  ["backendReady", (r) => r.backendReady(S, { sessionId: S, files: { "a.ts": "x" }, backendFileCount: 1, note: "hono on :3001" })],
+  ["buildComplete", (r) => r.buildComplete(S, { sessionId: S, files: { "a.tsx": "x" }, backendFiles: {}, backendFileCount: 0, previewUrl: "http://localhost:5173", totalFiles: 1 })],
+  ["buildFailed", (r) => r.buildFailed(S, { sessionId: S, phase: "BUILD", reason: "it exploded", logs: "l1\nl2", timestamp: "t" })],
+  ["buildCancelled", (r) => r.buildCancelled(S)],
+  ["emitPreviewLoading", (r) => r.emitPreviewLoading(S, { sessionId: S, timeoutMs: 180_000 })],
+  ["emitPreviewUrl", (r) => r.emitPreviewUrl(S, { sessionId: S, url: "http://localhost:5173" })],
+  ["emitPreviewError", (r) => r.emitPreviewError(S, { sessionId: S, message: "port dead" })],
+];
+ok("all 14 members are driven below", drives.length === 14, `${drives.length} drives`);
+for (const [name, drive] of drives) {
+  const { r, lines } = capture();
+  drive(r);
+  ok(`${name}() prints something`, lines.length > 0 && lines.join("").trim().length > 0, JSON.stringify(lines));
+  ok(`${name}() is recognised by name, not by the fallback`, r.seen.every((s) => s.known), JSON.stringify(r.seen));
+}
+
+// ── 3. the fallback: an unknown event is LOUD ─────────────────────────────
+{
+  const { r, lines } = capture();
+  r.emitToRoom(S, "build:something_invented_tomorrow", { detail: 42 });
+  ok(
+    "an unknown event is printed, not dropped",
+    lines.length === 1 && lines[0]!.includes("build:something_invented_tomorrow"),
+    JSON.stringify(lines),
+  );
+  ok("and its payload comes with it", lines[0]!.includes("42"), JSON.stringify(lines));
+  ok("and it is recorded as not-known", r.seen.length === 1 && r.seen[0]!.known === false);
+}
+
+// ── 4. the ONLY licence to be quiet is being named ───────────────────────
+// Driven behaviourally: the set is mutable at runtime, so a name added to it
+// really does silence that event and nothing else.
+ok("DELIBERATELY_QUIET is empty today (every event says something)", DELIBERATELY_QUIET.size === 0);
+{
+  const mutable = DELIBERATELY_QUIET as Set<string>;
+  mutable.add("build:deliberately_quiet_probe");
+  const { r, lines } = capture();
+  r.emitToRoom(S, "build:deliberately_quiet_probe", { x: 1 });
+  r.emitToRoom(S, "build:not_in_the_quiet_set", { x: 1 });
+  mutable.delete("build:deliberately_quiet_probe");
+  ok("a NAMED event is silent", !lines.join("|").includes("deliberately_quiet_probe"), JSON.stringify(lines));
+  ok("an UNNAMED event beside it still prints", lines.join("|").includes("not_in_the_quiet_set"), JSON.stringify(lines));
+  ok("DELIBERATELY_QUIET is left as it was found", DELIBERATELY_QUIET.size === 0);
+}
+
+// ── 5. every renderer in the table renders something ──────────────────────
+// A table entry that returns nothing for a populated payload is a silent drop
+// wearing a renderer's clothes.
+{
+  const generic = {
+    sessionId: S, text: "t", token: "t", path: "p", isBackend: true, linesChanged: 1,
+    taskName: "Task", agentType: "frontend", model: "m", percent: 10, message: "m",
+    phase: "BUILD", nextPhase: "VERIFY", creditsUsed: 1, tool: "shell", ok: true,
+    line: "log line", question: "q?", summary: "s", reason: "r", note: "n",
+    backendFileCount: 1, files: { "a.ts": "x" }, backendFiles: {}, totalFiles: 1,
+    previewUrl: "http://x", url: "http://x", timeoutMs: 1000, logs: "a\nb", hint: "h",
+  };
+  const silent: string[] = [];
+  for (const event of RENDERED_EVENTS) {
+    const { r, lines } = capture();
+    r.emitToRoom(S, event, generic);
+    if (lines.length === 0 || lines.join("").trim().length === 0) silent.push(event);
+  }
+  ok(`all ${RENDERED_EVENTS.length} table entries render a line`, silent.length === 0, silent.join(", "));
+}
+
+// ── 6. the two doors say the same thing ──────────────────────────────────
+// `thinking()` and `emitToRoom(_, "build:thinking", …)` must be the same words.
+// Two renderers for one event is how the socket side ended up emitting
+// `build_failed` and `build:error` with different text in them.
+{
+  const a = capture(); a.r.thinking(S, { text: "same words", sessionId: S });
+  const b = capture(); b.r.emitToRoom(S, "build:thinking", { text: "same words", sessionId: S });
+  ok("the typed method and the raw event render identically", a.lines.join("\n") === b.lines.join("\n"),
+    `${JSON.stringify(a.lines)} vs ${JSON.stringify(b.lines)}`);
+}
+ok(
+  "every member delegates to the one table rather than writing its own line",
+  (reporterCode.match(/this\.renderEvent\(/g) ?? []).length === 14,
+  `found ${(reporterCode.match(/this\.renderEvent\(/g) ?? []).length}`,
+);
+
+// ── 7. the event NAMES match the socket implementation's wire names ──────
+// The anti-drift case. If the socket side renames an event and this side does
+// not, the two surfaces describe the same build in different words and a
+// replay of one cannot be read beside the other.
+for (const [method, wire] of [
+  ["thinking", "build:thinking"],
+  ["fileWrite", "build:file_write"],
+  ["backendReady", "build:backend_ready"],
+  ["buildComplete", "build:complete"],
+  ["buildCancelled", "build:cancelled"],
+  ["emitPreviewLoading", "build:preview_loading"],
+  ["emitPreviewUrl", "build:preview_url"],
+  ["emitPreviewError", "build:preview_error"],
+] as const) {
+  ok(
+    `socket's ${method}() still emits "${wire}"`,
+    new RegExp(`emitToRoom\\(sessionId, "${wire}"`).test(serverCode),
+  );
+  ok(
+    `terminal's ${method}() renders "${wire}"`,
+    new RegExp(`renderEvent\\("${wire}"`).test(reporterCode),
+  );
+}
+
+// ── 8. every event the pipeline emits by literal name has a real renderer ──
+// Read out of the source, so a new `emitToRoom(sid, "build:x", …)` added
+// anywhere fails this until the table knows about it. The fallback would carry
+// it, but a product event rendered as `· build:x {"…"}` is a gap, not a design.
+{
+  const files = [
+    "src/server/routes/build.ts", "src/agents/dispatcher.ts", "src/agents/tools.ts",
+    "src/agents/tools/ask-user.ts", "src/agents/tools/self-tools.ts", "src/agents/tools/shell.ts",
+    "src/websocket/server.ts",
+  ];
+  const emitted = new Set<string>();
+  for (const f of files) {
+    const src = stripComments(readFileSync(f, "utf8"));
+    for (const m of src.matchAll(/emitToRoom\([^,]+,\s*"([a-z_:]+)"/g)) emitted.add(m[1]!);
+  }
+  ok("the scan found the pipeline's events (not a vacuous empty set)", emitted.size >= 15, `${emitted.size} found`);
+  const missing = [...emitted].filter((e) => !RENDERED_EVENTS.includes(e));
+  ok("every emitted event name has a named renderer", missing.length === 0, missing.join(", "));
+}
+
+// ── 9. honest absences ───────────────────────────────────────────────────
+// A null preview URL is an OUTCOME, and printing neither "none" nor a URL
+// reads as success with a preview (bite #25: an absence has to say why it is
+// there).
+{
+  const { r, lines } = capture();
+  r.buildComplete(S, { sessionId: S, files: {}, backendFiles: {}, backendFileCount: 0, previewUrl: null, totalFiles: 0 });
+  ok("a null previewUrl is reported as 'none', not omitted", lines.join("\n").includes("preview: none"), JSON.stringify(lines));
+}
+{
+  const { r, lines } = capture();
+  r.thinking(S, { text: "status", sessionId: S, internal: true });
+  ok("an internal status line is still printed", lines.length === 1 && lines[0]!.includes("status"));
+  ok("but marked apart from the model's own prose", lines[0]!.startsWith("·"), JSON.stringify(lines));
+}
+{
+  const { r, lines } = capture();
+  r.buildFailed(S, { sessionId: S, phase: "BUILD", reason: "boom", logs: "line-a\nline-b", timestamp: "t" });
+  const joined = lines.join("\n");
+  ok("a failure prints its reason", joined.includes("boom"));
+  ok("and the logs beside it (bite #32: a verdict without evidence)", joined.includes("line-a") && joined.includes("line-b"));
+}
+{
+  const { r, lines } = capture();
+  r.buildFailed(S, { sessionId: S, phase: "BUILD", reason: "", logs: "", timestamp: "t" });
+  ok("an empty reason says so rather than printing a bare ✗", lines.join("\n").includes("no reason given"), JSON.stringify(lines));
+}
+
+// ── 10. the reporter must never be the thing that fails ──────────────────
+{
+  const circular: Record<string, unknown> = { name: "loop" };
+  circular["self"] = circular;
+  const { r, lines } = capture();
+  let threw = false;
+  try { r.emitToRoom(S, "build:unknown_circular", circular); } catch { threw = true; }
+  ok("a circular payload does not throw", !threw);
+  ok("and the failure to serialise is NAMED", lines.join("").includes("[unserialisable payload]"), JSON.stringify(lines));
+}
+
+// ── 11. colour is opt-in ─────────────────────────────────────────────────
+{
+  const plain = capture(false);
+  plain.r.emitToRoom(S, "build:warning", { message: "w" });
+  ok("no ANSI by default", !plain.lines.join("").includes("\u001b["), JSON.stringify(plain.lines));
+  const coloured = capture(true);
+  coloured.r.emitToRoom(S, "build:warning", { message: "w" });
+  ok("ANSI when asked for", coloured.lines.join("").includes("\u001b["));
+}
+
+// ── 12. import safety (bite #9) ──────────────────────────────────────────
+// This file importing the module at all is half the proof; the other half is
+// that it cannot grow a transport dependency later without failing here.
+{
+  const imports = [...reporterCode.matchAll(/^import\s+(type\s+)?/gm)];
+  ok("terminal-reporter.ts has imports (so the next check is not vacuous)", imports.length > 0);
+  ok("every import is `import type`", imports.every((m) => m[1] !== undefined),
+    reporterCode.split("\n").filter((l) => l.startsWith("import")).join(" ; "));
+  ok("it does not import the socket server", !reporterCode.includes("websocket/server.js"));
+  ok("it does not import socket.io", !reporterCode.includes("socket.io"));
+}
+
+// ── 13. the receipt: a skip is never rendered as a tick ─────────────────
+// The checks card's own first rule, carried into the second surface. Rounding
+// an unrun gate up to a ✓ is the exact lie the completion audit exists to
+// catch, and a renderer is a very easy place to do it by accident.
+{
+  const { r, lines } = capture();
+  r.emitToRoom(S, "build:checks", {
+    sessionId: S,
+    rows: [
+      { id: "page", label: "The app opens", status: "pass", detail: "200 at /" },
+      { id: "types", label: "No type errors", status: "fail", detail: "3 errors" },
+      { id: "layout", label: "Layout", status: "warn", detail: "overflows at 390px" },
+      { id: "tests", label: "Tests", status: "skip", detail: "never run" },
+    ],
+    missing: [{ text: "an export button", note: "no handler found" }],
+    repairs: ["wired two dead buttons"],
+  });
+  const joined = lines.join("\n");
+  ok("a passing row gets a tick", /✓ The app opens/.test(joined), joined);
+  ok("a failing row gets a cross", /✗ No type errors/.test(joined), joined);
+  ok("a warn row is neither", /! Layout/.test(joined), joined);
+  ok("a SKIPPED row is not a tick", /– Tests/.test(joined) && !/✓ Tests/.test(joined), joined);
+  ok("the four marks are four distinct characters", new Set(["✓", "✗", "!", "–"]).size === 4);
+  ok("detail travels with the row", joined.includes("overflows at 390px"));
+  ok("what the build could not show it did is printed", joined.includes("an export button"));
+  ok("and why", joined.includes("no handler found"));
+  ok("repairs are printed", joined.includes("wired two dead buttons"));
+}
+{
+  // An empty card is reported as empty rather than as a clean bill of health —
+  // an empty "what is missing" list reads as "nothing is missing", which is the
+  // strongest claim the card makes (bite #25).
+  const { r, lines } = capture();
+  r.emitToRoom(S, "build:checks", { sessionId: S, rows: [] });
+  ok("a card with no rows says so", lines.join("\n").includes("carried no rows"), JSON.stringify(lines));
+  ok("and does not invent a 'nothing missing' line", !lines.join("\n").includes("not shown to be done"));
+}
+
+console.log(failures === 0 ? "\nAll terminal-reporter cases passed" : `\n${failures} failure(s)`);
+process.exit(failures === 0 ? 0 : 1);
