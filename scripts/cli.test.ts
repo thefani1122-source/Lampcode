@@ -371,21 +371,48 @@ async function main(): Promise<void> {
       }
     }
 
-    // ── 9. a build in a directory that is not a project refuses first ───
+    // ── 9. a machine that cannot build refuses BEFORE it asks for a key ──
+    //
+    // This used to drive the refusal with an empty directory, on the grounds
+    // that no package.json meant no project. That was the bug, not the case:
+    // an empty directory is where a NEW app starts, and `lampcode build`
+    // refused in exactly the place the product is for (fixed 2026-12-17,
+    // toolchain.ts). So the toolchain failure is now driven by the state that
+    // really is a fault — a manifest that is THERE and cannot be parsed.
     {
-      const bare = join(root, "bare");
-      await mkdir(bare, { recursive: true });
+      const broken = join(root, "broken");
+      await mkdir(broken, { recursive: true });
+      await writeFile(join(broken, "package.json"), "{ not json at all", "utf8");
       const io = collector();
-      const code = await runCli(["build", "x", "--dir", bare, "--driver", "local"], io);
-      ok("a build in a directory with no package.json exits 1", code === 1, io.all().slice(0, 200));
+      const code = await runCli(["build", "x", "--dir", broken, "--driver", "local"], io);
+      ok("a build in a project whose manifest cannot be read exits 1", code === 1, io.all().slice(0, 200));
       ok("and the toolchain report is what explains it",
-        /not a JavaScript project yet/.test(io.all()), io.all().slice(0, 300));
+        /could not be read/.test(io.all()), io.all().slice(0, 300));
       ok("and it says nothing has been started",
         /Nothing has been started/.test(io.all()), io.all().slice(-200));
       ok("the toolchain refusal comes BEFORE the credential one — cheap checks first",
-        io.all().indexOf("not a JavaScript project") >= 0
-          && !io.all().includes("LLM_API_KEY"),
+        io.all().includes("could not be read") && !io.all().includes("LLM_API_KEY"),
         "a machine that cannot build should not be asked for a key it does not need yet");
+    }
+
+    // ── 9b. and the mirror: an EMPTY directory is not a fault ────────────
+    // The same command in a directory with nothing in it must get past the
+    // toolchain and stop at the credential instead. Without this half, the
+    // cheap way to pass 9 is to make everything a toolchain failure again.
+    {
+      const fresh = join(root, "fresh");
+      await mkdir(fresh, { recursive: true });
+      const io = collector();
+      const code = await runCli(["build", "x", "--dir", fresh, "--driver", "local"], io);
+      if (buildPreflight(process.env, "local").ok) {
+        console.log("⊘ skipped: a model credential is set in this environment, so a real build would run and cost money");
+      } else {
+        ok("an empty directory gets PAST the toolchain", !/could not be read/.test(io.all()), io.all().slice(0, 300));
+        ok("and stops at the credential instead", code === 1 && /LLM_API_KEY/.test(io.all()), io.all().slice(0, 300));
+        ok("nothing in the output calls the missing manifest a blocker",
+          !/✗[^\n]*package\.json/.test(io.all()),
+          io.all().split("\n").filter((l) => l.includes("package.json")).join("\n"));
+      }
     }
   } finally {
     await rm(root, { recursive: true, force: true });
