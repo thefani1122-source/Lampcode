@@ -31,6 +31,7 @@ import { fileURLToPath } from "node:url";
 
 import { parseArgs, ArgumentError, USAGE, type ParsedArgs } from "./args.js";
 import { describeConfig, loadCliConfig, type LoadedConfig } from "./config.js";
+import { installInterruptHandler } from "./interrupt.js";
 import { describeIdentity, localIdentity } from "./identity.js";
 import { buildPreflight, describePreflight, PREFLIGHT_VARS } from "./preflight.js";
 import { createLocalBuildStore, localStoreLimitations } from "./local-build-store.js";
@@ -192,6 +193,26 @@ async function build(
 ): Promise<number> {
   const { io } = ctx;
 
+  // 0. Ctrl-C is handled from the FIRST line, before anything exists to clean
+  //    up. An interrupt during sandbox creation is the likeliest one of all,
+  //    and installing the handler only once there is something to stop leaves
+  //    exactly that window uncovered. With no steps registered the handler
+  //    says nothing had been started, which is true and useful.
+  const interrupt = installInterruptHandler({ io, exit: (code) => process.exit(code) });
+
+  try {
+    return await buildInner(ctx, interrupt);
+  } finally {
+    interrupt.restore();
+  }
+}
+
+async function buildInner(
+  ctx: CommandContext & { readonly prompt: string; readonly color: boolean },
+  interrupt: ReturnType<typeof installInterruptHandler>,
+): Promise<number> {
+  const { io } = ctx;
+
   // 1. Can this machine build at all? Costs nothing and needs no network.
   const report = await probeToolchain(ctx.projectDir);
   if (!report.canBuild) {
@@ -228,10 +249,52 @@ async function build(
     for (const line of describeIdentity(identity)) io.out(line);
     io.out("");
 
-    // 4. The build loop. Imported here, not at the top, because this module is
+    // 4. From the moment a build can write a record, an interrupt must be able
+    //    to close it. Without this the row says "building" for ever, which is
+    //    bite #25: an absence that cannot say why it is there. Registered
+    //    before the sandbox step so it runs AFTER it — the last thing acquired
+    //    is the first released, so the record is written about a sandbox that
+    //    has already been told to stop.
+    interrupt.onStop({
+      what: "recorded this build as interrupted",
+      ifUnfinished: `The record in ${ctx.storeDir} may still say this build is running. Nothing is lost; the next build overwrites it.`,
+      run: async () => {
+        const { buildStore } = await import("../server/build-store.js");
+        await buildStore().markBuildFailed(
+          identity.projectId,
+          identity.sessionId,
+          "Interrupted from the terminal before it finished.",
+        );
+      },
+    });
+
+    // 5. The build loop. Imported here, not at the top, because this module is
     //    also what `--help` runs through: a static import would make printing
     //    usage pull Drizzle, Redis and the whole route graph (bite #9).
     const { runFastBuild } = await import("../server/routes/build.js");
+
+    // 6. Only NOW is stopping the sandbox registered, and the order is the
+    //    point: `killSandbox` lives in `e2b-service.ts`, which hangs when it is
+    //    imported outside the server process (bite #9). The import above has
+    //    already pulled it into the graph, so this one resolves from cache —
+    //    registering it any earlier would mean an interrupt whose CLEANUP
+    //    hangs, which is worse than no cleanup at all.
+    //
+    //    `killSandbox` rather than `pause`: its own comment names "explicit
+    //    user cancel" as a case it is for, and Ctrl-C is exactly that. On the
+    //    e2b driver it is also what stops the VM billing.
+    interrupt.onStop({
+      what: ctx.driverName === "e2b" ? "stopped the remote sandbox" : "stopped the local dev servers",
+      ifUnfinished:
+        ctx.driverName === "e2b"
+          ? "The sandbox may still be RUNNING AND BILLING on E2B until its own 30-minute idle timeout. Stop it from the E2B dashboard."
+          : "A dev server may still be holding its port. Find it with `lsof -i :5173` (and :3001) and stop it.",
+      run: async () => {
+        const { killSandbox } = await import("../preview/e2b-service.js");
+        await killSandbox(identity.projectId);
+      },
+    });
+
     await runFastBuild(
       identity.sessionId,
       identity.projectId,
