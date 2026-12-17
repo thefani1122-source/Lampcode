@@ -1437,7 +1437,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # tsc --noEmit, src/ and scripts/
-npm test             # ~6,354 cases across 154 suites, costs nothing, needs no credentials
+npm test             # ~6,391 cases across 155 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

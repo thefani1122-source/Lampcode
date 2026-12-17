@@ -9951,3 +9951,57 @@ case, which reads the same field). Remove the "real money" sentence → 1 red.
 Pack measurement after this: **23 files, 999.5 kB** — the 20/988 kB figure above
 was taken when `dist/` held 18 files and the README was still 10 bytes. The only
 non-`dist` entries are `README.md` and `package.json`.
+
+### Addendum, same day — two false claims in the file validator
+
+`validateSandpackFiles` in `src/agents/file-parser.ts` took no framework and
+hardcoded two assertions. Both were wrong, in different ways.
+
+**"Missing package.json" was provably false.** `package.json` is in
+`BAKED_FILES` and `e2b-template/template.ts:328` writes one; only a
+`dependencies` object is ever read out of a generated copy. A build that emits
+none is therefore CORRECT, and the validator called it an error. (Bite 2 states
+the model must never generate it — so the validator was failing builds for
+obeying the prompt.)
+
+**"Missing src/App.tsx" was asked of every framework.** That is a React/Vite
+path. `nextjs` is `DEFAULT_BUILD_FRAMEWORK` and has `app/page.tsx`; it has no
+`src/App.tsx` at all. So every non-agentic Next.js build through this function
+was told it was missing a file its framework does not use — bite 4, on the
+default framework, and the fourth instance of that shape this month after the
+`@/` alias (bite 21), the Vite overlay read (bite 21) and `NEXT_PUBLIC_*`
+(bite 36).
+
+The entry point is now a **required** parameter, not a defaulted one, taken from
+the `expectedEntryPoint` the single caller
+(`src/server/routes/build.ts:2991`) already computes ~350 lines earlier as
+`nextjs → "app/page.tsx"`, `tanstack → "app/routes/index.tsx"`, else
+`"src/App.tsx"`. Required rather than defaulted for the same reason
+`patchEntryStylesheet`'s framework is: a defaulted React path is exactly the bug
+being removed, and a new caller has to say.
+
+The assertion itself is legitimate and was KEPT — the template's `App.tsx` is a
+starter the model is expected to replace, which is why
+`findMissingFullstackFiles` says so in its own comment. What was wrong was that
+it was framework-blind. The default-export check is now skipped for
+`app/routes/`, because a TanStack route exports `const Route =
+createFileRoute(...)` and never a default; demanding one there would be the same
+false claim in a new costume. That framework cannot currently run
+(`selectTemplate("tanstack")` throws, bite 10), which is exactly why it is
+written down now rather than discovered later.
+
+**The two cases guarding this pinned the bug.** `entry-point-injection.test.ts`
+asserted `validateSandpackFiles({}).errors.includes('Missing src/App.tsx') &&
+… .includes('Missing package.json')` under the name *"while the two assertions
+deliberately left in place still fire"* — the same shape as the two
+`cli.test.ts` cases rewritten earlier today, and the fifth time this month a
+case pinned HOW instead of WHAT (bite 35). Rewritten to the property, in both
+directions: a framework's own absent entry point IS still reported and an entry
+point with no default export IS still reported (the half that must not be lost,
+because the cheap way to stop making false claims is to stop checking), while a
+template-owned `package.json` never is.
+
+**Canaries, 4 run, all red.** Hardcode `src/App.tsx` again → **4 reds**. Bring
+the `package.json` claim back → **4 reds**. Demand a default export from
+TanStack routes too → 1 red. Drop the entry-point assertion entirely → **2
+reds**.
