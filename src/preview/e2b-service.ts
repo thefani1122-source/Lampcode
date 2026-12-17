@@ -338,6 +338,61 @@ async function resolveFramework(projectId: string): Promise<FullstackFramework> 
   return "react";
 }
 
+
+/**
+ * The ONLY writer of the sandbox/framework pair, and the only reader of it.
+ *
+ * `sandboxes` and `sandboxFrameworks` are two Maps describing one fact: which
+ * sandbox this process holds for a project, and what runtime is inside it. They
+ * were always written together — three `set` pairs, five `delete` pairs, each
+ * on adjacent lines — but nothing MADE them be. Eight sites then read the
+ * second Map as `sandboxFrameworks.get(projectId) ?? "react"`, and
+ * `devPort("react")` is 5173 while `nextjs`, the default framework, listens on
+ * 3000. Every one of those reads sits behind a live `sandboxes.get`, so today
+ * the fallback is dead code and the port is right.
+ *
+ * It is dead code that comes back to life the day someone adds a fourth
+ * `sandboxes.set` without its partner: eight silent reads of "react", a browser
+ * gate knocking on an empty port, and a dev server logging `GET / 200` the
+ * whole time because nothing is wrong with it. That is bite 32, and it cost
+ * weeks of unexplained page failures the first time.
+ *
+ * So the pair is written here and nowhere else, read here and nowhere else,
+ * and `sandbox-framework-pairing.test.ts` fails the build if another site
+ * touches either Map directly.
+ */
+function rememberSandbox(projectId: string, sandbox: SandboxHandle, framework: FullstackFramework): void {
+  sandboxes.set(projectId, sandbox);
+  sandboxFrameworks.set(projectId, framework);
+}
+
+/** Drop both halves. Forgetting one is the same bug as setting one. */
+function forgetSandbox(projectId: string): void {
+  sandboxes.delete(projectId);
+  sandboxFrameworks.delete(projectId);
+}
+
+/**
+ * The runtime inside a sandbox this process is already holding.
+ *
+ * The caller passes the handle it just read, so this cannot be asked about a
+ * project with nothing live — that question is `resolveFramework`'s, which goes
+ * to Redis. If the pairing was bypassed the answer is still "react", because a
+ * throw here would take down a preview that is otherwise working, but it is
+ * logged at ERROR naming the project: an absence has to say why it is there
+ * (bite 25), and a silent default is exactly what made the original bug
+ * unreadable.
+ */
+function frameworkOfLive(projectId: string, _live: SandboxHandle): FullstackFramework {
+  const framework = sandboxFrameworks.get(projectId);
+  if (framework) return framework;
+  logger.error(
+    { projectId },
+    "[e2b] a live sandbox has no recorded framework — rememberSandbox was bypassed; assuming react, so the dev-server port may be wrong",
+  );
+  return "react";
+}
+
 /** Shell command that starts the dev server. */
 function devStartCommand(framework: FullstackFramework): string {
   switch (framework) {
@@ -2967,8 +3022,7 @@ async function acquireRunningSandbox(
     if (canReuseSandboxForFramework(savedFramework, framework)) {
       const resumed = await tryResumeSandbox(projectId, savedSandboxId);
       if (resumed) {
-        sandboxes.set(projectId, resumed);
-        sandboxFrameworks.set(projectId, framework);
+        rememberSandbox(projectId, resumed, framework);
         // A resumed snapshot's dev server may not have survived the pause —
         // verify and restart it if needed rather than assuming.
         await ensureDevServer(resumed, log, framework);
@@ -2996,8 +3050,7 @@ async function acquireRunningSandbox(
     throw err;
   }
   console.log("[E2B] Sandbox created:", sandbox.sandboxId);
-  sandboxes.set(projectId, sandbox);
-  sandboxFrameworks.set(projectId, framework);
+  rememberSandbox(projectId, sandbox, framework);
   await saveSandboxId(projectId, sandbox.sandboxId, framework);
 
   try {
@@ -3043,8 +3096,7 @@ async function acquireRunningSandbox(
     // Don't leave a dead sandbox registered as "live" — the completion path
     // would reuse it and hand the client a broken preview URL. Clean up fully
     // so it does a fresh cold start instead.
-    sandboxes.delete(projectId);
-    sandboxFrameworks.delete(projectId);
+    forgetSandbox(projectId);
     await deleteSandboxId(projectId).catch(() => {});
     await sandbox.kill().catch(() => {});
     throw err;
@@ -3066,7 +3118,7 @@ export function prewarmSandbox(projectId: string, framework: FullstackFramework 
   };
 
   const live = sandboxes.get(projectId);
-  const liveFramework = live ? sandboxFrameworks.get(projectId) ?? "react" : null;
+  const liveFramework = live ? frameworkOfLive(projectId, live) : null;
   const activeWarm = warmingSandboxes.get(projectId);
   if (activeWarm && warmingFrameworks.get(projectId) === framework) return;
   if (!activeWarm && live && liveFramework === framework) return;
@@ -3091,7 +3143,7 @@ export function prewarmSandbox(projectId: string, framework: FullstackFramework 
       })
       .then(async () => {
         const current = sandboxes.get(projectId);
-        const currentFramework = current ? sandboxFrameworks.get(projectId) ?? "react" : null;
+        const currentFramework = current ? frameworkOfLive(projectId, current) : null;
         if (current && currentFramework === framework) return current;
         if (current) {
           log(`Replacing warmed ${currentFramework} sandbox with ${framework} runtime`);
@@ -3120,7 +3172,7 @@ export function prewarmSandbox(projectId: string, framework: FullstackFramework 
   let promise!: Promise<SandboxHandle>;
   promise = (async () => {
     const current = sandboxes.get(projectId);
-    const currentFramework = current ? sandboxFrameworks.get(projectId) ?? "react" : null;
+    const currentFramework = current ? frameworkOfLive(projectId, current) : null;
     if (current && currentFramework !== framework) {
       log(`Replacing live ${currentFramework} sandbox with ${framework} runtime`);
       await killSandbox(projectId);
@@ -3322,7 +3374,7 @@ export async function refreshProjectEnv(
     onLog?.(line);
     logger.debug({ projectId, line }, "[e2b:env-refresh]");
   };
-  const framework = sandboxFrameworks.get(projectId) ?? "react";
+  const framework = frameworkOfLive(projectId, sandbox);
 
   try {
     await writePreviewEnv(sandbox, projectId, log);
@@ -3363,15 +3415,14 @@ export async function ensurePreviewForProject(
   // Already live in this process — just make sure the dev server is up.
   const live = sandboxes.get(projectId);
   if (live) {
-    const framework = sandboxFrameworks.get(projectId) ?? "react";
+    const framework = frameworkOfLive(projectId, live);
     try {
       await ensureDevServer(live, log, framework);
       await live.setTimeout(SANDBOX_TIMEOUT_MS).catch(() => {});
       return previewUrlFor(live, framework);
     } catch {
       // live ref is dead — drop it and try to resume the snapshot below.
-      sandboxes.delete(projectId);
-      sandboxFrameworks.delete(projectId);
+      forgetSandbox(projectId);
     }
   }
 
@@ -3387,9 +3438,11 @@ export async function ensurePreviewForProject(
     warm = (async () => {
       const resumed = await tryResumeSandbox(projectId, savedId);
       if (!resumed) throw new Error("resume-on-open: snapshot unavailable");
-      sandboxes.set(projectId, resumed);
+      // The only place the framework is DECIDED rather than read: this process
+      // holds nothing yet, so it takes Redis's answer, and "react" here is a
+      // genuine last resort for a project Redis has never heard of.
       const framework = sandboxFrameworks.get(projectId) ?? persistedFramework ?? "react";
-      sandboxFrameworks.set(projectId, framework);
+      rememberSandbox(projectId, resumed, framework);
       await ensureDevServer(resumed, log, framework);
       return resumed;
     })().finally(() => {
@@ -3405,7 +3458,7 @@ export async function ensurePreviewForProject(
   try {
     const sb = await warm;
     await sb.setTimeout(SANDBOX_TIMEOUT_MS).catch(() => {});
-    const framework = sandboxFrameworks.get(projectId) ?? "react";
+    const framework = frameworkOfLive(projectId, sb);
     return previewUrlFor(sb, framework);
   } catch (err) {
     logger.warn({ projectId, err }, "[e2b] resume-on-open failed — preview needs a rebuild");
@@ -3464,7 +3517,7 @@ export async function createPreviewSandbox(
     let warm = warmingSandboxes.get(projectId);
     if (!warm) {
       const live = sandboxes.get(projectId);
-      const liveFramework = live ? sandboxFrameworks.get(projectId) ?? "react" : null;
+      const liveFramework = live ? frameworkOfLive(projectId, live) : null;
       if (live && liveFramework === framework) {
         sandbox = live;
         console.log("[E2B] Reusing live in-process sandbox for project:", projectId);
@@ -3515,8 +3568,7 @@ export async function createPreviewSandbox(
     console.error("[E2B] Error name:", err instanceof Error ? err.name : typeof err);
     console.error("[E2B] Error message:", err instanceof Error ? err.message : String(err));
     console.error("[E2B] Error stack:", err instanceof Error ? err.stack : undefined);
-    sandboxes.delete(projectId);
-    sandboxFrameworks.delete(projectId);
+    forgetSandbox(projectId);
     await sandbox?.kill().catch(() => {});
     throw err;
   }
@@ -3534,8 +3586,7 @@ export async function pauseSandbox(projectId: string): Promise<void> {
 
   try {
     await sandbox.pause();
-    sandboxes.delete(projectId);
-    sandboxFrameworks.delete(projectId);
+    forgetSandbox(projectId);
     console.log("[E2B] Paused sandbox for project:", projectId);
   } catch (err) {
     logger.error({ projectId, err }, "[e2b] Failed to pause sandbox");
@@ -3552,8 +3603,7 @@ export async function pauseSandbox(projectId: string): Promise<void> {
 export async function killSandbox(projectId: string): Promise<void> {
   try {
     const existing = sandboxes.get(projectId);
-    sandboxes.delete(projectId);
-    sandboxFrameworks.delete(projectId);
+    forgetSandbox(projectId);
     if (existing) {
       await existing.kill().catch((err) => {
         logger.warn({ projectId, err }, "Failed to kill E2B sandbox");
