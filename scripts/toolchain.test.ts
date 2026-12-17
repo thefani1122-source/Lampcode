@@ -155,6 +155,40 @@ async function main(): Promise<void> {
       else process.env["PATH"] = originalPath;
     }
 
+    // ── 5b. the floor, MEASURED rather than read off the source ───────────
+    // `node` is shadowed on the PATH with a script that reports v20.9.0 — the
+    // version a string comparison calls NEWER than 20.19.0. This is the only
+    // way to see the decision rather than the code that makes it, and it is
+    // worth the trouble: 20.18.1 was measured to exit at boot (bite #13), so
+    // a floor that lets it through is a floor that does nothing.
+    {
+      const fakeNode = join(root, "fake-node");
+      await mkdir(fakeNode, { recursive: true });
+      await writeFile(join(fakeNode, "node"), "#!/bin/sh\necho v20.9.0\n", "utf8");
+      await chmod(join(fakeNode, "node"), 0o755);
+      const original = process.env["PATH"];
+      let old: Awaited<ReturnType<typeof probeToolchain>>;
+      try {
+        process.env["PATH"] = `${fakeNode}:${original ?? ""}`;
+        old = await probeToolchain(root, { timeoutMs: 5_000 });
+      } finally {
+        if (original === undefined) delete process.env["PATH"];
+        else process.env["PATH"] = original;
+      }
+      ok("node 20.9.0 is read as the version it is", old.nodeTooOld?.version === "20.9.0",
+        JSON.stringify(old.tools.find((t) => t.name === "node")));
+      ok("and it is reported as BELOW the floor, which a string comparison would not",
+        old.nodeTooOld !== null && old.nodeTooOld.floor === NODE_FLOOR, JSON.stringify(old.nodeTooOld));
+      ok("and that alone makes canBuild false", old.canBuild === false);
+      ok("and the description gives the version, the floor and the reason",
+        describeToolchain(old).some(
+          (l) => l.includes("20.9.0") && l.includes(NODE_FLOOR) && l.includes("CommonJS")),
+        describeToolchain(old).filter((l) => l.includes("20.9.0")).join("\n"));
+      ok("node being too old is NOT reported as node missing",
+        old.tools.find((t) => t.name === "node")?.state === "found",
+        "they have opposite remedies: upgrade versus install");
+    }
+
     // ── 6. a tool that genuinely is not installed ─────────────────────────
     // Driven through the real list: PATH emptied so even node is not found,
     // which is the only way to see the `missing` branch for a required tool
