@@ -9922,3 +9922,32 @@ closed.
   owner's money, so it waits to be asked for.
 * The build loop is still inside `src/server/routes/build.ts`; extracting it is
   the next structural step.
+
+### Addendum, same day — the package page
+
+`npm` ships `README.md`, `LICENSE` and `package.json` whatever `files` says, so
+those are the whole listing a person sees before installing. `README.md` was
+**10 bytes** (`# Lampcode`) and `description` was the empty string. For a
+command that spends the installer's own money on every prompt, a page that says
+nothing is not a cosmetic gap.
+
+The README now documents the terminal surface only, and states the three things
+a reader cannot find out any other way: the Node 20.19.0 floor and why it is
+hard (bite 13 — below it the process dies at boot with no useful message), that
+a prompt is a real build spending real money with no free tier and no local
+model path, and exactly what `--driver local` keeps and does not keep. It also
+names what does not exist — no desktop app, not published yet — so nobody goes
+looking for an installer.
+
+The new cases pin only those. The floor is **read out of `engines`** rather than
+written twice, so moving one without the other goes red instead of the two
+drifting apart quietly; wording beyond the three facts is deliberately not
+pinned, because pinning prose tests an author's style rather than a property.
+
+**Canaries, 3 run.** README back to 10 bytes → **4 reds**. Move the `engines`
+floor and leave the README behind → **2 reds** (including the pre-existing floor
+case, which reads the same field). Remove the "real money" sentence → 1 red.
+
+Pack measurement after this: **23 files, 999.5 kB** — the 20/988 kB figure above
+was taken when `dist/` held 18 files and the README was still 10 bytes. The only
+non-`dist` entries are `README.md` and `package.json`.
