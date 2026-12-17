@@ -97,10 +97,10 @@ for (const [name, drive] of drives) {
   r.emitToRoom(S, "build:something_invented_tomorrow", { detail: 42 });
   ok(
     "an unknown event is printed, not dropped",
-    lines.length === 1 && lines[0]!.includes("build:something_invented_tomorrow"),
+    lines.length === 1 && (lines[0] ?? "").includes("build:something_invented_tomorrow"),
     JSON.stringify(lines),
   );
-  ok("and its payload comes with it", lines[0]!.includes("42"), JSON.stringify(lines));
+  ok("and its payload comes with it", (lines[0] ?? "").includes("42"), JSON.stringify(lines));
   ok("and it is recorded as not-known", r.seen.length === 1 && r.seen[0]!.known === false);
 }
 
@@ -213,8 +213,8 @@ for (const [method, wire] of [
 {
   const { r, lines } = capture();
   r.thinking(S, { text: "status", sessionId: S, internal: true });
-  ok("an internal status line is still printed", lines.length === 1 && lines[0]!.includes("status"));
-  ok("but marked apart from the model's own prose", lines[0]!.startsWith("·"), JSON.stringify(lines));
+  ok("an internal status line is still printed", lines.length === 1 && (lines[0] ?? "").includes("status"));
+  ok("but marked apart from the model's own prose", (lines[0] ?? "").startsWith("·"), JSON.stringify(lines));
 }
 {
   const { r, lines } = capture();
