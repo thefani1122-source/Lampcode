@@ -194,7 +194,21 @@ async function main(): Promise<void> {
       projectEnv: `LLM_ENDPOINT_URL=${SECRETS[1]}`,
       userConfig: JSON.stringify({ env: { LLM_MODEL_NAME: SECRETS[2] } }),
     });
-    const text = describeConfig({ ...r, warnings: [] }, [...PREFLIGHT_VARS]).join("\n");
+    // The secrets go into the real environment for the length of this case as
+    // well as into the resolved config. A leak has two routes out — the
+    // `apply` map and a `process.env` read — and a case that covers only the
+    // first lets the second ship. Canaried: both now fire.
+    const before = { ...process.env };
+    let text: string;
+    try {
+      process.env["LLM_API_KEY"] = SECRETS[0]!;
+      process.env["LLM_ENDPOINT_URL"] = SECRETS[1]!;
+      process.env["LLM_MODEL_NAME"] = SECRETS[2]!;
+      text = describeConfig({ ...r, warnings: [] }, [...PREFLIGHT_VARS]).join("\n");
+    } finally {
+      for (const k of Object.keys(process.env)) if (!(k in before)) delete process.env[k];
+      Object.assign(process.env, before);
+    }
     const leaked = SECRETS.filter((s) => text.includes(s));
     ok("describeConfig prints no value, from any source", leaked.length === 0, `leaked: ${leaked.join(", ")}`);
     ok("it still says the names are set", text.includes("LLM_API_KEY") && text.includes("✓ LLM_API_KEY"));
