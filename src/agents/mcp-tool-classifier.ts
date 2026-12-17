@@ -24,6 +24,52 @@ const READ_VERB_RE = /^(?:get|list|search|fetch|read|describe|find|query|check|i
 // Discovery must not hang a build waiting on a flaky/slow external MCP server.
 const DISCOVERY_TIMEOUT_MS = 5_000;
 
+// ── Why discovery is NOT cached ───────────────────────────────────────────────
+// This was opened as "cache MCP tool discovery" on the assumption that the
+// handshake repeats. It was MEASURED first (2026-12-17) and it does not, so the
+// cache was not built. The count, so nobody re-derives it:
+//
+//   · `classifyMcpServers` has exactly TWO call sites in the product:
+//     `dispatcher.ts` (every dispatch that carries `mcpServers`) and the
+//     integrations HTTP route.
+//   · `build.ts` makes 18 of the 24 `.dispatch(` calls in this codebase and
+//     passes `mcpServers` to exactly ONE of them — the main build dispatch.
+//     Every repair loop, the completion audit, review, the threat model, the
+//     build classifier and the prompt-intent pass carry none, so they handshake
+//     with nothing.
+//   · The tool loop classifies ONCE per dispatch, not once per round. A
+//     forty-round build therefore performs ONE handshake per server, not forty.
+//
+// So a build's cost is N servers, in parallel, each bounded at
+// DISCOVERY_TIMEOUT_MS. There is nothing for a cache to save, and what it would
+// put at risk is the safety boundary itself: `allowed: true` is what lets the
+// model call an MCP tool WITHOUT approval, and this denylist IS that boundary
+// (see the comment above the call site in `dispatcher.ts`). A cached
+// "read-only" verdict for a tool the server has since made destructive is a
+// silent authorisation bug — the one defect class here that a user cannot see.
+//
+// What WAS added instead is the measurement itself: `McpClassificationResult`
+// carries a `discovery` summary and the classifier logs it once per pass, so
+// the next person asking this question has a number rather than a hunch. If
+// `scripts/mcp-discovery.test.ts` fails because a second build dispatch starts
+// carrying `mcpServers`, the arithmetic above has changed and the decision is
+// worth revisiting — that case exists for exactly that reason.
+
+/** What one classification pass actually did. Logged; never a verdict. */
+export interface McpDiscoverySummary {
+  /** Servers contacted in this pass. */
+  readonly servers: number;
+  /** Tools discovered across all of them, after unsafe metadata was omitted. */
+  readonly tools: number;
+  /** Of those, how many may run without approval. */
+  readonly allowed: number;
+  /** Servers that could not be reached or refused auth. */
+  readonly failed: number;
+  /** Wall-clock for the whole pass. The servers are contacted in parallel, so
+   *  this is the slowest server, not the sum. */
+  readonly durationMs: number;
+}
+
 function serverSecrets(server: ActiveMcpServer): string[] {
   const oauthValues = server.oauthSession
     ? Object.values(server.oauthSession.tokens ?? {}).concat(server.oauthSession.codeVerifier ? [server.oauthSession.codeVerifier] : [])
@@ -113,6 +159,8 @@ export interface McpClassificationResult {
    *  Surfaced to the user: "connected" in the UI plus zero tools in the build
    *  is exactly the kind of silent nothing this codebase keeps paying for. */
   failures: McpDiscoveryFailure[];
+  /** What this pass cost. See "Why discovery is NOT cached" above. */
+  discovery: McpDiscoverySummary;
 }
 
 async function discoverServerTools(
@@ -201,8 +249,20 @@ async function discoverServerTools(
  */
 export async function classifyMcpServers(servers: ActiveMcpServer[], fetchImpl: FetchLike = secureMcpFetch): Promise<McpClassificationResult> {
   const failures: McpDiscoveryFailure[] = [];
+  const startedAt = Date.now();
   const perServer = await Promise.all(servers.map((s) => discoverServerTools(s, failures, fetchImpl)));
   const report = perServer.flat();
+  const discovery: McpDiscoverySummary = {
+    servers: servers.length,
+    tools: report.length,
+    allowed: report.filter((t) => t.allowed).length,
+    failed: failures.length,
+    durationMs: Date.now() - startedAt,
+  };
+  // Logged at info, once per pass, because the question "how often does this
+  // handshake?" was asked from a hunch and had to be answered by reading call
+  // sites. A number in the log answers it from production instead.
+  logger.info({ ...discovery, servers: servers.map((s) => s.slug) }, "[mcp-tool-classifier] discovery pass");
 
   const toolsets: McpToolsetConfig[] = servers.map((server) => {
     const configs: Record<string, { enabled: boolean }> = {};
@@ -217,7 +277,7 @@ export async function classifyMcpServers(servers: ActiveMcpServer[], fetchImpl: 
     };
   });
 
-  return { toolsets, report, failures };
+  return { toolsets, report, failures, discovery };
 }
 
 /**
