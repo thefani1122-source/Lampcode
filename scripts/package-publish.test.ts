@@ -48,6 +48,7 @@ function notChecked(name: string, why: string): void {
 }
 
 interface Manifest {
+  description?: string;
   files?: string[];
   bin?: Record<string, string>;
   main?: string;
@@ -71,6 +72,63 @@ async function exists(path: string): Promise<boolean> {
 
 async function main(): Promise<void> {
   const pkg = JSON.parse(await readFile("package.json", "utf8")) as Manifest;
+
+  // ── The package PAGE ──────────────────────────────────────────────────────
+  //
+  // npm ships `README.md`, `LICENSE` and `package.json` whatever `files` says,
+  // and those are the entire listing a person sees before they install. This
+  // README was 10 BYTES ("# Lampcode") until 2026-12-17 and `description` was
+  // the empty string, so the page said nothing at all — which is not a cosmetic
+  // problem for a command that spends the installer's money on every prompt.
+  //
+  // What is asserted here is only what a reader has to be told and cannot find
+  // out any other way: the real Node floor (bite 13 — below it the process dies
+  // at boot with no useful message), the command's own name, and that a build
+  // costs real money. Prose beyond that is not pinned; pinning wording is how a
+  // case ends up testing an author's style instead of a property.
+
+  const description = (pkg.description ?? "").trim();
+  ok("package.json has a description", description.length > 10, `description: ${JSON.stringify(description)}`);
+
+  let readme = "";
+  try {
+    readme = await readFile("README.md", "utf8");
+  } catch {
+    readme = "";
+  }
+  ok("there is a README at all", readme.length > 0, "npm shows it as the package page");
+  ok(
+    "the README says more than the project's name",
+    readme.trim().length > 1_000,
+    `README is ${readme.length} bytes; it was 10 before 2026-12-17`,
+  );
+
+  const binNames = Object.keys(pkg.bin ?? {});
+  for (const name of binNames) {
+    ok(
+      `the README names the \`${name}\` command a reader would type`,
+      new RegExp(`\\b${name}\\b`).test(readme),
+      "a package page that never shows the command is a page nobody can act on",
+    );
+  }
+
+  // The floor is READ from engines rather than written here twice, so moving
+  // engines without the README goes red instead of the two drifting apart.
+  const floor = (pkg.engines?.["node"] ?? "").replace(/[^\d.]/g, "");
+  ok("engines declares a node floor", floor.length > 0, `engines.node: ${JSON.stringify(pkg.engines?.["node"])}`);
+  if (floor.length > 0) {
+    ok(
+      `the README states the node floor (${floor})`,
+      readme.includes(floor),
+      "someone on an older node gets a process that dies at boot with no useful message (bite 13)",
+    );
+  }
+
+  ok(
+    "the README says a build spends real money",
+    /real money/i.test(readme),
+    "there is no free tier and no local model path; a page that does not say so is misleading",
+  );
 
   // ── The field invariants ──────────────────────────────────────────────────
 
