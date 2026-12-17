@@ -144,6 +144,63 @@ for (const path of ['postcss.config.mjs', 'components.json', 'app/providers.tsx'
   assert.ok(bakedFiles.includes(path), `Next.js template-owned file ${path} is protected from generated overwrites`)
 }
 
+// EVERY FILE THE PROMPT CALLS TEMPLATE-OWNED MUST ACTUALLY BE OWNED.
+//
+// The planning prompt tells the model which files the runtime template owns and
+// therefore must not be planned. That list was hand-written while BAKED_FILES is
+// the thing that actually enforces ownership, and the two drifted: the prompt
+// claimed React/Vite owns `src/index.tsx`, which is NOT in BAKED_FILES and is
+// deliberately left writable — `patchEntryStylesheet`'s comment says so outright,
+// because the model has to be able to rewrite the entry point to wrap the app in
+// QueryClientProvider, an AuthProvider and a router. Four build blocks tell the
+// model to GENERATE that file and two lines directly above the ownership list
+// say React/Vite "uses" it. A planner that believes the ownership line plans no
+// entry point at all, and the providers never get added.
+//
+// So the claim is derived here rather than restated: pull the paths out of each
+// ownership clause and require BAKED_FILES to contain them. Bite 4 — the prompt's
+// package lists are derived from the templates for exactly this reason.
+const promptBuilder = readFileSync(new URL('../src/agents/prompt-builder.ts', import.meta.url), 'utf8')
+
+/** The paths named inside one "<framework> owns ..." clause, up to its sentence end. */
+function ownedPathsAfter(marker: string): string[] {
+  const at = promptBuilder.indexOf(marker)
+  if (at < 0) return []
+  const rest = promptBuilder.slice(at + marker.length)
+  // Stop at the end of the clause so a following sentence — e.g. the one saying
+  // src/index.tsx is NOT owned — is not read as part of the list.
+  const end = rest.search(/[.;]\s/)
+  const clause = end < 0 ? rest : rest.slice(0, end)
+  return [...clause.matchAll(/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+/g)].map((m) => m[0])
+}
+
+for (const marker of ['React/Vite owns ', 'Next.js owns ']) {
+  const owned = ownedPathsAfter(marker)
+  // Vacuity guard: a reworded sentence that names nothing would pass the loop
+  // below without checking anything.
+  assert.ok(
+    owned.length >= 3,
+    `the prompt's "${marker.trim()}" clause named ${owned.length} files; the ownership claim has moved or gone`,
+  )
+  for (const path of owned) {
+    assert.ok(
+      bakedFiles.includes(path),
+      `the prompt says "${marker.trim()} ${path}" but BAKED_FILES does not protect it — ` +
+        'either add it to BAKED_FILES or stop telling the model not to plan it',
+    )
+  }
+}
+
+// The specific drift, pinned: the entry point must not be claimed as owned.
+assert.ok(
+  !ownedPathsAfter('React/Vite owns ').includes('src/index.tsx'),
+  'src/index.tsx is deliberately writable (patchEntryStylesheet) — calling it template-owned stops the planner planning it',
+)
+assert.ok(
+  !bakedFiles.includes('"src/index.tsx"'),
+  'src/index.tsx was added to BAKED_FILES — that fixes the styling and breaks the providers; read patchEntryStylesheet first',
+)
+
 const deployed = nextjsVercelScaffold({
   'app/page.tsx': 'export default function Page() { return <main /> }',
   'app/layout.tsx': 'export default function Layout({ children }) { return <html><body>{children}</body></html> }',

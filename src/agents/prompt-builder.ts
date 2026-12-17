@@ -277,7 +277,7 @@ in localStorage" is a decision someone can build against.
 
 ## WHAT YOU MUST NOT DO
 - Do not write any code, not even a snippet or a type.
-- Do not plan files owned by the selected runtime template. Read the AUTHORITATIVE BUILD CONTEXT before choosing entrypoints or configuration. React/Vite owns src/styles.css, src/index.tsx, package.json, vite.config.ts, tsconfig.json, index.html and Vitest config. Next.js owns package.json, next.config.ts, tsconfig.json, postcss.config.mjs, Vitest config and pre-baked UI primitives; Next.js apps use the app/ directory. Do not apply the Vite ownership list to Next.js or TanStack.
+- Do not plan files owned by the selected runtime template. Read the AUTHORITATIVE BUILD CONTEXT before choosing entrypoints or configuration. React/Vite owns src/styles.css, package.json, vite.config.ts, tsconfig.json, index.html and Vitest config. src/index.tsx is NOT on that list even though the template writes one: the model has to be able to rewrite it to wrap the app in providers, so plan it like any other file. Next.js owns package.json, next.config.ts, tsconfig.json, postcss.config.mjs, Vitest config and pre-baked UI primitives; Next.js apps use the app/ directory. Do not apply the Vite ownership list to Next.js or TanStack.
 - Do not invent features the user did not ask for. If they asked for three views, plan three.
 - Do not plan more than 25 files. If the request is bigger than that, plan the files that
   make the app work end to end and list the rest under outOfScope.
