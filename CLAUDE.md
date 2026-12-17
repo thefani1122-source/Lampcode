@@ -1244,7 +1244,14 @@ The floor is therefore inlined as a literal `[20, 19, 0]`, with a case
 asserting it equals `NODE_FLOOR` and that `process.exit(1)` both exists and
 precedes the dynamic import.
 
-`npm run build` is **two sequential tsup passes**, not one. A single pass with
+`npm run build` is **two sequential tsup passes, and only the FIRST cleans**.
+Two passes write into one directory, so whoever cleans decides what survives:
+pass 1 cleans (without it `dist/` grows a fresh ~1.7 MB hashed chunk every
+build — three generations were sitting there), and pass 2 must not, because it
+would delete `dist/index.js`, which `npm start`, the Dockerfile `CMD` and every
+host start command name. `clean: true` in `tsup.config.ts` is the same deletion
+through another door, since it applies to both passes. All three are guarded in
+`scripts/cli.test.ts`. A single pass with
 two entries from different directories makes tsup mirror the source tree, so
 `dist/index.js` becomes `dist/server/index.js` — and `npm start`, the
 `Dockerfile` `CMD` and every host start command name `dist/index.js`. The npm
@@ -1337,7 +1344,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # tsc --noEmit, src/ and scripts/
-npm test             # ~6,131 cases across 150 suites, costs nothing, needs no credentials
+npm test             # ~6,151 cases across 150 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

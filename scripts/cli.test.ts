@@ -397,6 +397,37 @@ async function main(): Promise<void> {
     ok("and the bin entry too", build.includes("src/cli/bin.ts"), build);
     ok("both land flat in dist, so `node dist/index.js` still works",
       (build.match(/--out-dir dist/g) ?? []).length === 2, build);
+
+    // ── Only the FIRST pass may clean ────────────────────────────────────
+    // Two passes write into one directory, so whoever cleans decides what
+    // survives. Pass 1 cleans (otherwise dist accumulates a fresh ~1.7MB
+    // hashed chunk per build — three generations were sitting there on
+    // 2026-12-17, which is exactly the mess that makes someone reach for a
+    // clean flag). Pass 2 must NOT: it would delete `dist/index.js`, which
+    // `npm start`, the Dockerfile CMD and every host start command name, and
+    // the symptom on Railway is a HEALTHCHECK failure that reads like
+    // networking and is not — bites 13 and 30, for the third time.
+    const passes = build.split("&&").map((x) => x.trim());
+    ok("the build is exactly two tsup passes", passes.length === 2, build);
+    ok("the first pass cleans dist, so stale chunks do not pile up",
+      /--clean\b/.test(passes[0] ?? ""), passes[0]);
+    ok("the second pass does NOT clean, or it would delete dist/index.js",
+      !/--clean\b/.test(passes[1] ?? ""),
+      `${passes[1]} — cleaning here removes the server bundle the host starts`);
+
+    // tsup.config.ts's `clean` would apply to BOTH passes, so it must stay
+    // unset: setting it true there is the same deletion by another door.
+    // Comments stripped LINE BY LINE (bite 27): the block-comment regex is the
+    // one that eats whole files, and this config's comment explains the very
+    // rule below, so prose must not be able to satisfy or break the check.
+    const cfgRaw = await readFile("tsup.config.ts", "utf8");
+    const cfg = cfgRaw.split("\n")
+      .filter((l) => { const t = l.trim(); return !(t.startsWith("//") || t.startsWith("/*") || t.startsWith("*")); })
+      .join("\n");
+    ok("the tsup config stripper left the config itself intact",
+      cfg.includes("defineConfig") && cfg.includes("entry"), cfg);
+    ok("tsup.config.ts does not set clean, which would clean on both passes",
+      !/\bclean\s*:/.test(cfg), cfg);
   }
 }
 
