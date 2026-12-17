@@ -323,7 +323,17 @@ export class ModelGateway {
   private readonly client: Anthropic;
   private readonly timeoutMs: number;
 
-  constructor(apiKey: string = config.ANTHROPIC_API_KEY, timeoutMs = 180_000) {
+  /**
+   * `apiKey` is `string | undefined` because that is what the value has always
+   * been: `ANTHROPIC_API_KEY` is not set on this service (production runs
+   * `LLM_PROVIDER_MODE=openai`, so Anthropic is never called), and until
+   * 2026-12-17 `REQUIRED_VARS` cast it to `string` and hid that. Nothing here
+   * refuses: this constructor runs on the FIRST dispatch of any kind, the
+   * OpenAI-route ones included, so throwing would take every production build
+   * down for want of a credential it does not use. The refusal belongs to the
+   * Anthropic path, where `build.ts` already guards on the key before using it.
+   */
+  constructor(apiKey: string | undefined = config.ANTHROPIC_API_KEY, timeoutMs = 180_000) {
     this.client = new Anthropic({ apiKey, timeout: timeoutMs });
     this.timeoutMs = timeoutMs;
   }

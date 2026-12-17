@@ -310,11 +310,48 @@ const envSchema = z.object({
     .pipe(z.boolean()),
 });
 
+/**
+ * The variables this deployment needs WHATEVER model it talks to — storage,
+ * cache and the key that decrypts stored credentials. They are cast to
+ * `string` below because nothing here works without them.
+ *
+ * `ANTHROPIC_API_KEY` used to be on this list and is NOT any more (2026-12-17).
+ * Production runs `LLM_PROVIDER_MODE=openai`, where `build.ts` picks the
+ * provider before the key is ever consulted, so Anthropic is never called and
+ * the key is never read — `dispatcher.ts` says so in its own comment:
+ * "ANTHROPIC_API_KEY is not set on the service". So every production boot
+ * printed a MISSING REQUIRED ENVIRONMENT VARIABLES banner naming a variable
+ * this deployment does not use, which is how a banner stops being read. And
+ * the three variables it DOES need — `LLM_ENDPOINT_URL`, `LLM_API_KEY`,
+ * `LLM_MODEL_NAME` — are all `.optional()` in the schema and were on no list
+ * at all, so a deployment with no model credential booted green and failed at
+ * the first dispatch, several seconds and several log lines into a build the
+ * user was already waiting for. A fixed list cannot be right for both routes:
+ * which credential is required is a function of `LLM_PROVIDER_MODE`.
+ *
+ * One shape is deliberately NOT warned about: `LLM_PROVIDER_MODE=auto` with a
+ * PAID plan routes to Anthropic, so that deployment does need the Anthropic key
+ * — but `auto` also serves free plans through the gateway, so the honest
+ * requirement there is "one of the two routes must be configured", and
+ * `buildPreflight` asks for the gateway's three because a local build has no
+ * plan at all. This deployment is `openai`, and there are no paying users while
+ * `WAITLIST_MODE` is on, so the gap is written down rather than guessed at.
+ */
+/**
+ * The model-credential rule, read from the ONE module that states it. It takes
+ * the environment as an argument and imports nothing at all, so a server file
+ * can use it without a cycle and without the CLI's startup cost. It lives under
+ * `src/cli/` because the CLI needed it first; it is no longer CLI-only, and the
+ * alternative — a second provider-aware list here — is the duplication bite #4
+ * is about. Its own docstring explains why it must never import THIS file.
+ */
+import { buildPreflight } from "../cli/preflight.js";
+import { DEFAULT_DRIVER, parseDriverName } from "../preview/driver-selection.js";
+
 const REQUIRED_VARS = [
   "DATABASE_URL",
   "SUPABASE_URL",
   "SUPABASE_SERVICE_KEY",
-  "ANTHROPIC_API_KEY",
   "REDIS_URL",
   "ENCRYPTION_KEY",
 ] as const;
@@ -371,9 +408,24 @@ function parseEnv() {
 
   const data = result.data;
 
-  const missing = REQUIRED_VARS.filter(
+  const missing: string[] = REQUIRED_VARS.filter(
     (key) => data[key] === undefined || data[key] === "",
   );
+
+  // Which model credential is required depends on LLM_PROVIDER_MODE, so it is
+  // asked for rather than listed. The driver only decides whether E2B_API_KEY
+  // is also required; an unparsable value degrades to the default HERE, because
+  // the refusal for that belongs to `selectSandboxDriver` (which throws, by
+  // design) and a WARNING must never be the thing that kills a boot.
+  let driverForWarning = DEFAULT_DRIVER;
+  try {
+    driverForWarning = parseDriverName(process.env["SANDBOX_DRIVER"], "SANDBOX_DRIVER");
+  } catch {
+    /* selectSandboxDriver reports it, with the value and where it came from. */
+  }
+  for (const item of buildPreflight(process.env, driverForWarning).missing) {
+    missing.push(`${item.name} — ${item.matters}`);
+  }
 
   if (missing.length > 0) {
     const list = missing.map((k) => `  - ${k}`).join("\n");
