@@ -31,7 +31,7 @@ import {
   type ToolManifest,
 } from "../tool-manifest.js";
 import { createPendingApproval, resolveApproval, APPROVAL_TIMEOUT_MS } from "../pending-approvals.js";
-import { buildReporter } from "../../websocket/build-reporter.js";
+import { buildReporter, requireReporter } from "../../websocket/build-reporter.js";
 import { logger } from "../../server/logger.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
@@ -180,7 +180,7 @@ async function askApproval(
   const pending = createPendingApproval(toolCallId, sessionId);
   let asked = false;
   try {
-    buildReporter()?.emitToRoom(sessionId, "build:write_action_approval_required", {
+    requireReporter("build:write_action_approval_required").emitToRoom(sessionId, "build:write_action_approval_required", {
       toolCallId,
       serverSlug: "sandbox",
       toolName,

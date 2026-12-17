@@ -6,7 +6,7 @@ import { describeTier } from "../mcp/tiers.js";
 import { logger } from "../server/logger.js";
 import type { ToolDefinition } from "./model-gateway.js";
 import { createPendingApproval, resolveApproval, APPROVAL_TIMEOUT_MS } from "./pending-approvals.js";
-import { buildReporter } from "../websocket/build-reporter.js";
+import { buildReporter, requireReporter } from "../websocket/build-reporter.js";
 import type { WriteProxyRegistry } from "./mcp-tool-classifier.js";
 import { callMcpTool } from "../mcp/call-tool.js";
 import { callApprovedMcpTool } from "../mcp/approved-call.js";
@@ -1697,7 +1697,7 @@ if (ctx.writeMcpRegistry?.has(name)) {
       // log below), and the user still answers through the one explicit
       // approval prompt that exists. Inventing a second prompt the client
       // cannot show would be worse than saying so.
-      buildReporter()?.emitToRoom(sessionId, "build:write_action_approval_required", {
+      requireReporter("build:write_action_approval_required").emitToRoom(sessionId, "build:write_action_approval_required", {
         toolCallId,
         serverSlug: meta.serverSlug,
         toolName: meta.mcpToolName,

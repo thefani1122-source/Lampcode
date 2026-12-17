@@ -227,6 +227,16 @@ ok(
 // ("nothing calls getWebSocketServer().emitToRoom") went vacuous the moment the
 // accessor was deleted, and a check that cannot fail is worse than a red one
 // because a red gets looked at (bite #37).
+//
+// REWRITTEN 2026-12-17. It used to pin each file's count of
+// `buildReporter()?.emitToRoom` exactly — 3, 1, 2, 2 and twelve in total — and
+// went red on a change that kept every property it was protecting: four of
+// those sites moved to `requireReporter(...)` because they ASK rather than
+// report (case 11). That is a case pinning HOW instead of WHAT, for the
+// umpteenth time in this repo. The property is that each site reaches the
+// SEAM, in whichever of its two forms its purpose calls for, and that none
+// reaches a throwing global accessor. The ask/report split is case 11's job,
+// and the total is pinned as a floor so a site cannot quietly disappear.
 const CONVERTED: Array<[string, number]> = [
   ["src/agents/dispatcher.ts", 4],
   ["src/agents/tools.ts", 3],
@@ -237,9 +247,15 @@ const CONVERTED: Array<[string, number]> = [
 let convertedTotal = 0;
 for (const [file, expected] of CONVERTED) {
   const src = stripComments(readFileSync(file, "utf8"));
-  const n = (src.match(/buildReporter\(\)\?\.emitToRoom\(/g) ?? []).length;
+  const optional = (src.match(/buildReporter\(\)\?\.emitToRoom\(/g) ?? []).length;
+  const asking = (src.match(/requireReporter\((?:"[^"]*")?\)\.emitToRoom\(/g) ?? []).length;
+  const n = optional + asking;
   convertedTotal += n;
-  ok(`${file} emits through buildReporter()?.emitToRoom (${expected})`, n === expected, `found ${n}`);
+  ok(
+    `${file} emits every one of its ${expected} events through the seam`,
+    n === expected,
+    `found ${n} (${optional} reporting, ${asking} asking)`,
+  );
   ok(
     `${file} does not reach for a throwing accessor`,
     !/getWebSocketServer\s*\(\)/.test(src),
@@ -291,6 +307,141 @@ ok(
   "mcp-action-agent still logs when nothing is listening",
   /if \(!ws\) \{[\s\S]{0,200}logger\.warn\(/.test(mcpCode),
 );
+
+// ── 11. ASKING is not REPORTING, and a no-op is a lie for one of them ────
+// Bite #37. Reporting may vanish when no surface is attached — a build with
+// nobody watching still builds. Four events do not report: they put a question
+// to a person and then WAIT for the answer. Written through the optional form,
+// those no-op when no reporter is registered, `asked` is set anyway, and the
+// tool waits the full APPROVAL_TIMEOUT_MS for a reply nobody was asked for
+// before refusing. Fail-closed, so not an authorization hole — a dishonest
+// stall. These cases exist because a fifth ask site is where it comes back.
+const ASK_EVENTS = ["build:write_action_approval_required", "build:question_asked"] as const;
+const ASK_SITES = [
+  "src/agents/tools.ts",
+  "src/agents/tools/shell.ts",
+  "src/agents/tools/self-tools.ts",
+  "src/agents/tools/ask-user.ts",
+];
+
+{
+  const { requireReporter, setBuildReporter, NoReporterError } =
+    await import("../src/websocket/build-reporter.js");
+
+  const restore = setBuildReporter(null);
+  let threw: unknown;
+  try {
+    requireReporter("build:question_asked");
+  } catch (err) {
+    threw = err;
+  }
+  restore();
+  ok(
+    "requireReporter THROWS when nothing is listening, where the optional form no-ops",
+    threw instanceof NoReporterError,
+    `got ${String(threw)}`,
+  );
+  ok(
+    "and the message names the event, so the log says which question reached nobody",
+    String((threw as Error | undefined)?.message ?? "").includes("build:question_asked"),
+    String((threw as Error | undefined)?.message),
+  );
+
+  const stub = { emitToRoom: () => undefined } as unknown as Parameters<typeof setBuildReporter>[0];
+  const undo = setBuildReporter(stub);
+  const got = requireReporter("build:question_asked");
+  undo();
+  ok("and returns the reporter when one IS registered", got === stub);
+}
+
+// Every ask site, in source: the asking emit must not be the optional form.
+for (const file of ASK_SITES) {
+  const code = stripComments(readFileSync(file, "utf8"));
+  for (const event of ASK_EVENTS) {
+    if (!code.includes(event)) continue;
+    ok(
+      `${file} does not ASK through the optional form (${event})`,
+      !new RegExp(`buildReporter\\(\\)\\?\\.emitToRoom\\([^)]*?${event}`, "s").test(code),
+      "an asking event emitted with ?. no-ops and then waits for an answer nobody was asked for",
+    );
+    ok(
+      `${file} asks through requireReporter (${event})`,
+      new RegExp(`requireReporter\\("${event}"\\)`).test(code),
+    );
+  }
+}
+
+// And no NEW ask site may appear elsewhere using the optional form.
+{
+  const { execSync } = await import("node:child_process");
+  // Comment-stripped, and the seam itself excluded: build-reporter.ts quotes
+  // both the optional form and the event names in the doc comment that states
+  // this very rule, and prose must not be able to trip the check OR satisfy
+  // it (bite #27, in both directions).
+  const SEAM = "src/websocket/build-reporter.ts";
+  const candidates = execSync("grep -rl 'emitToRoom' src/ --include=*.ts", { encoding: "utf8" })
+    .trim().split("\n").filter((f) => f.length > 0 && f !== SEAM && !ASK_SITES.includes(f));
+  const stray = candidates.filter((f) => {
+    const code = stripComments(readFileSync(f, "utf8"));
+    return ASK_EVENTS.some((e) =>
+      new RegExp(`buildReporter\\(\\)\\?\\.emitToRoom\\([^)]*?${e}`, "s").test(code),
+    );
+  });
+  ok(
+    "no file outside the four known ask sites mixes an asking event with the optional form",
+    stray.length === 0,
+    stray.join(", "),
+  );
+}
+
+// ── 12. BEHAVIOURAL: the ask refuses AT ONCE, it does not stall ──────────
+// The source cases above can only see the shape. This one measures the stall
+// the bug actually caused. ask_user is the one ask site that is import-safe
+// (pending-answers plus this seam, no e2b-service — bite #9), so it is the one
+// that can be driven here. ANSWER_TIMEOUT_MS is the budget it must NOT spend.
+{
+  const { askUserHandler } = await import("../src/agents/tools/ask-user.js");
+  const { ANSWER_TIMEOUT_MS } = await import("../src/agents/pending-answers.js");
+  const { setBuildReporter } = await import("../src/websocket/build-reporter.js");
+
+  // BOUNDED, because the bug's symptom is a 10-minute wait and the suites are
+  // &&-joined: an unbounded await here does not fail the case, it hangs the
+  // whole `npm test` run with no output, which is strictly worse than a red
+  // (CLAUDE.md, "a suite that never exits"). The canary that reverted this ask
+  // site to the optional form did exactly that before this race existed.
+  const STALL_BUDGET_MS = 3_000;
+  const restore = setBuildReporter(null);
+  const startedAt = Date.now();
+  const stalled = Symbol("stalled");
+  const answer = await Promise.race([
+    askUserHandler(
+      { question: "Which database?", options: [{ label: "Postgres" }, { label: "SQLite" }] },
+      { sessionId: "s-no-reporter", toolCallId: "t-no-reporter" } as never,
+    ),
+    new Promise<typeof stalled>((r) => setTimeout(() => r(stalled), STALL_BUDGET_MS).unref()),
+  ]);
+  const elapsed = Date.now() - startedAt;
+  restore();
+
+  ok(
+    "with no reporter the question is refused at once, not after the answer timeout",
+    answer !== stalled && elapsed < 1_000,
+    answer === stalled
+      ? `still waiting after ${STALL_BUDGET_MS}ms — the emit no-opped and the tool is now ` +
+        `waiting out its ${ANSWER_TIMEOUT_MS}ms budget for a reply nobody was asked for`
+      : `refused after ${elapsed}ms`,
+  );
+  ok(
+    "and the model is told it could not be asked, not that nobody replied",
+    answer !== stalled && String(answer).includes("Could not ask"),
+    String(answer === stalled ? "(stalled)" : answer),
+  );
+  ok(
+    "and the timeout budget is big enough for that to be a real distinction",
+    ANSWER_TIMEOUT_MS >= 10_000,
+    `${ANSWER_TIMEOUT_MS}ms — if this were tiny the case above could pass by accident`,
+  );
+}
 
 console.log(failures === 0 ? "\nAll build-reporter cases passed" : `\n${failures} failure(s)`);
 process.exit(failures === 0 ? 0 : 1);

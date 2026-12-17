@@ -131,3 +131,59 @@ export function setBuildReporter(reporter: BuildReporter | null): () => void {
 export function buildReporter(): BuildReporter | null {
   return activeReporter;
 }
+
+/**
+ * Thrown by `requireReporter` when nothing is listening. Named so the four
+ * catch blocks that depend on it read as deliberate rather than defensive.
+ */
+export class NoReporterError extends Error {
+  constructor(event: string) {
+    super(
+      `No build reporter is registered, so "${event}" reached nobody. ` +
+        `This event asks the user a question, so it cannot be dropped silently: ` +
+        `there is no one to answer and waiting for a reply would stall for the ` +
+        `whole timeout before refusing anyway.`,
+    );
+    this.name = "NoReporterError";
+  }
+}
+
+/**
+ * The reporter, or a THROW — for the events that ASK rather than inform.
+ *
+ * ── Why this exists, which is the whole distinction (bite #37) ───────────────
+ * A no-op is honest when the substrate never promised the thing, and a lie when
+ * it promised and cannot deliver. Reporting is the first kind: a build with no
+ * surface attached still builds, it just says nothing, and `buildReporter()?.x()`
+ * is exactly right for all 92 of those calls.
+ *
+ * Four call sites are the second kind. `build:write_action_approval_required`
+ * (shell, self-authored tools, MCP writes) and `build:question_asked` do not
+ * report anything — they put a question to a person and then WAIT for the
+ * answer. Each is written:
+ *
+ *     let asked = false;
+ *     try { …emit…; asked = true; } catch { resolveApproval(…, false); }
+ *     if (asked) { approved = await Promise.race([pending, timeout]); }
+ *
+ * and each catch carries a comment saying what it is for — "Nobody is listening,
+ * so nobody can answer. Deny." That branch was reached because the old
+ * `getWebSocketServer()` THREW when no server was up. Writing the emit as
+ * `buildReporter()?.emitToRoom(…)` quietly removed the throw: with no reporter
+ * the call no-ops, `asked` is set to true, and the tool then waits the full
+ * APPROVAL_TIMEOUT_MS for an answer nobody was ever asked for, before denying.
+ *
+ * Fail-closed either way — nothing is approved that should not be — so this is
+ * not an authorization hole. It is a stall, and a dishonest one: the code
+ * believes a question is pending. Found in the 2026-12-17 self-review of the
+ * seam that introduced it, which is the only reason it is not in production.
+ *
+ * So: INFORM with `buildReporter()?.emit…`, ASK with `requireReporter().emit…`.
+ * `scripts/build-reporter.test.ts` fails if an asking event is emitted through
+ * the optional form, because a fifth ask site is where this comes back.
+ */
+export function requireReporter(event: string): BuildReporter {
+  const reporter = activeReporter;
+  if (!reporter) throw new NoReporterError(event);
+  return reporter;
+}
