@@ -143,13 +143,29 @@ async function main(): Promise<void> {
       // Never resolves. Without a deadline this is the hang the second Ctrl-C
       // exists for, and the whole command would wait on it.
       h.onStop(step("hangs", () => new Promise<void>(() => {}), 60));
+      // The race is the case's own safety net, not decoration. Canaried by
+      // deleting the per-step deadline: `stop()` then never returns, and
+      // without this the SUITE hangs after a clean tick — green and never
+      // finishing, which the project rules call worse than a red because the
+      // suites are `&&`-joined. Same bound, same reason, as the ask-without-a-
+      // reporter case in build-reporter.test.ts.
+      const STALLED = Symbol("stalled");
       const started = Date.now();
-      const results = await h.stop("SIGINT");
+      const raced = await Promise.race([
+        h.stop("SIGINT"),
+        new Promise<typeof STALLED>((r) => setTimeout(() => r(STALLED), 3_000)),
+      ]);
       const elapsed = Date.now() - started;
-      const hung = results.find((r) => r.step.what === "hangs")!;
-      ok("a step that never returns is abandoned, not awaited", hung.outcome.state === "timed-out", hung.outcome.state);
-      ok("the step after a hang still runs", ran.join(",") === "after");
-      ok("and the whole sequence returned quickly", elapsed < 3_000, `${elapsed}ms`);
+      if (raced === STALLED) {
+        ok("a step that never returns is abandoned, not awaited", false, "stop() did not return within 3s");
+        ok("the step after a hang still runs", false, "never reached");
+        ok("and the whole sequence returned quickly", false, "never reached");
+      } else {
+        const hung = raced.find((r) => r.step.what === "hangs")!;
+        ok("a step that never returns is abandoned, not awaited", hung.outcome.state === "timed-out", hung.outcome.state);
+        ok("the step after a hang still runs", ran.join(",") === "after");
+        ok("and the whole sequence returned quickly", elapsed < 3_000, `${elapsed}ms`);
+      }
     } finally { h.restore(); }
   }
 
