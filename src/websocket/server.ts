@@ -6,6 +6,7 @@ import { logger } from "../server/logger.js";
 import { createRedis } from "../lib/redis.js";
 import { recordEvent } from "./message-recorder.js";
 import { type StreamChunk } from "../agents/model-gateway.js";
+import { setBuildReporter, type BuildReporter } from "./build-reporter.js";
 
 interface StreamBroadcaster {
   broadcast(sessionId: string, taskId: string, chunk: StreamChunk): void | Promise<void>;
@@ -90,7 +91,14 @@ type InterviewNsp = Namespace<InterviewClientEvents, InterviewServerEvents, obje
 // How long buffered build events live so late-joining clients can replay them.
 const BUFFER_TTL_SECONDS = 3600; // 1 hour
 
-export class WebSocketServer {
+/**
+ * `implements BuildReporter` is not decoration. The build pipeline talks to
+ * this class through that interface (`src/websocket/build-reporter.ts`), and a
+ * second implementation renders the same events to a terminal. Declaring it
+ * here means the compiler fails the day one of those 14 signatures drifts,
+ * instead of the terminal surface silently losing an event.
+ */
+export class WebSocketServer implements BuildReporter {
   private readonly io: Server;
   private readonly buildNsp: BuildNsp;
   private readonly projectNsp: ProjectNsp;
@@ -459,14 +467,23 @@ export function createWebSocketServer(httpServer: ServerType): WebSocketServer {
     return _wsServer;
   }
   _wsServer = new WebSocketServer(httpServer);
+  // Registered HERE, beside the assignment, and deliberately not in index.ts or
+  // in a boot step that someone has to remember. A build pipeline whose events
+  // go nowhere still builds and says nothing, which is the quietest failure
+  // this product can have, so the registration must not be a separate thing to
+  // forget. `scripts/build-reporter.test.ts` fails if these two are ever split.
+  setBuildReporter(_wsServer);
   return _wsServer;
 }
 
-export function getWebSocketServer(): WebSocketServer {
-  if (_wsServer === null) {
-    throw new Error("WebSocketServer not yet initialised — call createWebSocketServer first");
-  }
-  return _wsServer;
-}
+// `getWebSocketServer()` lived here until 2026-12-17 and is DELETED, not kept as
+// a convenience. It THREW when no server existed, and twelve call sites in the
+// tool layer used it without a try/catch — so on any surface that is not the HTTP
+// server (the CLI, a test, a headless run) an attempt to report progress killed
+// the build it was reporting on. Reach for `buildReporter()` in
+// `./build-reporter.js` instead: it returns null, which every caller already
+// handles, because "nobody is listening" is a normal state and not an error.
+// Keeping a throwing accessor around would mean the next caller reintroduces the
+// bug by picking the obvious-looking name (bite 23: guard every caller).
 
 export type { AgentTaskType };

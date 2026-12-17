@@ -5,7 +5,7 @@ import type {
 } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { config } from "../server/config.js";
 import { logger } from "../server/logger.js";
-import { getWebSocketServer } from "../websocket/server.js";
+import { buildReporter } from "../websocket/build-reporter.js";
 import { legacyMcpActionBlocked } from "./mcp-action-guard.js";
 
 export interface McpServer {
@@ -97,11 +97,12 @@ Be specific about what you did. Show results and IDs.
 If creating code repos, create them with a proper README and initial structure.
 If creating workflows, make them complete and production-ready.${urlHint}`;
 
-  let ws: ReturnType<typeof getWebSocketServer> | null = null;
-  try {
-    ws = getWebSocketServer();
-  } catch {
-    logger.warn({ sessionId: opts.sessionId }, "WebSocket server not available for MCP action events");
+  // The registry returns null rather than throwing, so the try/catch this used to
+  // need is gone. The warn is kept: "no surface attached" is a fact worth logging
+  // once, and losing it would make a silent event stream look like a working one.
+  const ws = buildReporter();
+  if (!ws) {
+    logger.warn({ sessionId: opts.sessionId }, "No build reporter attached — MCP action events will not be delivered");
   }
 
   const emit = (event: string, data: Record<string, unknown>) => {

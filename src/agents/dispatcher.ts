@@ -54,7 +54,7 @@ import { ContextCompactor } from "./context-compactor.js";
 import { summarisePromptCache, type PromptCacheSummary } from "./prompt-cache.js";
 import { resolveDispatchModel } from "./model-routing.js";
 import { EngineeringMemoryManager, type ChangeType, type VerificationStatus } from "../context/engineering-memory.js";
-import { getWebSocketServer } from "../websocket/server.js";
+import { buildReporter } from "../websocket/build-reporter.js";
 import { logger } from "../server/logger.js";
 import { BuildNotes, renderNoteBlock, notesAsRationale, type BuildNote } from "./build-notes.js";
 import type { EmptyStateFinding, LayoutFinding, PageFailureSummary } from "../verify/page-failure.js";
@@ -557,7 +557,7 @@ export class AgentDispatcher {
       // than "the feature does not work".
       for (const f of failures) {
         try {
-          getWebSocketServer().emitToRoom(sessionId, "build:warning", {
+          buildReporter()?.emitToRoom(sessionId, "build:warning", {
             sessionId,
             message:
               `Your connected ${f.serverSlug} integration could not be reached, so its tools ` +
@@ -999,7 +999,7 @@ export class AgentDispatcher {
           // field separates the build the user is watching from an internal
           // fix-up whose prose was never written for them (stream-handler.ts,
           // NARRATING_USAGE_CATEGORIES).
-          { sessionId, agentType, taskId, outputPath, wsServer: getWebSocketServer(), usageCategory },
+          { sessionId, agentType, taskId, outputPath, wsServer: buildReporter(), usageCategory },
         );
       } catch (err) {
         await this.tracker.fail(taskId, String(err)).catch(() => undefined);
@@ -1477,7 +1477,7 @@ export class AgentDispatcher {
         const resultText = clipStoredResult(redactShellOutput(result).text);
 
         try {
-          getWebSocketServer().emitToRoom(sessionId, "build:tool_result", {
+          buildReporter()?.emitToRoom(sessionId, "build:tool_result", {
             id: tc.id,
             tool: tc.name,
             result: result.startsWith("Error:") ? "error" : "success",
@@ -1498,7 +1498,7 @@ export class AgentDispatcher {
           });
           // Dedicated signal for the generic "no proxy available" case.
           if (tc.name === "request_write_action") {
-            getWebSocketServer().emitToRoom(sessionId, "build:write_action_declined", {
+            buildReporter()?.emitToRoom(sessionId, "build:write_action_declined", {
               message: result,
               sessionId,
             });
@@ -1783,7 +1783,7 @@ function emitCancelledToolCalls(
 ): void {
   for (const tc of toolCalls) {
     try {
-      getWebSocketServer().emitToRoom(sessionId, "build:tool_result", {
+      buildReporter()?.emitToRoom(sessionId, "build:tool_result", {
         id: tc.id,
         tool: tc.name,
         result: "cancelled",

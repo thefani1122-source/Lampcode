@@ -1,6 +1,12 @@
-import { type StreamChunk } from "../agents/model-gateway.js";
+// Both of these were written `import { type X } from …`, two statements for the
+// same module with a type alias wedged between them. tsc elides that form while
+// `verbatimModuleSyntax` is off, which it is — so the erasure this module's
+// import-safety rests on was depending on a compiler default nobody had chosen.
+// `import type` is erased unconditionally. Rewritten 2026-12-17 so
+// `scripts/build-reporter.test.ts` can assert the property instead of the flag.
+import type { StreamChunk, AgentTaskType } from "../agents/model-gateway.js";
+
 type Phase = "IDLE" | "PLANNING" | "FOUNDATION" | "BUILD" | "VERIFY" | "DEPLOY";
-import { type AgentTaskType } from "../agents/model-gateway.js";
 
 // ── Build namespace events ────────────────────────────────────────────────────
 

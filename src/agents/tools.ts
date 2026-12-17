@@ -6,7 +6,7 @@ import { describeTier } from "../mcp/tiers.js";
 import { logger } from "../server/logger.js";
 import type { ToolDefinition } from "./model-gateway.js";
 import { createPendingApproval, resolveApproval, APPROVAL_TIMEOUT_MS } from "./pending-approvals.js";
-import { getWebSocketServer } from "../websocket/server.js";
+import { buildReporter } from "../websocket/build-reporter.js";
 import type { WriteProxyRegistry } from "./mcp-tool-classifier.js";
 import { callMcpTool } from "../mcp/call-tool.js";
 import { callApprovedMcpTool } from "../mcp/approved-call.js";
@@ -1674,7 +1674,7 @@ if (ctx.writeMcpRegistry?.has(name)) {
     // this one without prompting — partial execution of a write sequence is unsafe.
     if (ctx.writeDenied?.value) {
       try {
-        getWebSocketServer().emitToRoom(sessionId, "build:write_action_cancelled", {
+        buildReporter()?.emitToRoom(sessionId, "build:write_action_cancelled", {
           toolCallId,
           toolName: meta.mcpToolName,
           serverSlug: meta.serverSlug,
@@ -1697,7 +1697,7 @@ if (ctx.writeMcpRegistry?.has(name)) {
       // log below), and the user still answers through the one explicit
       // approval prompt that exists. Inventing a second prompt the client
       // cannot show would be worse than saying so.
-      getWebSocketServer().emitToRoom(sessionId, "build:write_action_approval_required", {
+      buildReporter()?.emitToRoom(sessionId, "build:write_action_approval_required", {
         toolCallId,
         serverSlug: meta.serverSlug,
         toolName: meta.mcpToolName,
@@ -1742,7 +1742,7 @@ if (ctx.writeMcpRegistry?.has(name)) {
       if (!approved) {
         // Distinguish timeout from explicit deny via a separate WS event.
         try {
-          getWebSocketServer().emitToRoom(sessionId, "build:write_action_denied", {
+          buildReporter()?.emitToRoom(sessionId, "build:write_action_denied", {
             toolCallId,
             toolName: meta.mcpToolName,
             serverSlug: meta.serverSlug,

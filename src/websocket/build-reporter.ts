@@ -1,0 +1,133 @@
+/**
+ * WHERE A BUILD'S PROGRESS GOES — the seam under the build pipeline's output.
+ *
+ * WHY THIS EXISTS. `src/server/routes/build.ts` reports everything a build does
+ * through a `WebSocketServer`: 14 distinct methods across 92 call sites
+ * (`thinking` ×32, `emitToRoom` ×32, `buildFailed` ×10, …), and six other files
+ * call `emitToRoom`. That is not a detail of transport — it is the product's
+ * most visible feature, the live commentary a user watches. But it was welded
+ * to Socket.IO, which means the build loop could only ever run inside the HTTP
+ * server, with a browser on the other end.
+ *
+ * Same shape as `src/preview/sandbox-driver.ts` (2026-12-16) and for the same
+ * reason: the loop should name WHAT happened, and something else should decide
+ * WHERE that lands. A terminal is then a second reporter, not a second loop.
+ *
+ * IMPORT SAFETY IS THE POINT OF A SEPARATE MODULE. `server.ts` imports
+ * socket.io, the Redis adapter, config and every handler, so importing it
+ * outside the server process is the bite-#9 hazard. This file imports nothing
+ * at runtime — the five event types below are `import type`, erased by the
+ * compiler — so a CLI, a test or any other surface can depend on the contract
+ * without pulling the transport in behind it.
+ *
+ * NULLABLE ON PURPOSE. `buildReporter()` returns `BuildReporter | null`, which
+ * looks like laziness and is not: `build.ts`'s existing helper already returns
+ * null when no server is up, and all 92 of its calls are written `server?.x()`.
+ * Making this non-null would turn one "no server, nothing emitted" log line into
+ * 92 of them. The nullability is the existing, working contract; this module
+ * preserves it rather than improving it into a worse place.
+ */
+
+import type {
+  AgentStartEvent,
+  BuildFailedEvent,
+  FileUpdateEvent,
+  PhaseCompleteEvent,
+  ProgressEvent,
+} from "./types.js";
+
+/**
+ * Everything the build pipeline says about itself.
+ *
+ * The member list is not a design — it was MEASURED, by counting what
+ * `build.ts` actually calls. Adding a method here because it might be useful
+ * would be the wrong direction: the interface exists to be implemented a second
+ * time, so every member is a thing a terminal, a log file or a test double has
+ * to answer for.
+ *
+ * `WebSocketServer` satisfies this structurally and is declared as doing so, so
+ * the compiler fails the day a signature here drifts from the one the socket
+ * implementation has.
+ */
+export interface BuildReporter {
+  /**
+   * The primitive the other thirteen are built on in the socket
+   * implementation, and the one six other files call directly (`dispatcher.ts`,
+   * `tools.ts`, `tools/ask-user.ts`, `tools/self-tools.ts`, `tools/shell.ts`).
+   * `room` is the sessionId for every build event.
+   */
+  emitToRoom(room: string, event: string, data: Record<string, unknown>): void;
+
+  /** The model's prose. `internal: true` marks a line the user must not see. */
+  thinking(sessionId: string, data: { text: string; sessionId: string; internal?: boolean }): void;
+
+  fileWrite(sessionId: string, data: { path: string; isBackend: boolean; sessionId: string }): void;
+  fileUpdate(sessionId: string, event: FileUpdateEvent): void;
+  agentStart(sessionId: string, event: AgentStartEvent): void;
+  progress(sessionId: string, event: ProgressEvent): void;
+  phaseComplete(sessionId: string, event: PhaseCompleteEvent): void;
+
+  backendReady(
+    sessionId: string,
+    data: {
+      sessionId: string;
+      files: Record<string, string>;
+      backendFileCount: number;
+      note: string;
+    },
+  ): void;
+
+  buildComplete(
+    sessionId: string,
+    data: {
+      sessionId: string;
+      files: Record<string, string>;
+      backendFiles: Record<string, string>;
+      backendFileCount: number;
+      previewUrl: string | null;
+      totalFiles: number;
+      summary?: string;
+      hint?: string;
+    },
+  ): void;
+
+  buildFailed(sessionId: string, event: BuildFailedEvent): void;
+  buildCancelled(sessionId: string): void;
+
+  /** `timeoutMs` is the budget the client must honour — see bite #29. */
+  emitPreviewLoading(sessionId: string, data: { sessionId: string; timeoutMs?: number }): void;
+  emitPreviewUrl(sessionId: string, data: { sessionId: string; url: string }): void;
+  emitPreviewError(sessionId: string, data: { sessionId: string; message: string }): void;
+}
+
+let activeReporter: BuildReporter | null = null;
+
+/**
+ * Installs the reporter every build event goes to, and returns a function that
+ * puts back whatever was there before.
+ *
+ * `createWebSocketServer` calls this at the same statement that assigns the
+ * singleton, so the HTTP server registers itself and nothing has to remember
+ * to. `buildReporterRegistration` below is the case that fails if that pairing
+ * is ever split — a registration that happens "somewhere else, probably" is the
+ * half-implementation this codebase keeps paying for.
+ */
+export function setBuildReporter(reporter: BuildReporter | null): () => void {
+  const previous = activeReporter;
+  activeReporter = reporter;
+  return () => {
+    activeReporter = previous;
+  };
+}
+
+/**
+ * The reporter in force, or null when nothing has registered one.
+ *
+ * Null is a real answer and the callers are written for it (`server?.x()`). It
+ * means "nobody is listening", not "something went wrong": a build run with no
+ * surface attached still builds, it just says nothing — which is the behaviour
+ * `build.ts` has had all along.
+ */
+export function buildReporter(): BuildReporter | null {
+  return activeReporter;
+}

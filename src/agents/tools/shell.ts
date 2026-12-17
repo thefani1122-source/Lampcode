@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { runShellCommand } from "../../preview/e2b-service.js";
 import { classifyShellCommand, redactShellOutput } from "../../verify/shell-policy.js";
 import { createPendingApproval, resolveApproval, APPROVAL_TIMEOUT_MS } from "../pending-approvals.js";
-import { getWebSocketServer } from "../../websocket/server.js";
+import { buildReporter } from "../../websocket/build-reporter.js";
 import { logger } from "../../server/logger.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
@@ -53,7 +53,7 @@ export const shellHandler: ToolHandler = async (
     const pending = createPendingApproval(toolCallId, sessionId);
     let asked = false;
     try {
-      getWebSocketServer().emitToRoom(sessionId, "build:write_action_approval_required", {
+      buildReporter()?.emitToRoom(sessionId, "build:write_action_approval_required", {
         toolCallId,
         serverSlug: "sandbox",
         toolName: "shell",
@@ -85,7 +85,7 @@ export const shellHandler: ToolHandler = async (
     if (!approved) {
       if (ctx.writeDenied) ctx.writeDenied.value = true;
       try {
-        getWebSocketServer().emitToRoom(sessionId, "build:write_action_denied", {
+        buildReporter()?.emitToRoom(sessionId, "build:write_action_denied", {
           toolCallId, toolName: "shell", serverSlug: "sandbox", sessionId,
         });
       } catch { /* ws unavailable */ }

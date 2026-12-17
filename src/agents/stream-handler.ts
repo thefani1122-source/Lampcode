@@ -1,6 +1,11 @@
 import { writeFile, mkdir } from "node:fs/promises"
 import { dirname } from "node:path"
-import type { WebSocketServer } from "../websocket/server.js"
+// Narrowed 2026-12-17 from `WebSocketServer` to `BuildReporter`. This module
+// uses exactly one member of it (`emitToRoom`, below), so asking for the whole
+// socket server was asking for 38 methods it never calls — and, worse, tying a
+// stream handler that is pure output to socket.io. Nullable because a terminal
+// surface or a headless run has no reporter at all and must still stream.
+import type { BuildReporter } from "../websocket/build-reporter.js"
 import type { StreamChunk } from "./model-gateway.js"
 import type { UsageCategory } from "../db/schema.js"
 import { parseFilesFromContent } from "./file-parser.js"
@@ -59,7 +64,7 @@ export async function handleAgentStream(
     agentType: string
     taskId: string
     outputPath: string
-    wsServer: WebSocketServer
+    wsServer: BuildReporter | null
     /** Which dispatch this is, billing's own label for it. Deliberately
      *  REQUIRED rather than optional: narration is decided from it (see
      *  NARRATING_USAGE_CATEGORIES below), and an absent value would be a
@@ -95,7 +100,7 @@ export async function handleAgentStream(
   // All build: events go to the BARE sessionId room so the frontend receives
   // them after: socket.emit('join', sessionId)  →  socket.join(sessionId)
   const emit = (event: string, data: Record<string, unknown>): void =>
-    wsServer.emitToRoom(sessionId, event, data)
+    wsServer?.emitToRoom(sessionId, event, data)
 
   /**
    * Passes that produce structured data for the system, not reasoning a person

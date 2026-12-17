@@ -1,5 +1,5 @@
 import { createPendingAnswer, resolveAnswer, ANSWER_TIMEOUT_MS } from "../pending-answers.js";
-import { getWebSocketServer } from "../../websocket/server.js";
+import { buildReporter } from "../../websocket/build-reporter.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
 export const askUserHandler: ToolHandler = async (args: Record<string, unknown>, ctx: ToolExecutionContext) => {
@@ -26,7 +26,7 @@ export const askUserHandler: ToolHandler = async (args: Record<string, unknown>,
 
     const pending = createPendingAnswer(toolCallId, sessionId);
     try {
-      getWebSocketServer().emitToRoom(sessionId, "build:question_asked", {
+      buildReporter()?.emitToRoom(sessionId, "build:question_asked", {
         toolCallId,
         question,
         options,

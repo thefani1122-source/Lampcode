@@ -31,7 +31,7 @@ import {
   type ToolManifest,
 } from "../tool-manifest.js";
 import { createPendingApproval, resolveApproval, APPROVAL_TIMEOUT_MS } from "../pending-approvals.js";
-import { getWebSocketServer } from "../../websocket/server.js";
+import { buildReporter } from "../../websocket/build-reporter.js";
 import { logger } from "../../server/logger.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
@@ -180,7 +180,7 @@ async function askApproval(
   const pending = createPendingApproval(toolCallId, sessionId);
   let asked = false;
   try {
-    getWebSocketServer().emitToRoom(sessionId, "build:write_action_approval_required", {
+    buildReporter()?.emitToRoom(sessionId, "build:write_action_approval_required", {
       toolCallId,
       serverSlug: "sandbox",
       toolName,
@@ -210,7 +210,7 @@ async function askApproval(
   if (!approved) {
     if (ctx.writeDenied) ctx.writeDenied.value = true;
     try {
-      getWebSocketServer().emitToRoom(sessionId, "build:write_action_denied", {
+      buildReporter()?.emitToRoom(sessionId, "build:write_action_denied", {
         toolCallId, toolName, serverSlug: "sandbox", sessionId,
       });
     } catch { /* ws unavailable */ }

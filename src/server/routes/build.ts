@@ -47,7 +47,7 @@ import {
   extractBuildSummary,
   type ParsedFile,
 } from "../../agents/file-parser.js";
-import { getWebSocketServer } from "../../websocket/server.js";
+import { buildReporter, type BuildReporter } from "../../websocket/build-reporter.js";
 import { logger } from "../logger.js";
 import { assertHasBudget, getUserPlan } from "../../build/credits.js";
 import { isAdmin } from "../../auth/admin.js";
@@ -261,13 +261,22 @@ export async function failRunningBuildsOnShutdown(): Promise<void> {
 
 // ── WS helper — never throws ──────────────────────────────────────────────────
 
-function ws() {
-  try {
-    return getWebSocketServer();
-  } catch (err) {
-    logger.error({ err }, "WebSocketServer not initialised — build events will not be emitted");
-    return null;
-  }
+/**
+ * Where this build's progress goes.
+ *
+ * Until 2026-12-17 this reached for `getWebSocketServer()` directly, so the
+ * build loop could only ever run inside the HTTP server with a browser on the
+ * other end. It now asks the registry in `websocket/build-reporter.ts`, which
+ * the socket server registers itself with and which a terminal surface can
+ * register a different implementation with. All 92 call sites below are
+ * written `server?.x()` already, so this swap changes nothing about them —
+ * which is the whole point of putting the seam here rather than in them.
+ *
+ * Null still means "nobody is listening", and a build with nobody listening
+ * still builds. That was already true; it is now true deliberately.
+ */
+function ws(): BuildReporter | null {
+  return buildReporter();
 }
 
 // ── Preview-sandbox outer deadline ──────────────────────────────────────────────
