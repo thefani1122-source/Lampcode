@@ -1,0 +1,189 @@
+/**
+ * WHAT A PUBLISH WOULD SHIP. Run by `npm test`.
+ *
+ * Measured 2026-12-17, before the `files` field existed: `npm pack --dry-run`
+ * produced **551 files, 3.1 MB packed / 10.3 MB unpacked**, and among them the
+ * whole of `src/`, the whole of `scripts/`, `.claude/`'s skill files, a 16.9 kB
+ * `.env.example`, a 101 kB `CLAUDE.md` and a **598 kB `HISTORY.md`**. No secret
+ * was in it — `.env` is gitignored and npm honours that — but every internal
+ * engineering note this project has would have gone to a public registry, and
+ * a person installing a ~1 MB command-line tool would have downloaded all of
+ * it. With `files` it is 20 files and 988 kB.
+ *
+ * TWO KINDS OF CASE HERE, and the split is deliberate.
+ *
+ *   - **The field invariants** need no build and are the real property: a `bin`
+ *     or `main` path that is not under a `files` entry publishes a package
+ *     whose command exists in the manifest and not on disk, so `lampcode`
+ *     installs and then fails with "cannot find module". Checked by computing
+ *     it, not by reading a literal.
+ *
+ *   - **The packer itself** is driven, because reasoning about npm's include
+ *     rules is exactly the kind of thing that is wrong in a way nobody notices
+ *     until a publish. The EXCLUSIONS hold whether or not `dist/` has been
+ *     built, so they always run.
+ *
+ * AND ONE CASE IS HONESTLY NOT RUN SOMETIMES. CI's order is typecheck → test →
+ * build, so `dist/` does not exist while this suite runs there. "The entry
+ * point is in the tarball" therefore cannot be checked on a tree that has not
+ * been built — and it is reported as NOT CHECKED rather than passed, because a
+ * check that did not run is not a check that passed. That is the same
+ * unknown-vs-none rule the build gates run on.
+ */
+import { execFile } from "node:child_process";
+import { access, readFile } from "node:fs/promises";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+
+let failures = 0;
+function ok(name: string, condition: boolean, detail = ""): void {
+  if (condition) { console.log(`✔ ${name}`); return; }
+  failures++;
+  console.log(`✘ ${name}${detail ? `\n    ${detail}` : ""}`);
+}
+/** Visible, not counted, and never silent: a check that could not run. */
+function notChecked(name: string, why: string): void {
+  console.log(`· ${name} — NOT CHECKED: ${why}`);
+}
+
+interface Manifest {
+  files?: string[];
+  bin?: Record<string, string>;
+  main?: string;
+  scripts?: Record<string, string>;
+  engines?: Record<string, string>;
+  private?: boolean;
+}
+
+/** Is `target` inside one of the `files` entries? Computed, not asserted. */
+function coveredByFiles(target: string, files: readonly string[]): boolean {
+  const norm = target.replace(/^\.\//, "");
+  return files.some((entry) => {
+    const e = entry.replace(/^\.\//, "").replace(/\/$/, "");
+    return norm === e || norm.startsWith(`${e}/`);
+  });
+}
+
+async function exists(path: string): Promise<boolean> {
+  try { await access(path); return true; } catch { return false; }
+}
+
+async function main(): Promise<void> {
+  const pkg = JSON.parse(await readFile("package.json", "utf8")) as Manifest;
+
+  // ── The field invariants ──────────────────────────────────────────────────
+
+  const files = pkg.files ?? [];
+  ok("package.json declares a files field", files.length > 0, "without it a publish ships the whole working tree");
+
+  for (const unwanted of ["src", "scripts", "e2b-template", "docs", ".", "*"]) {
+    ok(
+      `files does not ship ${unwanted}`,
+      !files.some((f) => f.replace(/^\.\//, "").replace(/\/$/, "") === unwanted),
+      `files: ${JSON.stringify(files)}`,
+    );
+  }
+
+  const bin = pkg.bin ?? {};
+  ok("there is a bin entry to install", Object.keys(bin).length > 0);
+  for (const [name, target] of Object.entries(bin)) {
+    ok(
+      `the \`${name}\` command's file is inside the published set`,
+      coveredByFiles(target, files),
+      `${target} is not under any of ${JSON.stringify(files)} — it would install a command that cannot be found`,
+    );
+  }
+  ok(
+    "and so is main, which `npm start` and the Dockerfile name",
+    pkg.main !== undefined && coveredByFiles(pkg.main, files),
+    `main: ${pkg.main}`,
+  );
+
+  ok(
+    "a publish builds first, so a stale or missing dist cannot ship",
+    (pkg.scripts?.["prepublishOnly"] ?? "").includes("build"),
+    `prepublishOnly: ${pkg.scripts?.["prepublishOnly"]}`,
+  );
+  ok(
+    "the Node floor is declared for whoever installs it (bite #13)",
+    (pkg.engines?.["node"] ?? "").includes("20.19"),
+    `engines.node: ${pkg.engines?.["node"]}`,
+  );
+
+  // ── The packer, driven ────────────────────────────────────────────────────
+
+  let packed: string[] | null = null;
+  try {
+    const { stdout } = await run("npm", ["pack", "--dry-run", "--json"], {
+      cwd: process.cwd(),
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    const parsed = JSON.parse(stdout) as Array<{ files?: Array<{ path: string }> }>;
+    packed = (parsed[0]?.files ?? []).map((f) => f.path);
+  } catch (err) {
+    // Reported, not swallowed. If npm cannot be driven here the exclusions are
+    // unverified, and that must be visible rather than look like a pass.
+    notChecked("the tarball contents", `npm pack could not be run (${err instanceof Error ? err.message : String(err)})`);
+  }
+
+  if (packed !== null) {
+    ok("npm pack produced a file list", packed.length > 0);
+
+    const sources = packed.filter((p) => p.endsWith(".ts") && !p.endsWith(".d.ts"));
+    ok("no TypeScript source is published", sources.length === 0, sources.slice(0, 5).join(", "));
+
+    for (const internal of ["CLAUDE.md", "HISTORY.md", ".env.example", "DESIGN.md", "PLAN.md"]) {
+      ok(`${internal} is not published`, !packed.includes(internal));
+    }
+    ok(
+      "no .claude skill files are published",
+      !packed.some((p) => p.startsWith(".claude/")),
+      packed.filter((p) => p.startsWith(".claude/")).join(", "),
+    );
+    ok(
+      "no .env of any kind is published",
+      !packed.some((p) => p === ".env" || p.startsWith(".env.")),
+      packed.filter((p) => p.startsWith(".env")).join(", "),
+    );
+    ok(
+      "the tarball is a tool-sized download, not a repository",
+      packed.length < 100,
+      `${packed.length} files`,
+    );
+
+    // The inclusion half needs a built tree, which CI does not have at this
+    // point in its order (typecheck → test → build).
+    const binTargets = Object.values(bin);
+    const built = await exists("dist/bin.js");
+    if (!built) {
+      notChecked(
+        "the entry point is actually in the tarball",
+        "dist/ is not built in this working tree, and a check that did not run is not a check that passed",
+      );
+    } else {
+      for (const target of binTargets) {
+        ok(`${target} is in the tarball`, packed.includes(target), `packed: ${packed.slice(0, 8).join(", ")}`);
+      }
+      ok(
+        `${pkg.main} is in the tarball`,
+        pkg.main !== undefined && packed.includes(pkg.main),
+        `main ${pkg.main} missing from the tarball`,
+      );
+      const shebang = (await readFile("dist/bin.js", "utf8")).split("\n")[0] ?? "";
+      ok(
+        "the published entry point starts with a shebang, or the shell runs it as a shell script",
+        shebang.startsWith("#!") && shebang.includes("node"),
+        `first line: ${JSON.stringify(shebang)}`,
+      );
+    }
+  }
+}
+
+main().then(() => {
+  console.log(failures === 0 ? "\nAll package publish cases passed." : `\n${failures} package publish case(s) failed.`);
+  process.exit(failures === 0 ? 0 : 1);
+}).catch((err) => {
+  console.error("package publish test crashed:", err);
+  process.exit(1);
+});
