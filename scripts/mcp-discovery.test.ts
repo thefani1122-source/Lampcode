@@ -27,6 +27,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 
+import { logger } from "../src/server/logger.js";
 import { classifyMcpServers } from "../src/agents/mcp-tool-classifier.js";
 import type { ActiveMcpServer } from "../src/server/routes/integrations.js";
 
@@ -38,6 +39,15 @@ function ok(name: string, condition: boolean, detail = ""): void {
 }
 
 const TOKEN = "discovery-test-token";
+/**
+ * Delay applied to every `tools/list` reply, switched on only for the
+ * parallelism case. Without it that case cannot fail: the pass duration is
+ * measured INSIDE classifyMcpServers and compared against the wall clock of
+ * the same call, so a serial pass is trivially <= its own elapsed time. A
+ * canary that made discovery serial produced zero reds until this existed
+ * (bite 27 — when a case will not go red, suspect the case).
+ */
+let listDelayMs = 0;
 /** Every JSON-RPC method each server was asked for, in order. */
 const seen = new Map<string, string[]>();
 
@@ -68,7 +78,9 @@ function makeServer(slug: string, tools: Array<Record<string, unknown>>) {
               serverInfo: { name: slug, version: "1" },
             }
           : msg.method === "tools/list"
-            ? { tools }
+            ? await new Promise<{ tools: typeof tools }>((r) =>
+                setTimeout(() => r({ tools }), listDelayMs),
+              )
             : null;
       send(res, 200, { jsonrpc: "2.0", id: msg.id, result });
     })().catch(() => send(res, 500));
@@ -146,9 +158,12 @@ async function main(): Promise<void> {
       { slug: "beta", url: betaUrl, authToken: TOKEN, authHeaders: {} },
     ] as unknown as ActiveMcpServer[];
     const before = { ...handshakes("alpha") };
-    const bothAt = Date.now();
+    // Each server now holds its tools/list for a known time, so a serial pass
+    // costs twice what a parallel one does and the next case can tell them
+    // apart. 300ms is well clear of scheduling noise either way.
+    listDelayMs = 300;
     const both = await classifyMcpServers(two, fetch);
-    const bothMs = Date.now() - bothAt;
+    listDelayMs = 0;
     ok("each server is handshaken once per pass, not once per tool",
       handshakes("alpha").initialize === before.initialize + 1
         && handshakes("beta").initialize === 1,
@@ -156,8 +171,43 @@ async function main(): Promise<void> {
     ok("the summary counts both servers and all their tools",
       both.discovery.servers === 2 && both.discovery.tools === 3,
       JSON.stringify(both.discovery));
-    ok("the pass duration is the slowest server, not the sum — they run in parallel",
-      both.discovery.durationMs <= bothMs + 50, `${both.discovery.durationMs} vs ${bothMs}`);
+    ok("the delay was really served, so the next case is measuring something",
+      both.discovery.durationMs >= 250,
+      `${both.discovery.durationMs}ms — under one server's 300ms hold, so the mock did not wait`);
+    ok("two servers cost ONE hold, not two — the pass is parallel",
+      both.discovery.durationMs < 550,
+      `${both.discovery.durationMs}ms against two 300ms holds: a serial pass costs ~600ms, a parallel one ~300ms`);
+
+    // ── 4b. THE SUMMARY IS ACTUALLY EMITTED ──────────────────────────────
+    // The whole "a cache saves nothing" argument rests on the cost being
+    // observable in production instead of argued from here. That is one
+    // logger.info call, and nothing asserted it existed — deleting it would
+    // have been silent. Intercepted rather than source-matched, because a
+    // logging line is exactly the kind a comment can satisfy (bite 27).
+    const logged: Array<{ obj: unknown; msg: unknown }> = [];
+    const realInfo = logger.info.bind(logger);
+    (logger as unknown as { info: unknown }).info = (obj: unknown, msg?: unknown) => {
+      logged.push({ obj, msg });
+      return undefined;
+    };
+    let emitted: Record<string, unknown> | undefined;
+    try {
+      await classifyMcpServers(one, fetch);
+    } finally {
+      (logger as unknown as { info: unknown }).info = realInfo;
+    }
+    const pass = logged.find((l) => String(l.msg).includes("discovery pass"));
+    emitted = pass?.obj as Record<string, unknown> | undefined;
+    ok("the pass is logged, so the cost is observable in production",
+      pass !== undefined,
+      `${logged.length} info line(s), none naming the discovery pass`);
+    ok("and the log carries the counts, not just a message",
+      typeof emitted?.["tools"] === "number" && typeof emitted?.["allowed"] === "number"
+        && typeof emitted?.["durationMs"] === "number",
+      JSON.stringify(emitted));
+    ok("and names which servers the pass covered",
+      Array.isArray(emitted?.["servers"]) && (emitted?.["servers"] as string[]).includes("alpha"),
+      `${JSON.stringify(emitted?.["servers"])} — a count alone cannot be traced to a server`);
 
     // ── 5. a server that cannot be reached is counted, not hidden ────────
     const broken = [
@@ -221,8 +271,13 @@ async function main(): Promise<void> {
 
   // ── 7. the decision is written down where the code is ──────────────────
   const classifier = await readFile("src/agents/mcp-tool-classifier.ts", "utf8");
+  // Anchored to the section HEADER, not to the phrase anywhere in the file:
+  // a doc comment elsewhere says `See "Why discovery is NOT cached" above`, and
+  // a loose match let that cross-reference stand in for the block after a canary
+  // deleted it. A pointer to a block that is gone is not a recorded decision.
   ok("the classifier records WHY discovery is not cached",
-    /Why discovery is NOT cached/.test(classifier));
+    /^\/\/ ── Why discovery is NOT cached/m.test(classifier),
+    "the section header is gone — a cross-reference to it is not the decision");
   ok("and names the measurement rather than asserting a conclusion",
     /exactly ONE of them/.test(classifier) && /not once per round/.test(classifier));
   ok("and names the authorisation risk a cache would create",
