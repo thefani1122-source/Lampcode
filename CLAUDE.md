@@ -821,6 +821,27 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     one `logger.info` the whole "the cost is observable" argument rests on, which could have
     been deleted in silence. **Ask of every case: what single edit makes this red?** If the
     answer is "none", it is documentation wearing a tick.
+
+    **Four more again, same day, from the terminal surface's own suites.** A value has
+    **two routes out** and a leak case covered one: the "no secret is printed" case put the
+    secrets only in a resolved config, so a leak written `apply.get(name)` went red while one
+    written `process.env[name]` escaped — the secrets go in BOTH now, for the length of the
+    case. **File position stopped proving execution order** the moment the functions were
+    extracted: `src.indexOf("probeToolchain(…)")` found a DIFFERENT command's call, defined
+    earlier in the file, so the assertion passed on any ordering — scope the slice to the
+    function, or scan every call site. A canary that removed a per-step deadline produced a
+    **HANG rather than a red**, which the project rules call worse than a red, so the hang
+    case races its own call against a 3 s sentinel. And under `tsx`, `process.emit("SIGINT")`
+    with no VISIBLE listener reaches tsx's own hidden handler in `preflight.cjs`, which calls
+    `process.exit(130)` and takes the suite with it — `listenerCount` cannot see it, so a
+    synthetic signal needs a sentinel listener of its own, which also closes the vacuity hole
+    where `called === 0` passes because the emit did nothing at all.
+
+    **And the canary procedure itself has a rule now, paid for twice in one day: COMMIT THE
+    FIX BEFORE CANARYING THE FILE IT LIVES IN.** `git checkout -- <file>` reverts to HEAD, so
+    it discards the uncommitted fix along with the canary. The first time, a three-state
+    manifest fix vanished and the next full run read 6 failures; the commit that was supposed
+    to carry it held only the tests.
 28. **A nudge is only as safe as the applicability check behind it — and a missing column may
     mean the feature shipped after the row.** Two halves of the same 2026-12-08 work.
 
@@ -1260,12 +1281,17 @@ script passes its entry on the command line, which **overrides**
 `["src/server/index.ts"]` and says so in a comment.
 
 Commands today: `lampcode doctor` (toolchain, identity, driver, records,
-preflight — and it deliberately does **not** create the record directory) and
-`lampcode build "<prompt>"`. Value flags `--dir`, `--driver local|e2b`,
-`--store`; boolean flags `--color` / `--no-color`, `--yes`, `--help`/`-h`,
-`--version`/`-v`. An unknown flag is a REFUSAL naming it, never an ignore, and
-a value flag followed by another flag is refused rather than swallowing it —
-`--dir --driver local` would otherwise set the directory to `"--driver"`.
+configuration, preflight — and it deliberately does **not** create the record
+directory), `lampcode build "<prompt>"`, `lampcode config` (what was resolved
+and from where) and `lampcode session` (the interactive loop). **Bare
+`lampcode` is `session`, not `help`** — a coding agent you have to pass a
+prompt to on every turn is a different product from one you talk to, and
+`--help`/`-h` still wins over everything. Value flags `--dir`,
+`--driver local|e2b`, `--store`; boolean flags `--color` / `--no-color`,
+`--yes`, `--help`/`-h`, `--version`/`-v`. An unknown flag is a REFUSAL naming
+it, never an ignore, and a value flag followed by another flag is refused
+rather than swallowing it — `--dir --driver local` would otherwise set the
+directory to `"--driver"`.
 
 **Driver selection is fail-closed.** Absent, empty or whitespace gives `e2b`;
 anything else **throws** `UnknownDriverError` naming the value and where it
@@ -1280,12 +1306,79 @@ have different remedies. Versions are compared numerically — `"20.9.0" >
 "20.19.0"` is true as strings, which is the floor check failing open.
 `installDependencies` requires exit 0 **and** `node_modules` on disk.
 
+**A terminal reads its settings from three places, and a value is never
+printed back.** `src/cli/config.ts` resolves shell environment > `<project>/.env`
+> `~/.lampcode/config.json`, filling only names that are ABSENT — where absent
+includes empty and whitespace, because bite 30's rule has to hold in both
+directions or a `.env` silently loses to an empty shell variable. The `.env`
+parser works LINE BY LINE (bite 27): it accepts `export KEY=value`, splits at
+the FIRST `=`, strips matching quotes, does **no** interpolation, and
+deliberately does **not** strip an inline `#` — a value containing one is kept
+whole, because truncating it yields a credential that is present and does not
+authenticate, which is bite 36's `anonKey: ""` in another costume. A malformed
+line is REPORTED with its number, never dropped, and a file that exists but
+cannot be read is `damaged`, not `absent` (bite 25). `lampcode config` prints
+**names and sources only, never a value**, and there is deliberately **no
+`config set`**: a secret on a command line lands in shell history. Loose file
+permissions are WARNED about (`chmod 600 …`) and never enforced.
+
+**Ctrl-C answers, because the alternative is a billing VM left behind.**
+`src/cli/interrupt.ts` registers cleanup steps that run in REVERSE
+registration order, each with a REQUIRED `ifUnfinished` sentence — the field is
+not optional, so a step cannot be added without saying what the user must do
+by hand if it fails. The build registers two: mark the build interrupted in
+the store, and stop the sandbox. The e2b remedy names the real cost — *the
+sandbox may still be RUNNING AND BILLING until its own 30-minute idle timeout*
+— and the local one names `lsof -i :5173`. Every step is bounded twice (per
+step and in total); a step that hangs is reported `timed-out` **with** its
+remedy rather than holding the terminal. A second Ctrl-C exits at once, naming
+everything that may not have been stopped. Exit code is 130 (128 + SIGINT).
+
+**The session is where a second prompt is a second turn.** `src/cli/session.ts`
+holds the loop; identity is re-minted per turn (a new `sessionId`, the same
+`projectId`/`userId`), so follow-up edits land on the same project. Three
+properties are pinned because each one is money: an unrecognised `/command` is
+REFUSED and explicitly **not** sent as a build prompt (`/home/me/project look
+at this` must not become a paid build on a guess); a build that fails, or
+throws, keeps the session OPEN; and a non-TTY invocation is refused with exit
+2 rather than reading a prompt from a pipe. The banner says outright that a
+prompt is a real build that spends real money, and that Ctrl-C during a build
+ends the session.
+
+**The package ships `dist` and nothing else.** `npm pack --dry-run` before the
+`files` field: **551 files, 3.1 MB** — all of `src/`, `scripts/`, the skills,
+`.env.example`, and `HISTORY.md` at 597.9 kB. After: **20 files, 988 kB**.
+(`.env` itself was never in it — it is gitignored and npm honours that.)
+`scripts/package-publish.test.ts` does not hard-code the list: it COMPUTES
+that `bin` and `main` fall under a `files` entry, so moving either without
+moving the other goes red, and it drives the real `npm pack --dry-run --json`
+for the exclusions. Where `dist/` is absent it prints `· … NOT CHECKED`
+instead of passing quietly, because CI's order is typecheck → test → build.
+
+**An empty directory is where a new app STARTS, and the CLI used to refuse
+there.** `toolchain.ts`'s manifest probe has three states, not two:
+`absent` is reported with `·` and the sentence *"there is no package.json here
+yet, so this is a new project. A build starts one; it is not something to fix
+first"*; `unreadable` — present and unparsable — is a `✗` and the only one
+that blocks. `canBuild` tests `state !== "unreadable"`. The old two-state
+version made `lampcode build` exit 1 in exactly the directory the product is
+for, which the built-CLI smoke found and no unit case could, because two cases
+in `cli.test.ts` were themselves pinned to the bug (bite 35, again).
+
 **What is NOT done.** The build loop is still inside
 `src/server/routes/build.ts`, which imports `db` at line 14 for its 18
 out-of-loop accesses — measured 2026-12-17: importing that module costs
 **1,646 ms** and exits cleanly, so the CLI reaches `runFastBuild` through a
 dynamic import and pays that once. Extracting the loop out of the route file
 is the next structural step and has not been taken.
+
+Three more, named so nobody reports the surface as finished: **there is no
+desktop app at all** — no Electron, no Tauri, no installer, so "runs on the
+desktop" today means "runs in a terminal on the desktop". The package has
+**never been published to npm**, and `README.md` is 10 bytes, which is exactly
+what an npm package page would show. And **one real end-to-end terminal build
+has never been run** — it spends the owner's money, so it waits to be asked
+for.
 
 ## What makes this product different — and why it is currently invisible
 
@@ -1344,7 +1437,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # tsc --noEmit, src/ and scripts/
-npm test             # ~6,151 cases across 150 suites, costs nothing, needs no credentials
+npm test             # ~6,354 cases across 154 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

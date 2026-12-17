@@ -9698,3 +9698,227 @@ was closed.
   provider-aware; `check_page` naming in three user-visible labels; the
   `tanstack` template's absent `@/` alias (bite 21); and the eight npm audit
   advisories keeping CI's `audit` job red on `main`.
+
+---
+
+## 2026-12-17 (second pass) — the half that makes the terminal usable: config, Ctrl-C, a session, a package, and an empty directory
+
+The first pass of the day built the three seams and a CLI that could run one
+build from one command. The owner's verdict: *"apne acha work kia good but
+abhi kam kafi baki bhi hai ise poora krne me taki yeh local me claude code ki
+tran desktop ya terminal me ache se work kr sake"* — good work, but a lot is
+still missing before this works locally the way Claude Code does. Five things
+were missing, and each one is the difference between a demo and a tool.
+
+### 1. Configuration — `src/cli/config.ts`, 427 lines
+
+A browser user's credentials live in the server's environment. A terminal user
+has a shell, a project `.env` and a home directory, and the first pass read
+only the shell — so a developer with a perfectly good `.env` was told to export
+four variables by hand.
+
+Precedence is **shell env > `<project>/.env` > `~/.lampcode/config.json`**, and
+a name already in `process.env` is never overwritten. "Already in" means
+non-empty: an empty or whitespace value counts as ABSENT, which is bite 30's
+rule applied in the other direction — without it a `.env` silently loses to an
+empty shell variable, which is the mistake bite 30 was about.
+
+`parseEnvFile` works LINE BY LINE (bite 27's own rule about comment stripping,
+applied to parsing). It skips blanks and `#` lines, accepts `export KEY=value`,
+splits at the FIRST `=`, strips matching single or double quotes, and
+deliberately does **two** things that a naive parser gets wrong:
+
+* **No interpolation.** `$HOME` stays literal. A parser that expands it will
+  eventually expand half of a password.
+* **No inline comment stripping.** A value containing `#` is kept WHOLE. The
+  tempting version truncates at the `#` and yields a credential that is present
+  and does not authenticate — bite 36's `anonKey: ""` wearing another costume,
+  and the hardest class of bug to find because every check for "is it set?"
+  passes.
+
+A malformed line is reported with its line NUMBER, never dropped. A file that
+exists and cannot be read is `damaged`, which is a third state beside `read`
+and `absent` (bite 25): "there is no .env" and "your .env is unreadable" have
+different remedies.
+
+`describeConfig` prints **names and sources only — never a value.** And there
+is deliberately **no `config set` subcommand**: a secret typed on a command
+line lands in shell history, in `~/.bash_history`, in a backup, and in any
+screen recording of the terminal. Loose permissions are WARNED about (`mode &
+0o077`, remedy `chmod 600 <path>`) and never enforced — enforcing would mean
+changing a mode the user chose.
+
+**Canaries, 5 run.** (1) File beats shell → **6 reds**. (2) Print values
+instead of names → **1 red via `apply.get(name)`, 0 via `process.env[name]`**.
+That zero is the finding of the day: a value has TWO routes out of the process
+and the case covered one. The case now puts the secrets in the real
+`process.env` as well, for the length of the case, snapshotted and restored —
+re-canaried both routes, both red. (3) Read `damaged` as `absent` → 1 red.
+(4) Strip `#` comments → 1 red. (5) Load config after the preflight → 1 red.
+
+### 2. Ctrl-C — `src/cli/interrupt.ts`
+
+Without this, Ctrl-C during a build leaves an E2B sandbox running. E2B's own
+idle timeout is 30 minutes, and it bills the whole time.
+
+Cleanup steps run in REVERSE registration order and each carries a **required**
+`ifUnfinished` string — not optional, so a step cannot be added without saying
+what the user has to do by hand if it fails. The build registers two: record
+the build as interrupted in the store, and stop the sandbox. The e2b remedy
+names the cost outright (*"may still be RUNNING AND BILLING on E2B until its
+own 30-minute idle timeout; stop it from the E2B dashboard"*), the local one
+names `lsof -i :5173` and `:3001`.
+
+Every step is bounded twice — 10 s per step, 20 s in total — and a step that
+hangs is reported `timed-out` WITH its remedy rather than holding the terminal
+open. A second Ctrl-C exits immediately, listing every step that may not have
+run. Exit code 130 (128 + SIGINT). With no steps registered the report says
+*"Nothing had been started yet, so there was nothing to stop"* rather than
+printing an empty list.
+
+**Four errors worth keeping.**
+
+* `run().then<StepOutcome>(…)` does not type-check — the rejection handler is
+  not a `PromiseLike<never>`. It needs both parameters: `then<StepOutcome,
+  StepOutcome>`.
+* Two assertions compared `INTERRUPT_EXIT_CODE !== 1 && !== 2` — TS2367,
+  because the whole case compared literal types. Documentation wearing a tick.
+  **Deleted** rather than repaired; the behavioural "a real SIGINT exits 130"
+  case above it is the real property.
+* **The suite died mid-run with exit 130.** Traced with a `process.exit`
+  wrapper to `process.hiddenHandler` in `node_modules/tsx/dist/preflight.cjs`:
+  under `tsx`, a synthetic `process.emit("SIGINT")` with no VISIBLE listener
+  reaches tsx's own handler, which exits 130. `listenerCount` cannot see it.
+  Fixed with a sentinel listener around the emit — which also closes a vacuity
+  hole, since `called === 0` would otherwise pass when the emit did nothing.
+* **Canarying the per-step deadline out made the suite HANG, not go red.**
+  Green and never finishing is worse than a red (the project's own rule about
+  `&&`-joined suites). The hang case now races its own `stop()` against 3 s
+  with a `Symbol("stalled")` sentinel. Re-canaried → **3 reds**, suite
+  finishes, exit 1.
+
+**Canaries, 4 run.** Failed step reported done → 4 reds. No per-step deadline →
+hang, then (bounded) 3 reds. Billing sentence removed → 1 red. Cleanup
+registered before the route import → 1 red.
+
+### 3. The session — `src/cli/session.ts`
+
+One prompt per process is not a coding agent; it is a command. `runSession`
+gives the terminal a loop with `/help`, `/exit`, `/quit`, `/config`, `/doctor`
+and `/where`, mints a fresh `sessionId` per turn while keeping the same
+`projectId` and `userId`, and pauses/resumes readline around each build so the
+build's own output is not fighting the prompt.
+
+Three properties are pinned, each because it costs money or trust:
+
+* **An unrecognised `/command` is REFUSED and explicitly not sent as a build
+  prompt.** The case that proves it uses `/home/me/project look at this` — a
+  path, typed by someone who meant a path. Treating it as a prompt starts a
+  paid build on a guess.
+* **A failed build, and a thrown build, both keep the session OPEN.** A
+  one-shot command can exit on failure; a session that exits on failure is
+  useless exactly when the user most needs the next turn.
+* **A non-TTY invocation is refused, exit 2.** Driven through the real
+  `runCli`, with an explicit red if some future runner hands the suite a TTY,
+  so the case cannot pass vacuously.
+
+`exitCode` is always 0: it reports the SESSION, not the last build.
+
+**Canaries, 3 run.** Unknown command becomes a prompt → **6 reds**. A failed
+build ends the session → **6 reds**. Non-TTY refusal removed → 2 reds.
+
+### 4. Packaging — `files`, `prepublishOnly`, `scripts/package-publish.test.ts`
+
+Measured with `npm pack --dry-run --json`:
+
+| | files | packed | unpacked |
+|---|---|---|---|
+| before `"files"` | **551** | 3.1 MB | 10.3 MB |
+| after `"files": ["dist"]` | **20** | 988.3 kB | 3.7 MB |
+
+The 551 included all of `src/`, all of `scripts/`, `.claude/skills/*`,
+`.env.example` (16.9 kB), `CLAUDE.md` (101.4 kB) and **`HISTORY.md` at
+597.9 kB** — i.e. this file, the internal reasoning of the whole product,
+shipped to anyone who ran `npm install lampcode`. `.env` itself was never
+included: it is gitignored and npm honours that.
+
+The test does not hard-code the list. `coveredByFiles` COMPUTES that `bin` and
+`main` fall under a `files` entry, so moving either without the other goes red;
+`prepublishOnly` and the engines floor are asserted; then the real
+`npm pack --dry-run --json` is driven for the exclusions. Where `dist/` is
+absent it prints `· … NOT CHECKED: …` rather than passing quietly, because
+CI's order is typecheck → **test** → build, so the suite normally runs before
+`dist/` exists. Verified both ways: with `dist/bin.js` hidden the NOT CHECKED
+line printed and the suite still passed.
+
+**Canaries, 2 run.** Remove `files` → **12 reds**. Point `bin` outside `files`
+→ 2 reds.
+
+### 5. The bug the smoke test found: a build refused in an empty directory
+
+With everything above built, the built CLI was run in a temp directory with a
+`.env`. Four results, three good:
+
+* `--help` names the session. ✓
+* `config` reports *"project .env … 4 value(s) used"*, all four names
+  `from project-env`, and **0 occurrences** of the secret
+  `sk-smoke-secret-abc#def` anywhere in the output — which also proves the `#`
+  is kept whole. ✓
+* Bare `lampcode < /dev/null` → the non-TTY refusal, exit 2. ✓
+* `doctor --driver local` → *"Model configuration looks complete for provider
+  mode openai"* and **exit 1**. ✗
+
+That exit 1 was the find. `canBuild` required `packageJson.present`, so
+`lampcode build` **refused in an empty directory** — which is where a new app
+starts, and the primary use case of the entire product. A browser build never
+hits it because the template supplies a manifest; a terminal build hits it
+first thing.
+
+`packageJson` now has three states. `absent` → `·` and *"there is no
+package.json here yet, so this is a new project. A build starts one; it is not
+something to fix first."* `unreadable` (present, unparsable) → `✗` and *"is
+here but could not be read: …"*, and it is the only state that blocks.
+`canBuild` tests `state !== "unreadable"`.
+
+Two things this cost, both instructive:
+
+* **`git checkout -- src/cli/toolchain.ts` after a canary wiped the
+  uncommitted fix.** The commit that was supposed to carry it held only the
+  tests, and the next full run read TYPECHECK=0 / **6 failures**. The rule,
+  now paid for twice in one day: **commit the fix before canarying the file it
+  lives in.**
+* **Two `cli.test.ts` cases went red on the CORRECT code** — "and the toolchain
+  report is what explains it" and "the toolchain refusal comes BEFORE the
+  credential one — cheap checks first". Both used *"no package.json"* as the
+  stand-in for *"this machine cannot build"*, which had just stopped being
+  true. They pinned the bug. The property worth keeping — cheap, local, certain
+  checks run first, so a machine that cannot build is never asked for a
+  credential it does not need yet — is unchanged; what changed is how the
+  toolchain is made to fail, which is now a present-but-unparsable manifest.
+  A **mirror case** was added beside it asserting that an empty directory gets
+  PAST the toolchain and stops at the credential instead, because without that
+  half the cheap way to pass the first case is to call everything a fault
+  again. Canaried by swapping the two blocks in `readyToBuild` → 2 reds.
+
+### Verification
+
+| check | result |
+|---|---|
+| `npm run typecheck` | **0** |
+| `npm test` | **exit 0, 6,354 ✔, 0 ✘**, reached `brain-snapshot.test.ts` |
+| `npm run build` | **0** — 21 files, `dist/index.js` 1,867,487 B, `dist/bin.js` 1,023 B |
+
+Fourteen canaries across the five pieces, plus the two restores above; every
+one produced at least one red once the holes in the cases themselves were
+closed.
+
+### Still not done, named rather than implied
+
+* **There is no desktop app** — no Electron, no Tauri, no installer. "Runs on
+  the desktop" today means "runs in a terminal on the desktop".
+* **Never published to npm.** `README.md` is 10 bytes, which is exactly what an
+  npm package page would show.
+* **One real end-to-end terminal build has never been run.** It spends the
+  owner's money, so it waits to be asked for.
+* The build loop is still inside `src/server/routes/build.ts`; extracting it is
+  the next structural step.
