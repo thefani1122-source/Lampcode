@@ -611,30 +611,45 @@ const SERVER_IMPORT_RE =
  * Validate that a file map is safe to load into Sandpack.
  * Returns the (possibly unmodified) files alongside any errors found.
  */
-export function validateSandpackFiles(files: Record<string, string>): {
+export function validateSandpackFiles(
+  files: Record<string, string>,
+  /**
+   * The entry point THIS build's framework actually has. Required, not
+   * defaulted: the hardcoded `src/App.tsx` it replaced is a React/Vite path,
+   * and `nextjs` — which is DEFAULT_BUILD_FRAMEWORK — has `app/page.tsx` and no
+   * `src/App.tsx` at all, so every Next.js build through here was told it was
+   * missing a file its framework does not use (bite 4, on the default
+   * framework). The caller already computes this as `expectedEntryPoint`.
+   */
+  entryPoint: string,
+): {
   valid: boolean;
   errors: string[];
   files: Record<string, string>;
 } {
   const errors: string[] = [];
 
-  if (!files["src/App.tsx"]) errors.push("Missing src/App.tsx");
-  // src/index.tsx is NOT asserted. Both templates write their own, so the only
-  // reason this ever passed was the parser injecting one — and with that gone
-  // (see the note in parseFilesFromContent) this would newly tell a user their
-  // intact project is missing a file the sandbox has had all along. That is
-  // the same falsehood build.ts's comment at the single call site already
-  // describes, which is why the call is skipped for every agentic build.
+  if (!files[entryPoint]) errors.push(`Missing ${entryPoint}`);
+  // `src/index.tsx` and `package.json` are NOT asserted, for the same reason:
+  // the template writes both, `BAKED_FILES` protects `package.json` from being
+  // overwritten at all, and a build that emits neither is CORRECT. Asserting
+  // them told a user their intact project was missing files the sandbox had had
+  // since the image was built — and a generated `package.json` is read only for
+  // its `dependencies` anyway. `src/index.tsx` was dropped on 2026-12-14 with a
+  // note saying the two beside it were "adjacent and still standing";
+  // `package.json` was the last of them, removed 2026-12-17 on the same
+  // evidence, which was true of it all along.
   //
-  // The two assertions left beside it are about template-owned files too, and
-  // are deliberately NOT touched here: nothing in this change affects what they
-  // report, and the call site they run from is already limited to non-agentic,
-  // non-fullstack, no-existing-code builds. They are named in HISTORY as
-  // adjacent and still standing.
-  if (!files["package.json"]) errors.push("Missing package.json");
+  // What stays is validation of what the model DID write, which is the only
+  // thing this function can honestly speak about.
 
-  if (files["src/App.tsx"] && !/export\s+default/.test(files["src/App.tsx"])) {
-    errors.push("src/App.tsx has no default export");
+  // TanStack routes export `const Route = createFileRoute(...)`, not a default,
+  // so demanding one there would be the same false claim in a new costume. The
+  // framework cannot currently run (selectTemplate("tanstack") throws), which is
+  // exactly why this is written down rather than discovered later.
+  const expectsDefaultExport = !entryPoint.startsWith("app/routes/");
+  if (expectsDefaultExport && files[entryPoint] && !/export\s+default/.test(files[entryPoint])) {
+    errors.push(`${entryPoint} has no default export`);
   }
 
   for (const [filePath, content] of Object.entries(files)) {

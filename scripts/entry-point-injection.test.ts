@@ -79,19 +79,56 @@ ok('a reply with no fences yields no files', parseFilesFromContent('I could not 
 
 const vNext = validateSandpackFiles({
   'src/App.tsx': 'export default function App() { return null }',
-  'package.json': '{}',
-})
+}, 'src/App.tsx')
 ok(
   'validateSandpackFiles no longer reports Missing src/index.tsx',
   !vNext.errors.some((e) => e.includes('src/index.tsx')),
 )
-ok('and a project with App.tsx and package.json now validates', vNext.valid)
-// Both directions: the two assertions beside it are template-owned too and were
-// deliberately left standing, so they must still fire.
+ok('and a React/Vite project with only its entry point validates', vNext.valid)
+
+// package.json joined src/index.tsx on 2026-12-17, on the evidence that was
+// always true of it: the template writes one and BAKED_FILES protects it, so a
+// build that emits none is CORRECT. The case that used to live here asserted
+// the opposite — it pinned the false claim, which is why it had to be rewritten
+// rather than repaired.
 ok(
-  'while the two assertions deliberately left in place still fire',
-  validateSandpackFiles({}).errors.includes('Missing src/App.tsx')
-  && validateSandpackFiles({}).errors.includes('Missing package.json'),
+  'and it no longer claims a template-owned package.json is missing',
+  !validateSandpackFiles({}, 'src/App.tsx').errors.some((e) => e.includes('package.json')),
+)
+
+// The entry point IS still demanded — this is the half that must not be lost,
+// because the cheap way to stop making false claims is to stop checking.
+ok(
+  'but a build with no entry point at all is still reported',
+  validateSandpackFiles({}, 'src/App.tsx').errors.includes('Missing src/App.tsx'),
+)
+ok(
+  'and an entry point with no default export is still reported',
+  validateSandpackFiles({ 'src/App.tsx': 'export function App() {}' }, 'src/App.tsx')
+    .errors.includes('src/App.tsx has no default export'),
+)
+
+// ── the entry point follows the FRAMEWORK, not a React/Vite literal ──────────
+// nextjs is DEFAULT_BUILD_FRAMEWORK and has app/page.tsx; it has no src/App.tsx
+// at all, so the old hardcoded assertion reported every Next.js build through
+// here as missing a file its framework does not use (bite 4).
+const vNextjs = validateSandpackFiles({
+  'app/page.tsx': 'export default function Page() { return null }',
+}, 'app/page.tsx')
+ok('a Next.js build is not asked for src/App.tsx', !vNextjs.errors.some((e) => e.includes('src/App.tsx')))
+ok('and a Next.js build with its own entry point validates', vNextjs.valid)
+ok(
+  'while a Next.js build with no page IS reported',
+  validateSandpackFiles({}, 'app/page.tsx').errors.includes('Missing app/page.tsx'),
+)
+// TanStack routes export `const Route`, never a default, so demanding one there
+// would be the same false claim in a new costume.
+ok(
+  'a TanStack route is not required to have a default export',
+  validateSandpackFiles(
+    { 'app/routes/index.tsx': 'export const Route = createFileRoute("/")({})' },
+    'app/routes/index.tsx',
+  ).valid,
 )
 
 // ── behaviour: the python gate no longer demands it either ──────────────────

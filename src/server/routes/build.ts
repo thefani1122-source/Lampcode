@@ -2977,18 +2977,20 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     // version of this: zero files written, and the user told
     // "Validation found issues: Missing src/App.tsx; Missing package.json"
     // about a project that was intact and rendering fine.
-    // Also skipped for agentic builds. It asks whether the model wrote
-    // index.tsx and package.json — but the template already owns both, and a
-    // harness build correctly writes only the files it actually needs. A build
-    // that produced one good App.tsx and rendered fine still reported
-    // "Missing src/index.tsx; Missing package.json". The harness's own
-    // check_page is a real render of the real page, which is a stronger check
-    // than this ever was.
+    // Also skipped for agentic builds. It used to ask whether the model wrote
+    // index.tsx and package.json — but the template owns both, and a harness
+    // build correctly writes only the files it actually needs. A build that
+    // produced one good App.tsx and rendered fine still reported
+    // "Missing src/index.tsx; Missing package.json". Both claims are gone now
+    // (2026-12-17), and what is left asks only about the entry point THIS
+    // framework has, which is why `expectedEntryPoint` is passed rather than a
+    // React/Vite path being assumed. The harness's own page sweep is a real
+    // render of the real page, which is a stronger check than this ever was.
     if (!isFullstackBuild && !hasExistingCode && !agenticBuild) {
       const fileRecord: Record<string, string> = Object.fromEntries(
         filesToWrite.map((f) => [f.path, f.code]),
       );
-      const { valid, errors } = validateSandpackFiles(fileRecord);
+      const { valid, errors } = validateSandpackFiles(fileRecord, expectedEntryPoint);
       if (!valid) {
         logger.warn({ sessionId, errors }, "Sandpack validation found issues in generated files");
         server?.emitToRoom(sessionId, "build:warning", {
