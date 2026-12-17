@@ -248,18 +248,26 @@ async function main(): Promise<void> {
     // ── 10. concurrent writes to one session do not lose an update ────────
     // Five of the operations are read-modify-write. Two racing on one file
     // would drop one of them silently.
-    await Promise.all([
-      store.setPreviewUrl("s7", "http://a"),
-      store.patchOutcome("s7", outcome("raced")),
-      store.finishQueryTurn("s7", { status: "success", usageUsd: 0.05 }),
-    ]);
-    {
+    // Wrapped, because an unserialised store does not merely lose a field —
+    // two writers choosing one temporary name make the loser's rename throw,
+    // and a throw here would hide every case after it. A crash is a FAILURE of
+    // this case, not the end of the run (the lesson from terminal-reporter's
+    // first canary, 2026-12-17).
+    try {
+      await Promise.all([
+        store.setPreviewUrl("s7", "http://a"),
+        store.patchOutcome("s7", outcome("raced")),
+        store.finishQueryTurn("s7", { status: "success", usageUsd: 0.05 }),
+      ]);
       const s = await readSessionFile(root, "s7");
       ok("three concurrent writes to one session all survive",
         s["previewUrl"] === "http://a"
           && (s["buildOutcome"] as Record<string, unknown>)["notes"] === "raced"
           && s["status"] === "success" && s["usageUsd"] === 0.05,
         JSON.stringify(s));
+    } catch (err) {
+      ok("three concurrent writes to one session all survive", false,
+        `a concurrent write threw: ${err instanceof Error ? err.message : String(err)}`);
     }
 
     // ── 11. it registers through the seam like any other store ────────────

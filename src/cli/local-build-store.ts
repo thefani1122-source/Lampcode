@@ -122,6 +122,18 @@ export function localStoreLimitations(root: string): readonly string[] {
  * loud rather than leaving the user to discover it.
  */
 const chains = new Map<string, Promise<unknown>>();
+
+/**
+ * Makes each temporary filename distinct.
+ *
+ * `pid` plus `Date.now()` is not enough: two writers reaching the same path
+ * inside one millisecond choose the SAME name, and the loser's rename fails
+ * with ENOENT because the winner has already moved that file away. Serialising
+ * the path prevents it today, so this is belt and braces — but the failure it
+ * guards against is an exception thrown from a write that LOOKED fine, which is
+ * the one outcome this store exists to never produce.
+ */
+let tmpCounter = 0;
 function serialised<T>(key: string, work: () => Promise<T>): Promise<T> {
   const previous = chains.get(key) ?? Promise.resolve();
   const next = previous.then(work, work);
@@ -148,7 +160,7 @@ export function createLocalBuildStore(options: LocalBuildStoreOptions): BuildSto
    */
   async function writeAtomic(path: string, value: unknown): Promise<void> {
     await mkdir(dirname(path), { recursive: true });
-    const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+    const tmp = `${path}.${process.pid}.${Date.now()}.${(tmpCounter += 1)}.tmp`;
     const handle = await open(tmp, "w");
     try {
       await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, "utf8");
