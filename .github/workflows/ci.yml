@@ -1,7 +1,7 @@
 # The repo's own gates, on every push and pull request.
 #
 # Both of these were runnable by hand and run by nothing. `tsc --noEmit` is the
-# main gate in this project and `npm test` is 440-odd cases that cost nothing
+# main gate in this project and `npm test` is thousands of cases that cost nothing
 # and need no credentials — but neither had ever blocked a merge, so the only
 # thing standing between a type error and production was somebody remembering.
 #
@@ -41,6 +41,12 @@ jobs:
       # Covers src/ and scripts/ (tsconfig.scripts.json).
       - name: Typecheck
         run: npm run typecheck
+
+      # Runs INSIDE `npm test` as well. It is also a step of its own because it
+      # is the one guard whose own registration it checks: deleting its line
+      # from the chain would silence it there, and this step would still fail.
+      - name: Every suite is registered
+        run: npx tsx scripts/test-registration.test.ts
 
       # The vitest-output parser, the planner's gating, project memory, the
       # classifier, pricing, MCP tool classification, the dead-code analyser,

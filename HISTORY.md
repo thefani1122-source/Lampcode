@@ -10463,3 +10463,178 @@ not whether the body is still there.
 running the project → 1 red. A second file slips into the exclude list → 1 red.
 `include` narrowed to a single file → 1 red. Something mentions the excluded
 file → 1 red, plus `tsc` 2 errors from the file joining the program.
+
+## 2026-12-18 — the third surface: a window, an engine over a pipe, and four canaries that did not fire
+
+The owner: *"ok start kare jo kam hai baki use aaj hi complete krna hai terminal desktop app
+and others"*, and then *"pehle defects fix kr lo phir desktop app start kr dena"*. The defects
+were in two of his own repositories and are at the end of this entry; the desktop app is the
+rest of it.
+
+### What was built, in the order it was built
+
+**Step 1 — one list of event names, not four.** `TerminalReporter` spelled each of the
+thirteen `BuildReporter` event names as a string literal, the socket server spelled them again,
+and `scripts/terminal-reporter.test.ts` spelled them a third and fourth time. Four copies of a
+published contract the frontend listens for. `REPORTER_EVENT_NAMES` in
+`src/websocket/build-reporter.ts` is now the one list, typed
+`as const satisfies Record<NamedReporterMethod, string>` so a new method cannot be added without
+a name and a missing name is a compile error rather than a silent gap. `emitToRoom` is excluded
+because its name is an argument. `WebSocketServer` was deliberately NOT edited: it also emits
+`build:error` from `buildFailed` for the web frontend, and folding that into a shared table
+would have been a behaviour change smuggled into a refactor.
+
+**Step 2 — `DesktopReporter`, the third reporter.** One private `emit` serialiser that all
+thirteen typed methods and `emitToRoom` delegate to, framing one JSON object per line.
+Properties that each cost a thought: `seq` is taken BEFORE `JSON.stringify` so a frame that
+fails to serialise leaves a visible GAP rather than a silent renumbering; a circular payload
+becomes a `problem` frame instead of an exception; a dead pipe — a closed window — is caught
+and deliberately does nothing; and the two file maps are SUMMARISED, with the true count and
+byte total and the paths, because file contents on the wire would make every frame unbounded.
+`thinking` forwards `internal: true` rather than filtering it, matching `TerminalReporter`'s
+stated reason: a dropped status line is how a working build looks hung.
+
+**Step 3 — `lampcode host`.** The same `runFastBuild`, the same three seams, the same identity;
+the only difference from `lampcode build` is which reporter is registered. `HostDeps` passes in
+everything heavy — the build loop, the store, the driver, both approval registries — so the
+command is drivable from fakes and `scripts/cli-host.test.ts` (67 cases) never imports the
+build route (1,646 ms) or `e2b-service` (which hangs, bite 9).
+
+**Step 4 — `desktop/`, an Electron app.** Split deliberately into `engine.mjs` (find, spawn,
+frame — imports nothing, driven by `npm test`) and `main.mjs` (window plumbing). 135 cases in
+`scripts/desktop-engine.test.ts`, plus `desktop/smoke.mjs`, which imports the REAL `main.mjs`
+and drives the real page.
+
+### The defect found while writing the test, not after shipping
+
+`host.ts`'s first version awaited the build inside the line loop:
+
+```ts
+for await (const line of lines) {
+  …
+  await deps.runBuild(sessionId, projectId, prompt, userId);   // WRONG
+}
+```
+
+`for await` runs the body to completion before pulling the next line. So stdin is not read for
+the whole duration of a build — which is **exactly** when `approve`, `answer` and `cancel`
+arrive. The build would have succeeded while every approval sat unread in the pipe until
+`APPROVAL_TIMEOUT_MS` denied it: the return channel would have existed and done nothing, which
+is the one thing this surface is FOR. It passes every other case one would naturally write.
+
+The build is started into `current` now and the loop keeps reading; the pipe closing awaits
+whatever is in flight before `pieces.restore()` pulls the reporter out from under it. The
+load-bearing case holds a build open with a gate, sends an approval, and asserts it was routed
+while no `idle` status had yet been framed — with an anti-vacuity assertion that nothing had
+been routed before the line was sent.
+
+A second `build` while one runs is REFUSED rather than queued (nothing serialises two builds in
+one directory — the first of `localStoreLimitations`' four sentences), with an anti-vacuity case
+that a second build AFTER the first finishes IS accepted and gets a fresh session, because
+refusing everything is the cheap way to pass the first.
+
+### Four canaries that did not fire, and what each one was hiding
+
+This is the part worth re-reading. Of the canaries run today, four were green on code that was
+genuinely broken.
+
+**1. An unused named import is ELIDED.** The canary for "this module must not import
+`e2b-service`" added `import { BAKED_FILES as _canary } from "../preview/e2b-service.js";` and
+never used the binding — so esbuild/tsx removed the import entirely and the module was never
+loaded at runtime. Nothing hung, nothing went red. A canary for an accidental dependency must
+use a **bare side-effect import** (`import "../preview/e2b-service.js";`) or actually reference
+the binding. Re-measured while fixing it: a child process importing `e2b-service.ts` is
+**Terminated at 25 s, exit 143** — bite 9 is still exactly true.
+
+**2. A canary that changes the text but not the behaviour.** The `seq` canary moved
+`++this.seq` INTO the object literal — which still increments before `JSON.stringify` is called
+on the finished object, so behaviour was unchanged and the suite was right to stay green. The
+real counterfactual is `const seq = this.seq + 1;` with `this.seq = seq;` only after a
+successful stringify; with that, the case went red on `[["event",1],["problem",2],["event",3]]`.
+**Ask of a canary what BEHAVIOUR it changes, not what text.**
+
+**3. A canary that crashes instead of reddening.** Removing the catch around `deps.runBuild`
+killed the suite with an unhandled rejection: exit 1, so CI would have noticed, but with no case
+name attached — the shape bite 27 calls worse than a red. The case now registers an
+`unhandledRejection` listener for its own length and reports the escape as the failure it is,
+and the host returning by throwing is its own red rather than taking `main` down.
+
+**4. The file's own prose satisfying the assertion — twice in one section.** "The page never
+uses `innerHTML`" was green because `renderer.js`'s header says *nothing here ever assigns
+`innerHTML`*. "Styles come from a file so `unsafe-inline` is not needed" was green because
+`renderer.html`'s comment says exactly that. Bite 27 in both directions at once, in a section
+written the same hour. Comments are stripped first now, with an anti-vacuity case asserting the
+stripper really removes the two phrases that fooled it.
+
+### One claim corrected by measurement rather than reasoning
+
+The comment on the three `webPreferences` flags said "all three, since any one of them alone is
+not enough". Canarying them one at a time against the live page says otherwise: with
+`contextIsolation: true` the page cannot see `require` **even with `sandbox: false` and
+`nodeIntegration: true`**, and the smoke only goes red when isolation itself goes off. So
+isolation is what the behavioural check pins; `sandbox` and `nodeIntegration` cannot be observed
+from inside the page at all, which is the real reason the source assertion over them earns its
+place. The comment now says what was measured.
+
+### The smoke, and what it costs
+
+`desktop/smoke.mjs` imports the real `main.mjs` rather than reimplementing its IPC handlers —
+the alternative is a test that tests a copy. Under `xvfb-run -a electron --no-sandbox`,
+2026-12-18: **18 of 18 checks, exit 0**. A window opens, the preload bridge reaches the page,
+the page cannot reach `require`/`process`/`module`, an empty prompt is refused before any
+process starts, the engine starts on Electron's own Node 24.24.0, a `ready` frame from
+`lampcode host` arrives **in the page's DOM**, an approval goes down the pipe and its answer
+comes back, and the main process refuses an empty build, an unknown command and an approval
+with no decision in it even when the page asks directly.
+
+**It spends nothing.** No `build` command is ever sent. The return channel is proved with an
+`approve` for a tool call that does not exist, whose honest answer — "no approval is waiting for
+that" — travels the whole path for free. The `LLM_*` values it sets are deliberate nonsense: the
+preflight requires them to be PRESENT and nothing reads them unless a build is dispatched.
+
+Container facts, for whoever repeats this: Electron 45.8.2 bundles Node 24.24.0 and Chrome
+156.0.8078.159; `node_modules` is ~290 MB with the binary and ~16 MB without; Xvfb is present at
+`/usr/bin/xvfb-run`; the dbus and GPU errors in the log are container noise; `--no-sandbox` is
+needed here and never in a shipped app. **`npm install` sometimes skips Electron's download step
+rather than failing it**, which looks exactly like a broken install — `node
+node_modules/electron/install.js` fixes it, and `desktop/README.md` says so.
+
+### The two defects in the owner's other repositories
+
+Both fixed on branches, never on `main`, and both pushed and confirmed with `git ls-remote`.
+
+**causalloom — `byKind` counted `constructor` as a string.** `summary()` tallied symbols into
+`const byKind = {}` keyed by `symbol.kind`, and `SYMBOL_KINDS` contains `'constructor'`. On a
+plain object `byKind['constructor']` reads back `Object` itself, so `?? 0` never fires and
+`Object + 1` string-concatenates. Reproduced on a three-line fixture with two constructors:
+`byKind.constructor = "function Object() { [native code] }11"`, typeof string, real count 2.
+Fixed with `Object.create(null)`; after the fix the same fixture reads `2`, typeof number, and
+running the indexer over Lampcode's own 438 files reads `"constructor": 18` — which matches the
+eighteen `1`s in the broken string, end to end. Verified no consumer breaks: `byKind` is read in
+two places and there is no `hasOwnProperty` anywhere in `src/`, which a null-prototype object
+would throw on. Suite: 155 tests, 152 pass, 3 skipped, 0 fail; the canary reverting `{}` goes red
+on the new case. Branch `claude/fix-bykind-prototype-keys`, `ea5d6ce`.
+
+**agentic-browser — `abr tools` did not print the schemas its help promised.** The CLI mapped
+each row to `{name, description}` and threw the `input_schema` away, while the help line said it
+listed schemas; the SDK's `tools()` also declared a narrower row than the endpoint sends.
+Exported `ToolDescriptor`, widened the CLI to print whole rows and take an optional name.
+Against a live server: 26 tools, every one with a non-empty `input_schema`, and
+`abr tools browser_act` reports `input_schema.properties.expect.type === "array"` — the exact
+fact that had been guessed wrong twice before. Branch `claude/tools-command-prints-schemas`,
+`c34008d`. **The first "type-checked" canary for the narrowed type produced NO tsc error**,
+because `JSON.parse` returns `any`; a typed destructure of `agent.tools()` was added and it then
+failed as intended.
+
+### Browser use versus Playwright — the honest answer the owner asked for
+
+Playwright's raw diagnostics are far better than Lampcode made them look. On an ambiguous
+selector it names both candidate elements AND the exact disambiguating locator; on a dead port it
+says `ERR_CONNECTION_REFUSED` in 6 ms. **So bite 32's problem was never that Playwright hides the
+reason — `render.ts` caught the reason and discarded it.** That is a confirmation of bite 32's
+own diagnosis from the other side, and it is worth keeping because it closes off "maybe the tool
+is the problem" as a future hypothesis. The browser layer's real wins are three, and speed is
+not one of them: no selector code to write, with `resolved_target` and `preconditions` as
+evidence it did not guess; ambiguity as an answerable STATE rather than a thrown error; and an
+evidence layer where a criterion can only be UPDATED, never declared, after the session starts —
+which is bite 23's *"decide before the evidence exists"* implemented as code.
