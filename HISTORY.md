@@ -10192,3 +10192,29 @@ versions. **No sandbox has been created against the real E2B API on 2.68.0**,
 because that spends the owner's money, so the first real build on this branch is
 where that gets confirmed. The type surface being unchanged across a minor bump
 is good evidence and is not the same thing.
+
+### Addendum — the suite caught two more pinned cases, which is the point of running it
+
+The first full run after the floor move came back `test=1` with two failures in
+`package-publish.test.ts`, and the two are worth telling apart.
+
+`"the README states the node floor (22.19.0)"` is the suite working exactly as
+designed: it READS the floor out of `engines` rather than holding its own copy,
+so moving `engines` without the README goes red instead of the two drifting
+apart. `README.md` — the page an installer reads first, written 2026-12-17 —
+still said 20.19.0. Real drift, caught in the one place that would have shipped
+it to strangers.
+
+`"the Node floor is declared for whoever installs it (bite #13)"` is the opposite:
+it asserted `engines.node.includes("20.19")`, a hard-coded number, so it went red
+for no reason other than the number changing, and the obvious repair is to re-pin
+it to `"22.19"` and wait for the next move. That is bite 35 for the sixth time
+this month. It matches `NODE_FLOOR` now, and a second case was added beside it
+for what the old one was gesturing at and never said: **no declared floor may
+ever sit below 20.19.0**, because under that `require(esm)` is still flagged and
+the process cannot boot at all, whatever anyone declares. That one is durable —
+it does not change when the floor moves, only when the reason does.
+
+Canaries: three, all red. `engines` drifted to `>=22.0.0` → 3 reds across two
+suites. `NODE_FLOOR` dropped to 20.18.0 → 2 reds, including the new never-below
+case, so it is not vacuous. The README reverted to 20.19.0 → 1 red.
