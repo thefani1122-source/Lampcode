@@ -234,7 +234,30 @@ assert.ok(prewarmSource.includes('Replacing live') && prewarmSource.includes('Re
 assert.ok(prewarmSource.includes('warmingSandboxes.get(projectId) === promise'), 'older warm cleanup cannot delete a newer queued framework switch')
 assert.ok(previewService.includes('warmingFrameworks.set(projectId, framework)'), 'normal preview acquisition records its in-flight framework')
 
+// The template builder's SDK pin must MATCH the root's, and the old form of
+// this case is why. It read `assert.equal(..., '2.64.0', 'E2B SDK pin includes
+// the current glob/undici security fixes')` — a literal version with a security
+// claim attached, and the claim was false: `e2b-template/` has no node_modules
+// of its own (its lockfile is gitignored and nothing installs there), so
+// `tsx build.ts` resolves `e2b` UP to the root install. The declared 2.64.0 was
+// never what ran. The root was pinned at 2.55.0 until 2026-12-18, which did not
+// carry those glob and tar fixes at all, so the case asserted a property of a
+// version no build has ever used.
+//
+// Comparing the two manifests says the thing that is actually true — the
+// builder gets whatever the root provides, so the declaration must not claim
+// otherwise — and, unlike a literal, it does not go red on a bump and invite
+// being re-pinned to the new number (bite 35).
 const e2bBuilderPackage = JSON.parse(readFileSync(new URL('../e2b-template/package.json', import.meta.url), 'utf8')) as { devDependencies: Record<string, string> }
-assert.equal(e2bBuilderPackage.devDependencies.e2b, '2.64.0', 'E2B SDK pin includes the current glob/undici security fixes')
+const rootPackage = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string> }
+assert.ok(
+  (rootPackage.dependencies.e2b ?? '').length > 0,
+  'the root declares an e2b version, which is the one the template builder will actually resolve',
+)
+assert.equal(
+  e2bBuilderPackage.devDependencies.e2b,
+  rootPackage.dependencies.e2b,
+  'the template builder declares the same E2B SDK the root install gives it — it has no node_modules of its own',
+)
 
 console.log('E2B Ubuntu Vite + Next.js template contract tests passed.')
