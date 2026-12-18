@@ -2,14 +2,20 @@ import { Template } from 'e2b'
 
 // ── Lampcode preview sandbox — TanStack Start template ────────────────────────
 // Architecture:
-//   setStartCmd  → E2B runs `npm run dev` (vinxi) when the sandbox boots.
-//   setReadyCmd  → E2B waits for this to exit 0, then snapshots the running
-//                  sandbox (with route compilation done). Every resume starts
-//                  from that warm snapshot — no cold-compile on user request.
+//   setStartCmd(start, ready) → E2B runs `npm run dev` (vinxi) when the sandbox
+//                  boots, waits for the READY command to exit 0, then snapshots
+//                  the running sandbox (with route compilation done). Every
+//                  resume starts from that warm snapshot — no cold-compile on a
+//                  user request.
 //
 // Previously used a RUN-step warm-cache hack (start vinxi, curl, kill).
 // That caused "signal: killed" because kill/pkill matched the Docker builder
-// shell process itself. The setStartCmd/setReadyCmd approach is E2B-native.
+// shell process itself. Handing E2B the start and ready commands is E2B-native.
+//
+// The ready command is the SECOND ARGUMENT to setStartCmd, not a separate
+// ready-command call chained after it — see template-nextjs.ts, which carried
+// the same two type errors for the same reason: nothing imports either file and
+// no tsconfig covered this directory until 2026-12-18.
 
 const PKG_JSON = `{
   "name": "lampcode-tanstack-app",
@@ -115,8 +121,11 @@ const dockerfile = [
 
 export const template = Template()
   .fromDockerfile(dockerfile)
-  // E2B runs this when the sandbox starts. Foreground process — no & or PID tricks.
-  .setStartCmd('npm run dev')
-  // E2B polls this until exit 0, then snapshots the running sandbox.
-  // The curl hits / which triggers vinxi route compilation before snapshot.
-  .setReadyCmd('until curl -sf http://localhost:3000/ > /dev/null; do sleep 1; done')
+  // First argument: what E2B runs when the sandbox starts. Foreground process
+  // — no & or PID tricks. Second argument: what E2B polls until it exits 0,
+  // after which it snapshots the running sandbox. The curl hits / which
+  // triggers vinxi route compilation before that snapshot is taken.
+  .setStartCmd(
+    'npm run dev',
+    'until curl -sf http://localhost:3000/ > /dev/null; do sleep 1; done',
+  )

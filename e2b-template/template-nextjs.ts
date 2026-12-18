@@ -2,15 +2,25 @@ import { Template } from 'e2b'
 
 // ── Lampcode preview sandbox — Next.js template ───────────────────────────────
 // Architecture:
-//   setStartCmd  → E2B runs `npm run dev` when the sandbox boots.
-//   setReadyCmd  → E2B waits for this to exit 0, then snapshots the running
-//                  sandbox (with .next/ already compiled). Every resume starts
-//                  from that warm snapshot — no cold-compile on user request.
+//   setStartCmd(start, ready) → E2B runs `npm run dev` when the sandbox boots,
+//                  waits for the READY command to exit 0, then snapshots the
+//                  running sandbox (with .next/ already compiled). Every resume
+//                  starts from that warm snapshot — no cold-compile on a user
+//                  request.
 //
 // Previously we used a RUN-step warm-cache hack (start dev, curl, kill -9).
 // That caused "signal: killed" build failures because pkill -f "next" matched
 // the Docker builder shell itself (its cmdline contained "next").
-// The setStartCmd/setReadyCmd approach is the correct E2B-native pattern.
+// Handing E2B the start and ready commands is the correct E2B-native pattern.
+//
+// The ready command is the SECOND ARGUMENT to setStartCmd, not a separate
+// ready-command call chained after it, and this file said otherwise until
+// 2026-12-18. `setStartCmd` returns `TemplateFinal`, which is an EMPTY
+// interface — there is no method left to chain, so the old two-call form was
+// two type errors (TS2554 and TS2339) sitting in a file that nothing imports
+// and that no tsconfig covered. Both facts had to be true for it to survive:
+// `npm run typecheck` read only `src` and `scripts`, so this directory was
+// never compiled at all. It is covered now, by tsconfig.e2b-template.json.
 
 const PKG_JSON = `{
   "name": "lampcode-nextjs-app",
@@ -117,8 +127,11 @@ const dockerfile = [
 
 export const template = Template()
   .fromDockerfile(dockerfile)
-  // E2B runs this when the sandbox starts. Foreground process — no & or PID tricks.
-  .setStartCmd('npm run dev')
-  // E2B polls this until exit 0, then snapshots the running sandbox.
-  // The curl hits / which triggers Next.js route compilation before snapshot.
-  .setReadyCmd('until curl -sf http://localhost:3000/ > /dev/null; do sleep 1; done')
+  // First argument: what E2B runs when the sandbox starts. Foreground process
+  // — no & or PID tricks. Second argument: what E2B polls until it exits 0,
+  // after which it snapshots the running sandbox. The curl hits / which
+  // triggers Next.js route compilation before that snapshot is taken.
+  .setStartCmd(
+    'npm run dev',
+    'until curl -sf http://localhost:3000/ > /dev/null; do sleep 1; done',
+  )

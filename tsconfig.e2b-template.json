@@ -1,0 +1,32 @@
+{
+  // The third typecheck project. `tsconfig.json` includes only `src` and
+  // `tsconfig.scripts.json` only `scripts`, so until 2026-12-18 nothing
+  // compiled `e2b-template/` at all — and two of its files had been failing to
+  // compile for weeks without anyone being able to see it. These scripts build
+  // and verify the E2B sandbox image, which is the substrate every preview runs
+  // on, so they are not optional code.
+  //
+  // They resolve their imports from the ROOT install (`e2b`, `tsx`, `dotenv`),
+  // because `e2b-template/package-lock.json` is gitignored and nothing installs
+  // in that directory in CI. That is why `dotenv` is a root devDependency: this
+  // project has to pass on a plain `npm ci` at the repo root, with no second
+  // install anywhere.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": ".",
+    "types": ["node"]
+  },
+  "include": ["e2b-template"],
+  // `vite.config.ts` in that directory is read by NOTHING. The vite config the
+  // sandbox actually gets is the `VITE_CONFIG` string inside `template.ts`,
+  // written to /home/user/app/vite.config.ts at build time — and unlike this
+  // file it carries the `/api` dev-server proxy that bite 11 is about. Checking
+  // it would mean installing `vite` and `@vitejs/plugin-react` at the root for
+  // a file no code path reads, so it is excluded instead. Same class as
+  // `e2b.Dockerfile`, which CLAUDE.md bite 1 records as legacy and read by
+  // nothing. `scripts/e2b-template.test.ts` fails if any OTHER .ts file in that
+  // directory ends up outside this project, so a new file cannot join it here
+  // by accident.
+  "exclude": ["e2b-template/vite.config.ts"]
+}

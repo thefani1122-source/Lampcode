@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import {
   COMMON_QA_COMMANDS,
@@ -249,7 +250,7 @@ assert.ok(previewService.includes('warmingFrameworks.set(projectId, framework)')
 // otherwise — and, unlike a literal, it does not go red on a bump and invite
 // being re-pinned to the new number (bite 35).
 const e2bBuilderPackage = JSON.parse(readFileSync(new URL('../e2b-template/package.json', import.meta.url), 'utf8')) as { devDependencies: Record<string, string> }
-const rootPackage = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string> }
+const rootPackage = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string>; devDependencies: Record<string, string>; scripts: Record<string, string> }
 assert.ok(
   (rootPackage.dependencies.e2b ?? '').length > 0,
   'the root declares an e2b version, which is the one the template builder will actually resolve',
@@ -259,5 +260,106 @@ assert.equal(
   rootPackage.dependencies.e2b,
   'the template builder declares the same E2B SDK the root install gives it — it has no node_modules of its own',
 )
+
+// `dotenv` is the same story as the SDK pin above, and it was worse: the
+// template declared it and the ROOT DID NOT, so it resolved to nothing at all.
+// Measured 2026-12-18 — `cd e2b-template && npx tsx verify-template.ts`, the
+// command CLAUDE.md bite 6 tells you to run after EVERY template build, died on
+// `ERR_MODULE_NOT_FOUND: Cannot find package 'dotenv'` at line 1, naming
+// neither the key it wanted nor a remedy. It is a root devDependency now, so
+// the directory's scripts run from the root install, and the typecheck project
+// below passes on a plain `npm ci` with no second install anywhere.
+assert.ok(
+  (rootPackage.devDependencies.dotenv ?? '').length > 0,
+  'the root declares dotenv, which is what the template scripts actually resolve — without it `npx tsx build.ts` cannot get past its first import',
+)
+assert.equal(
+  e2bBuilderPackage.devDependencies.dotenv,
+  rootPackage.devDependencies.dotenv,
+  'the template builder declares the same dotenv the root install gives it (same reason as the e2b pin above)',
+)
+
+// ── The typecheck project over this directory ────────────────────────────────
+// `tsconfig.json` includes only `src` and `tsconfig.scripts.json` only
+// `scripts`, so for the whole life of this repo NOTHING compiled
+// `e2b-template/`. Both `template-nextjs.ts` and `template-tanstack.ts` called
+// `setStartCmd` with one argument and then `setReadyCmd` on its return — four
+// type errors (TS2554 and TS2339; `setStartCmd` returns the EMPTY interface
+// `TemplateFinal`) that no gate in this project could see. These three cases
+// are what keep that from being true again.
+const templateTsconfigRaw = readFileSync(new URL('../tsconfig.e2b-template.json', import.meta.url), 'utf8')
+// Strip comments LINE BY LINE, never with a block regex — bite 27: a `/*` inside
+// one string pairs with a `*/` thousands of lines later and eats everything
+// between, and a source assertion over the remains goes green on code that has
+// simply vanished.
+const templateTsconfigJson = templateTsconfigRaw
+  .split('\n')
+  .filter((line) => !line.trim().startsWith('//'))
+  .join('\n')
+// Anti-vacuity for the strip itself. A size ratio is the wrong measure here —
+// that file is deliberately more comment than JSON — so what is asserted is
+// that every key read below SURVIVED the strip. A block-regex strip that ate
+// the body would leave braces and fail here, naming the cause, instead of
+// failing further down with a confusing diff.
+for (const key of ['"extends"', '"include"', '"exclude"', '"compilerOptions"']) {
+  assert.ok(
+    templateTsconfigJson.includes(key),
+    `stripping comments from tsconfig.e2b-template.json removed ${key} — every assertion below is being made about a file that is no longer the config`,
+  )
+}
+const templateTsconfig = JSON.parse(templateTsconfigJson) as { include: string[]; exclude: string[]; compilerOptions: Record<string, unknown> }
+assert.ok(
+  templateTsconfig.include.includes('e2b-template'),
+  'the third typecheck project covers the e2b-template directory',
+)
+// The exclusion is pinned, not the inclusion, because a NEW file is the risk: a
+// project that includes the directory picks up a new file automatically, so the
+// only way one can escape is by being added to this list. Growing it is a
+// deliberate act and this case makes it one.
+assert.deepEqual(
+  templateTsconfig.exclude,
+  ['e2b-template/vite.config.ts'],
+  'exactly one file in e2b-template is outside the typecheck, and adding another has to be a decision someone makes here',
+)
+// And the exclusion's REASON has to still be true. The moment something reads
+// that file it stops being dead, and an unchecked file that code depends on is
+// the shape this whole task was about.
+// grep exits 1 when it finds nothing, which is the PASSING case here, and
+// execFileSync throws on any non-zero exit — so exit 1 is read as "no hits" and
+// anything above it stays an error rather than being swallowed as a pass.
+function filesMentioning(needle: string, dir: string): string {
+  try {
+    // This file is excluded because it NAMES the path in the prose and the
+    // message below, so without that it matches itself and the case can never
+    // pass. Every other file in the three directories is searched.
+    return execFileSync('grep', ['-rl', '--include=*.ts', '--exclude=e2b-template.test.ts', needle, new URL(dir, import.meta.url).pathname], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  } catch (err) {
+    const status = (err as { status?: number }).status
+    if (status === 1) return ''
+    throw err
+  }
+}
+for (const dir of ['../src', '../scripts', '../e2b-template'] as const) {
+  const hits = filesMentioning('e2b-template/vite.config', dir)
+  assert.equal(hits, '', `nothing may read e2b-template/vite.config.ts — it is excluded from the typecheck precisely because it is read by nothing, and this now reads it: ${hits}`)
+}
+// And the grep has to be able to find something, or the three cases above pass
+// because the search is broken rather than because the file is dead.
+assert.notEqual(
+  filesMentioning('setStartCmd', '../e2b-template'),
+  '',
+  'the search used by the case above can actually find a string that IS in that directory',
+)
+assert.ok(
+  COMMON_SCAFFOLD_COMMANDS.some((cmd) => cmd.includes('/home/user/app/vite.config.ts')),
+  'the vite config the sandbox actually gets is written by the scaffold at build time, which is why the file sitting in e2b-template/ is dead weight',
+)
+// A tsconfig nothing runs is a tsconfig that proves nothing (bite 27: a
+// deliverable with no case at all).
+assert.ok(
+  (rootPackage.scripts.typecheck ?? '').includes('tsc -p tsconfig.e2b-template.json'),
+  'npm run typecheck actually runs the e2b-template project — the file existing is not the same as it being checked',
+)
+
 
 console.log('E2B Ubuntu Vite + Next.js template contract tests passed.')
