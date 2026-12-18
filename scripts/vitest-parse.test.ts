@@ -119,6 +119,60 @@ const zeroTests = parseVitestOutput(
 );
 check("report with zero tests: outcome", zeroTests.outcome, "none");
 
+// ── a test file that could not be LOADED ────────────────────────────────────
+// Both report bodies below are what vitest 2.1.9 actually wrote on 2026-12-18
+// (the template pins ^2.1.8), captured from a real run against a test file with
+// an unresolvable import, with only the probe's absolute paths rewritten. They
+// are not hand-written guesses at the shape — the whole bug was that the shape
+// was never looked at.
+//
+// The tell in both: `numFailedTests` is ZERO and `assertionResults` is EMPTY.
+// A file that cannot be imported runs no tests, so it fails no tests. The
+// failure is visible only as the SUITE's status and `numFailedTestSuites`.
+const COLLECT_FAIL_ALONE = '__LAMPCODE_VITEST_EXIT__1\n' + '{"numTotalTests":0,"numPassedTests":0,"numFailedTests":0,"numTotalTestSuites":1,"numFailedTestSuites":1,"success":false,"testResults":[{"name":"/home/user/app/src/broken.test.ts","status":"failed","message":"Failed to load url ./does-not-exist (resolved id: ./does-not-exist) in /home/user/app/src/broken.test.ts. Does the file exist?","assertionResults":[]}]}';
+
+const collectAlone = parseVitestOutput(COLLECT_FAIL_ALONE);
+check("a file that cannot be loaded is a FAILURE, not 'none'", collectAlone.outcome, "failed");
+check("and it is reported, so the model has something to fix",
+  collectAlone.failures.length, 1);
+check("the failure names the file",
+  collectAlone.failures[0]?.test.includes("broken.test.ts"), true);
+check("and gives the reason vitest gave",
+  /does-not-exist/.test(collectAlone.failures[0]?.message ?? ""), true);
+
+// The worse half. One broken file beside one good one: every test that RAN
+// passed, so the old reading called the whole run "passed" and a broken test
+// file went on the user's receipt as a clean test gate.
+const COLLECT_FAIL_MIXED = '__LAMPCODE_VITEST_EXIT__1\n' + '{"numTotalTests":1,"numPassedTests":1,"numFailedTests":0,"numTotalTestSuites":2,"numFailedTestSuites":1,"success":false,"testResults":[{"name":"/home/user/app/src/broken.test.ts","status":"failed","message":"Failed to load url ./does-not-exist (resolved id: ./does-not-exist) in /home/user/app/src/broken.test.ts. Does the file exist?","assertionResults":[]},{"name":"/home/user/app/src/good.test.ts","status":"passed","message":"","assertionResults":[{"ancestorTitles":[],"fullName":"really passes","status":"passed","title":"really passes","duration":1.442608000000007,"failureMessages":[],"meta":{}}]}]}';
+
+const collectMixed = parseVitestOutput(COLLECT_FAIL_MIXED);
+check("a broken file beside a passing one is NOT 'passed'", collectMixed.outcome, "failed");
+check("the counts still come from the report", [collectMixed.total, collectMixed.passed], [1, 1]);
+check("the passing test is not reported as a failure", collectMixed.failures.length, 1);
+check("and the one failure is the file that could not load",
+  collectMixed.failures[0]?.test.includes("broken.test.ts"), true);
+
+// Anti-vacuity: the cheap way to pass the two cases above is to call every run
+// a failure. A genuinely clean run must still read "passed", and an empty
+// project must still read "none".
+const cleanSuites = parseVitestOutput(
+  '__LAMPCODE_VITEST_EXIT__0\n{"numTotalTests":2,"numPassedTests":2,"numFailedTests":0,'
+  + '"numTotalTestSuites":1,"numFailedTestSuites":0,"success":true,'
+  + '"testResults":[{"name":"/home/user/app/src/a.test.ts","status":"passed","assertionResults":[]}]}',
+);
+check("a clean run with suite counts still passes", cleanSuites.outcome, "passed");
+
+// And a run vitest itself calls failed, with nothing in the report to point at,
+// must not be read as passed — we do not know what failed, which is not the
+// same as nothing having failed.
+const opaque = parseVitestOutput(
+  '__LAMPCODE_VITEST_EXIT__1\n{"numTotalTests":1,"numPassedTests":1,"numFailedTests":0,'
+  + '"numTotalTestSuites":1,"numFailedTestSuites":0,"success":false,"testResults":[]}',
+);
+check("a run vitest calls failed is not reported as passed", opaque.outcome, "failed");
+check("and it says the report named nothing, rather than inventing a test",
+  /named no failing test or suite/.test(opaque.failures[0]?.message ?? ""), true);
+
 // Console noise before the marker must not be mistaken for the report, and a
 // test's own console.log must not break the split.
 const noisy = parseVitestOutput(

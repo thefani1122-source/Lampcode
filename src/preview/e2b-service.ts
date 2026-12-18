@@ -2586,8 +2586,26 @@ type VitestJsonReport = {
   numTotalTests?: number;
   numPassedTests?: number;
   numFailedTests?: number;
+  /**
+   * SUITE counts, which are not test counts and are the only place a file that
+   * could not be loaded shows up. Measured against vitest 2.1.9 (the template
+   * pins ^2.1.8) on 2026-12-18: a test file with an unresolvable import gives
+   * `numTotalTests: 0, numPassedTests: 0, numFailedTests: 0,
+   * numFailedTestSuites: 1, success: false`, and its `testResults` entry has
+   * `status: "failed"`, a `message` naming the import, and an EMPTY
+   * `assertionResults`. Reading test counts alone therefore sees a run with
+   * nothing failed in it.
+   */
+  numTotalTestSuites?: number;
+  numFailedTestSuites?: number;
+  /** vitest's own verdict on the whole run; false whenever anything failed. */
+  success?: boolean;
   testResults?: Array<{
     name?: string;
+    /** "passed" | "failed"; "failed" with no assertionResults is a collection failure. */
+    status?: string;
+    /** The suite-level error — why the file could not be loaded or run. */
+    message?: string;
     assertionResults?: Array<{
       fullName?: string;
       title?: string;
@@ -2736,18 +2754,66 @@ export function parseVitestOutput(output: string): TestRunResult {
   const passed = report.numPassedTests ?? 0;
   const failed = report.numFailedTests ?? 0;
 
+  const failedSuites = report.numFailedTestSuites ?? 0;
+
   const failures: Array<{ test: string; message: string }> = [];
   for (const suite of report.testResults ?? []) {
+    let reportedFromThisSuite = 0;
     for (const a of suite.assertionResults ?? []) {
       if (a.status !== "failed") continue;
       const name = a.fullName || a.title || suite.name || "unnamed test";
       const message = (a.failureMessages ?? []).map(summarizeFailure).join("\n").trim();
       failures.push({ test: name, message: message || "failed with no message" });
+      reportedFromThisSuite += 1;
+    }
+    // A suite that FAILED but produced no failed assertion never ran a test at
+    // all: the file could not be loaded (a bad import, a syntax error, a throw
+    // at module scope). That is the most actionable failure vitest reports and
+    // the one the test counts cannot see, so it is named here as the FILE
+    // rather than as a test — there is no test name to give.
+    if (suite.status === "failed" && reportedFromThisSuite === 0) {
+      failures.push({
+        test: suite.name || "a test file",
+        message:
+          summarizeFailure(suite.message ?? "").trim()
+          || "the file failed before any test ran, and vitest gave no reason",
+      });
     }
   }
 
+  // Order matters, and each branch is a claim about the run.
+  //
+  // A failed SUITE is a failure even when every test that managed to run
+  // passed. Measured 2026-12-18 against vitest 2.1.9: one broken file beside
+  // one good one reports `numTotalTests: 1, numPassedTests: 1,
+  // numFailedTests: 0, numFailedTestSuites: 1, success: false` — which the
+  // old `failed > 0 ? "failed" : "passed"` read as PASSED, and a broken test
+  // file in the project then went on the user's receipt as a clean test gate.
+  // Alone, the same file reported `total: 0` and so read as "none", i.e. "this
+  // project has no tests" — and `none` is exempt from the gate nudge
+  // (bite 28), so the model was never told either.
+  if (failed > 0 || failedSuites > 0 || failures.length > 0) {
+    return { outcome: "failed", total, passed, failed, failures };
+  }
   if (total === 0) return { outcome: "none", total: 0, passed: 0, failed: 0, failures: [] };
-  return { outcome: failed > 0 ? "failed" : "passed", total, passed, failed, failures };
+  // Nothing we can read failed, yet vitest says the run did. We cannot call
+  // that passed — the unknown-vs-none doctrine applied to a verdict we did not
+  // produce — so it is reported as a failure that names its own opacity.
+  if (report.success === false) {
+    return {
+      outcome: "failed",
+      total,
+      passed,
+      failed,
+      failures: [{
+        test: "the test run as a whole",
+        message:
+          "vitest reported the run as failed but the report named no failing test or suite. "
+          + "Run the suite directly to see the reason.",
+      }],
+    };
+  }
+  return { outcome: "passed", total, passed, failed, failures };
 }
 
 
