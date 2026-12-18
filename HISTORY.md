@@ -10273,3 +10273,47 @@ Removing the `success` backstop → 2 reds. Worth noting from the first: the
 mixed-file case stayed GREEN under it, because the `success` backstop caught
 what the condition had stopped catching. Two independent readings of the same
 fact, which is why each needed its own canary to prove it is load-bearing.
+
+### Addendum — the template builder's SDK pin was a security claim about a version that never ran
+
+Found while checking whether the e2b bump moved the `Template` API that
+`e2b-template/build.ts` uses. It did not —
+`setStartCmd(startCommand, readyCommand)` and `setReadyCmd` have byte-identical
+signatures in 2.55.0 and 2.68.0 — but the check turned up two things in that
+directory.
+
+**The pin.** `e2b-template/package.json` declared `e2b: 2.64.0`, and a case in
+`e2b-template.test.ts` asserted that exact literal, with the justification *"E2B
+SDK pin includes the current glob/undici security fixes"*. That directory has
+**no `node_modules` of its own** — its lockfile is gitignored and nothing
+installs there — so `tsx build.ts` resolves `e2b` UP to the root install. The
+declared 2.64.0 has never been what runs. The root was 2.55.0 until today, which
+carried neither the glob nor the tar fixes, so the case asserted a security
+property of a version no build has ever used, and passed every time. The pin is
+the root's 2.68.0 now, and the case COMPARES the two manifests rather than naming
+a number, which is both the true statement and one that does not go red on a bump
+and invite being re-pinned (bite 35, seven times this session). Canaried: drifting
+the two apart throws.
+
+**And `e2b-template/` is typechecked by nothing.** `tsconfig.json` includes only
+`src`, `tsconfig.scripts.json` only `scripts`, so `npm run typecheck` has never
+looked at that directory. Compiled by hand against 2.68.0 it reports real API
+errors — `setStartCmd` called with one argument and `setReadyCmd` on a
+`TemplateFinal` — in `template-nextjs.ts` (line 121/124) and
+`template-tanstack.ts` (119/122). **They are pre-existing, not from the bump**:
+the signatures are the same in 2.55.0, so those two files have never compiled.
+
+They have also never run. `template-nextjs.ts` is imported by **nothing**;
+`template-tanstack.ts` only by `build-tanstack.ts`, which has no npm script, and
+`selectTemplate("tanstack")` throws unconditionally (bite 10). The live pair —
+`template.ts` and `template-nextjs-ubuntu.ts`, behind `build.ts` and
+`build-ubuntu.ts` — compile clean. So the files that rotted are exactly the ones
+nobody builds, which is what an unchecked directory does.
+
+**NOT FIXED, named so it is not lost.** Bringing `e2b-template/` under
+`npm run typecheck` needs its own tsconfig (its `dotenv` and `vite` devDeps are
+not installed at the root, so a naive include adds four noise errors of its own)
+and a decision this session should not make alone: whether those two files are
+deleted as dead, or repaired because tanstack is still wanted — and bite 21
+records that the tanstack gap is *deliberately* not guessed at. That is a scope
+decision for the owner, not a tail-end edit.
