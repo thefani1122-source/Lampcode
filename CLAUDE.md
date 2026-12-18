@@ -106,6 +106,15 @@ the verdict; it records it now, on every attempt so the last reading stands, and
 gate was `unavailable`. `tests` had no server-side run at all, so one was added after that loop
 — `npx vitest run` in the sandbox, no model money, `none` kept as its own verdict.
 
+**And `none` meant two things until 2026-12-18.** `parseVitestOutput` read test counts only, so
+a test file that could not be IMPORTED — which runs no tests and therefore fails none — read as
+`none` alone and, beside one working file, as **`passed`**. Measured against vitest 2.1.9: a
+collection failure reports `numFailedTests: 0` with an empty `assertionResults`, and shows up
+only in `numFailedTestSuites` and the suite's own `status`/`message`. Both are read now, the
+file is named as the failure, and a run vitest calls failed while naming nothing is reported as
+a failure rather than a pass. `none` now means what it says: nothing failed and nothing was
+collected.
+
 **There is no separate planning pass.** `planBuild`, `shouldPlan`, `parsePlan` and
 `formatPlanForPrompt` were deleted the same day, with `BUILD_PLANNING_ENABLED` (which by then
 had no reader left). The planner planned BLIND — before a single file had been read — and a
@@ -1458,7 +1467,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # tsc --noEmit, src/ and scripts/
-npm test             # ~6,435 cases across 156 suites, costs nothing, needs no credentials
+npm test             # ~6,446 cases across 156 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

@@ -10218,3 +10218,58 @@ it does not change when the floor moves, only when the reason does.
 Canaries: three, all red. `engines` drifted to `>=22.0.0` → 3 reds across two
 suites. `NODE_FLOOR` dropped to 20.18.0 → 2 reds, including the new never-below
 case, so it is not vacuous. The README reverted to 20.19.0 → 1 red.
+
+## 2026-12-18 — a test file that cannot be loaded was reported as a clean test gate
+
+The last unexamined suspicion on the list — `parseVitestOutput`'s
+`total === 0 → "none"` — turned out to be real, and to have a worse sibling
+nobody had suspected at all.
+
+**Measured, not guessed.** vitest is not a dependency of this repo, so the shape
+had never been looked at. A scratch project was installed with vitest 2.1.9 (the
+template pins `^2.1.8`), given a test file whose import does not resolve, and run
+with `--reporter=json`. What it wrote:
+
+| | `numTotalTests` | `numPassedTests` | `numFailedTests` | `numFailedTestSuites` | `success` | old outcome |
+|---|---|---|---|---|---|---|
+| the broken file alone | 0 | 0 | **0** | 1 | false | **`none`** |
+| beside one good file | 1 | 1 | **0** | 1 | false | **`passed`** |
+
+In both, `testResults[0]` is `status: "failed"` with a `message` naming the
+import and an **empty `assertionResults`**. The logic is obvious once stated: a
+file that cannot be imported runs no tests, so it fails no tests. Every field
+`parseVitestOutput` read said the run was clean.
+
+**The second row is the one that matters.** A broken test file beside a working
+one made the gate read `passed`, so it went on the user's receipt as a clean test
+check — the strongest false claim this product makes, and precisely the thing the
+completion audit exists to prevent. The first row is quieter and only slightly
+better: `none` means "this project has no tests", and `none` is exempt from the
+gate nudge (bite 28), so the model was never told either. Neither row produced a
+single word the model or the owner could act on.
+
+**The fix reads what the counts cannot see.** `numTotalTestSuites`,
+`numFailedTestSuites`, each suite's `status` and its `message` are now declared
+on `VitestJsonReport` and read. A suite that failed while reporting no failed
+assertion is recorded as the FILE, with vitest's own message, because there is no
+test name to give. The outcome is `failed` when any test, any suite or any
+collected failure says so; `none` only when nothing failed AND nothing was
+collected; and a run vitest itself calls failed while the report names nothing
+is reported as a failure that admits it named nothing — unknown is not none
+(bite 23), applied to a verdict we did not produce rather than to one we did.
+
+**The fixtures are the real reports**, with only the probe's absolute paths
+rewritten. The existing `"report with zero tests"` case — `numTotalTests: 0`
+with `testResults: []` — is correct and untouched: an empty collection genuinely
+is `none`. The bug was never that case; it was the one nobody wrote.
+
+Two anti-vacuity cases guard the cheap way out, which is to call every run a
+failure: a clean run with suite counts must still read `passed`, and an empty
+project must still read `none`.
+
+**Canaries: three, each layer red on its own.** Reverting the condition to
+`failed > 0` → 5 reds. Suppressing the suite-level failure entry → 5 reds.
+Removing the `success` backstop → 2 reds. Worth noting from the first: the
+mixed-file case stayed GREEN under it, because the `success` backstop caught
+what the condition had stopped catching. Two independent readings of the same
+fact, which is why each needed its own canary to prove it is load-bearing.
