@@ -18,6 +18,7 @@
  * this code claiming a capability nobody measured.
  */
 
+import { REGISTRY } from "../src/agents/tools/registry.js";
 import { readFileSync } from "node:fs";
 import { noteImageRejection, resetVisionMemory, visionSupported, visionUnavailableReason } from "../src/agents/vision.js";
 
@@ -102,8 +103,11 @@ check("so vision is not switched off by an unrelated error", visionUnavailableRe
     !/SANDBOX_REQUIRED = new Set\(\[[^\]]*"glob"/.test(defs) &&
     !/SANDBOX_REQUIRED = new Set\(\[[^\]]*"grep"/.test(defs));
 
-  const registry = readFileSync(new URL("../src/agents/tools/registry.ts", import.meta.url), "utf8");
-  check("the registry can execute it", registry.includes('["look_at_page", lookAtPageHandler]'));
+  // The map, not its text: a literal match on `["look_at_page", lookAtPageHandler]`
+  // pinned the registry's syntax, and a comment holding that string would have
+  // satisfied it. `has` cannot be satisfied by prose and does not import the
+  // handler — which matters here, because look-at-page reaches e2b-service.
+  check("the registry can execute it", REGISTRY.has("look_at_page"));
 
   const dispatcher = readFileSync(new URL("../src/agents/dispatcher.ts", import.meta.url), "utf8");
   check("the dispatcher carries the screenshot into the next turn", dispatcher.includes("pendingImages"));

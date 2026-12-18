@@ -1,3 +1,4 @@
+import { REGISTRY } from "../src/agents/tools/registry.js";
 import { readFileSync } from "node:fs";
 import {
   formatSearchHits,
@@ -55,7 +56,8 @@ function ok(name: string, condition: boolean): void { check(name, condition); }
 
   ok("web_search is a tool definition", defs.includes('name: "web_search"'));
   ok("and it is in the agentic set, not the context-only set", defs.indexOf('name: "web_search"') > defs.indexOf("export const AGENTIC_BUILD_TOOLS"));
-  ok("the registry can execute it", registry.includes('["web_search", webSearchHandler]'));
+  // The map, not its text: see the note in vision.test.ts.
+  ok("the registry can execute it", REGISTRY.has("web_search"));
   ok("the handler calls the existing implementation", handler.includes('from "../web-search.js"'));
 
   // The description is the whole safeguard against it being used as a

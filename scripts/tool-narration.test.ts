@@ -9,6 +9,7 @@
  * gaps" — readable, but not the sentence that sells the product.
  */
 
+import { REGISTRY } from "../src/agents/tools/registry.js";
 import { readFileSync } from "node:fs";
 import { diffFile } from "../src/agents/file-diff.js";
 import { narrateTool, formatLineDelta } from "../src/agents/tool-narration.js";
@@ -167,9 +168,13 @@ eq("an insertion-only delta omits the minus half", formatLineDelta(4, 0), "+4");
 // ── drift guard ─────────────────────────────────────────────────────────────
 
 {
-  const registry = readFileSync("src/agents/tools/registry.ts", "utf8");
   const narration = readFileSync("src/agents/tool-narration.ts", "utf8");
-  const registered = [...registry.matchAll(/\[\s*"([a-z_]+)"\s*,\s*\w+Handler\s*\]/g)].map((m) => m[1] ?? "");
+  // Names read from the MAP, not from the file's text. This used to match
+  // `["name", xHandler]` with a regex, which found 0 the day the registry's
+  // values became loaders — a drift guard pointed at a syntax rather than at
+  // the thing it guards. Its own floor is what caught that, and the floor
+  // stays: nothing here may pass by finding no tools at all.
+  const registered = [...REGISTRY.keys()];
   ok("the registry was actually parsed", registered.length > 20, `found ${registered.length}`);
   const missing = registered.filter((name) => !new RegExp(`^\\s{2}${name}:`, "m").test(narration));
   ok("every registered tool has a phrase", missing.length === 0, `missing: ${missing.join(", ")}`);
