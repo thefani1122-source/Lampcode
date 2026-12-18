@@ -2388,9 +2388,12 @@ export async function runFastBuild(
       filesWritten: Object.keys(result.generatedFiles).length,
       toolCalls: countToolCalls(result.toolCalls),
       // "never" and "unavailable" are different failures and both matter: the
-      // first is a model that didn't look, the second is a gate that couldn't
-      // run. Collapsing either into "fail" is how a structurally broken
-      // check_page looked like a model problem for three weeks.
+      // first is a gate that produced no reading at all, the second is one that
+      // tried and couldn't run. Collapsing either into "fail" is how a
+      // structurally broken page sweep looked like a model problem for three
+      // weeks. ("never" used to mean "a model that didn't look", and that
+      // stopped being true on 2026-12-09 when the three gate TOOLS were deleted
+      // — the model cannot call these, they run here.)
       checkPage: result.gateResults.checkPage ?? "never",
       checkTypes: result.gateResults.checkTypes ?? "never",
       checkTests: result.gateResults.checkTests ?? "never",

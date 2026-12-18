@@ -317,9 +317,14 @@ function renderCurrentState(input: BrainSnapshotInput, shape: ProjectShape): str
     `- Source files delivered: ${Object.keys(files).length}`,
     "",
     "## What the gates said on the last build",
-    gateLine("Page renders (check_page)", outcome.checkPage, outcome.staleCheckPage),
-    gateLine("Types (check_types)", outcome.checkTypes, outcome.staleCheckTypes),
-    gateLine("Tests (run_tests)", outcome.checkTests, outcome.staleCheckTests),
+    // No tool names in these labels. They used to read "(check_page)",
+    // "(check_types)" and "(run_tests)" — the three tools the model called —
+    // and those tools were deleted on 2026-12-09. The gates still run, on the
+    // server; naming a tool nobody has in a document the owner reads sends him
+    // looking for something that is not there.
+    gateLine("Page renders", outcome.checkPage, outcome.staleCheckPage),
+    gateLine("Types", outcome.checkTypes, outcome.staleCheckTypes),
+    gateLine("Tests", outcome.checkTests, outcome.staleCheckTests),
     `- Rounds used: ${outcome.rounds}${outcome.turnsExhausted ? " (hit the turn cap — the build stopped before the model said it was finished)" : ""}`,
   ];
   if (outcome.budgetExhausted) {
@@ -327,8 +332,11 @@ function renderCurrentState(input: BrainSnapshotInput, shape: ProjectShape): str
   }
   lines.push(
     "",
-    "`never` above means the model did not call that gate at all, which is a",
-    "different and worse thing than calling it and failing.",
+    "`never` above means no verdict was recorded for that gate at all — the check",
+    "produced no reading — which is a different and worse thing than reading one",
+    "and failing. (It used to say \"the model did not call that gate\". The model",
+    "cannot call them: they were tools until 2026-12-09 and now run server-side,",
+    "so `never` means the check did not happen, not that nobody asked for it.)",
     "",
     "## Persistence",
   );

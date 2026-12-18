@@ -13,8 +13,12 @@ import type {
 /**
  * An outside check on whether the build did what the user asked.
  *
- * Every gate the agent has — check_page, check_types, run_tests — is a question
- * the agent chose to ask about work it chose to do. That is the whole problem.
+ * Every gate the build has — does the page render, does it type-check, do its
+ * tests pass — is a question asked about work the agent chose to do, against
+ * tests the agent chose to write. That is the whole problem. (Until 2026-12-09
+ * the agent also chose WHETHER to ask: they were three tools, `check_page`,
+ * `check_types` and `run_tests`. The tools are gone and the gates run
+ * server-side now, which fixes the asking and changes nothing about the rest.)
  * Finding 4: `editor-undo` rendered, type-checked, and its own tests passed,
  * and it shipped NO persistence at all, over a prompt that said "Notes
  * persist". Nothing failed, because the missing feature produced no code AND
@@ -71,10 +75,32 @@ const AUDIT_COST_CEILING_USD = 0.35;
 const AUDIT_TOTAL_BYTES = 90_000;
 const AUDIT_PER_FILE_BYTES = 6_000;
 
+/**
+ * The three gate verdicts the auditor is shown, under the names it may cite
+ * them by. ONE source, because the prompt's label and the allow-list below have
+ * to be the same string: the prompt is 700 lines from the check, and the day
+ * they differ every criterion proven by a gate silently becomes `unverified`
+ * with the note "which is not in this project" — a false claim about the
+ * build, produced by a rename nobody connected to this.
+ *
+ * The names used to be `check_page`, `check_types` and `run_tests`, which were
+ * the three TOOLS the model called. Those tools were deleted on 2026-12-09
+ * (see the note in `tools.ts`): the gates still run, server-side, but no tool
+ * by any of those names exists any more. Telling the model the build's facts
+ * under the name of a tool it does not have is prompt-vs-reality drift, which
+ * this project's own notes call the #1 bug class here (bite 4). So they are
+ * named after the gate, which is what they were always reporting.
+ */
+export const GATE_CITATIONS = {
+  page: "page-render-gate",
+  types: "type-check-gate",
+  tests: "test-gate",
+} as const;
+
 /** The gates whose verdicts may stand as evidence on their own. A citation
  *  outside this set and outside the generated file list is not checkable, and
  *  an uncheckable citation is treated as no citation. */
-const GATE_EVIDENCE = new Set(["check_page", "check_types", "run_tests"]);
+const GATE_EVIDENCE: ReadonlySet<string> = new Set(Object.values(GATE_CITATIONS));
 
 const VALID_KINDS = new Set(["visual", "behaviour", "data", "logic"]);
 
@@ -765,9 +791,9 @@ export async function auditCompletion(opts: {
     ...criteria.map((c) => `${c.id} [${c.kind}] ${c.text}`),
     "",
     "WHAT THE BUILD'S OWN GATES REPORTED",
-    `check_page: ${opts.gates.checkPage}`,
-    `check_types: ${opts.gates.checkTypes}`,
-    `run_tests: ${opts.gates.checkTests}`,
+    `${GATE_CITATIONS.page}: ${opts.gates.checkPage}`,
+    `${GATE_CITATIONS.types}: ${opts.gates.checkTypes}`,
+    `${GATE_CITATIONS.tests}: ${opts.gates.checkTests}`,
     "",
     `FILES IN THIS PROJECT (${paths.length})`,
     paths.join("\n"),

@@ -215,6 +215,50 @@ check("more than four routes in one file all reach the API record", () => {
 
 // ── The honest statements ────────────────────────────────────────────────────
 
+// ── the gate section names gates, not deleted tools ─────────────────────────
+// `check_page`, `check_types` and `run_tests` were TOOLS until 2026-12-09.
+// The gates still run — server-side — but no tool by those names exists, and
+// this snapshot is a document the owner reads: naming a tool nobody has sends
+// him looking for something that is not there. The explanatory line was worse
+// than a stale label, because it stated a fact: "`never` means the model did
+// not call that gate", of three gates the model cannot call.
+check("the gate section names the gates and shows their verdicts", () => {
+  const files = { "src/App.tsx": "export default function App() { return null }" };
+  const snap = buildBrainSnapshot({ prompt: "p", files, audit: null, outcome: OUTCOME, schemaApply: null, previous: {}, at: DAY_ONE });
+  const state = snap.CURRENT_STATE ?? "";
+  // Anti-vacuity first: everything below is a negative, and a negative read out
+  // of an absent section passes for the wrong reason.
+  assert.match(state, /## What the gates said on the last build/);
+  assert.match(state, /- Page renders: pass/);
+  assert.match(state, /- Types: pass/);
+  assert.match(state, /- Tests: none/);
+});
+
+check("no gate label names a tool that was deleted", () => {
+  const files = { "src/App.tsx": "export default function App() { return null }" };
+  const snap = buildBrainSnapshot({ prompt: "p", files, audit: null, outcome: OUTCOME, schemaApply: null, previous: {}, at: DAY_ONE });
+  const state = snap.CURRENT_STATE ?? "";
+  const gates = state.slice(state.indexOf("## What the gates said on the last build"));
+  assert.ok(gates.length > 100, "the gate section was not found, so this case proves nothing");
+  for (const gone of ["check_page", "check_types", "run_tests"]) {
+    assert.ok(!gates.includes(gone), `the gate section still says "${gone}"`);
+  }
+});
+
+check("the `never` explanation does not claim the model declined to call a gate", () => {
+  const files = { "src/App.tsx": "export default function App() { return null }" };
+  const snap = buildBrainSnapshot({ prompt: "p", files, audit: null, outcome: OUTCOME, schemaApply: null, previous: {}, at: DAY_ONE });
+  const state = snap.CURRENT_STATE ?? "";
+  // It must still EXPLAIN `never` — the cheap way to stop saying the wrong
+  // thing is to say nothing, and then a reader takes `never` for a pass.
+  assert.match(state, /`never` above means/);
+  assert.ok(
+    !/`never` above means the model did not call that gate/.test(state),
+    "the snapshot still says the model did not call the gate",
+  );
+  assert.match(state, /no verdict was recorded/);
+});
+
 check("a schema that was never applied says so plainly", () => {
   const files = { "src/App.tsx": "x", "src/db/schema.sql": "create table notes (id uuid);", "src/lib/db.ts": "import { createClient } from '@supabase/supabase-js'" };
   const never = buildBrainSnapshot({ prompt: "p", files, audit: null, outcome: OUTCOME, schemaApply: { ran: false, ok: false }, previous: {}, at: DAY_ONE });

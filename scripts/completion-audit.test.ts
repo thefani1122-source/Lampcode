@@ -26,6 +26,7 @@ import {
   formatAcceptanceCriteriaForBuild,
   formatFilesForAudit,
   auditCompletion,
+  GATE_CITATIONS,
 } from "../src/verify/completion-audit.js";
 import type { AcceptanceCriterion } from "../src/db/schema.js";
 import { readFileSync } from "node:fs";
@@ -205,17 +206,55 @@ check(
   "unverified",
 );
 
-check(
-  "parseVerdicts: a gate name is acceptable evidence",
-  parseVerdicts('{"verdicts":[{"id":"R1","status":"proven","evidence":"run_tests"}]}', CRITERIA, PATHS)[0]?.status,
-  "proven",
-);
+// ── the gate names, which are the auditor's prompt and its allow-list ───────
+// Driven from the exported constant, not from a literal: a literal here is a
+// THIRD copy of the same string, and the thing being prevented is two copies
+// drifting. The day a name changes, these cases follow it; the day the prompt
+// stops using the constant, the source case below goes red.
+for (const name of Object.values(GATE_CITATIONS)) {
+  check(
+    `parseVerdicts: the gate name "${name}" is acceptable evidence`,
+    parseVerdicts(
+      `{"verdicts":[{"id":"R1","status":"proven","evidence":"${name}"}]}`,
+      CRITERIA,
+      PATHS,
+    )[0]?.status,
+    "proven",
+  );
+}
 
 check(
   "parseVerdicts: an invented gate name is not",
   parseVerdicts('{"verdicts":[{"id":"R1","status":"proven","evidence":"check_persistence"}]}', CRITERIA, PATHS)[0]
     ?.status,
   "unverified",
+);
+
+// The three tools were deleted on 2026-12-09. Nothing in the prompt invites
+// these names any more, so a verdict citing one is citing something it was
+// never shown — which is the same thing as an invented name.
+for (const gone of ["check_page", "check_types", "run_tests"]) {
+  check(
+    `parseVerdicts: the deleted tool name "${gone}" is not evidence`,
+    parseVerdicts(
+      `{"verdicts":[{"id":"R1","status":"proven","evidence":"${gone}"}]}`,
+      CRITERIA,
+      PATHS,
+    )[0]?.status,
+    "unverified",
+  );
+}
+
+check(
+  "the gate names do not name a tool that no longer exists",
+  Object.values(GATE_CITATIONS).some((n) => /^(check_page|check_types|run_tests)$/.test(n)),
+  false,
+);
+check("there are three of them", Object.values(GATE_CITATIONS).length, 3);
+check(
+  "and they are distinct",
+  new Set(Object.values(GATE_CITATIONS)).size,
+  3,
 );
 
 check(
@@ -547,6 +586,33 @@ ok("broken integrations cannot be hidden behind mock persistence",
   // its cost must reach BOTH the recorded outcome and the running total the cost
   // guard reads. A build whose audit cost is missing from one of them is
   // underreported on the row or unbudgeted in the loop.
+  // ── the prompt's gate labels and the allow-list are ONE string ───────────
+  // The behavioural cases above prove the allow-list accepts GATE_CITATIONS.
+  // This proves the PROMPT uses the same constant, which is the other half:
+  // two literals 700 lines apart look correct for exactly as long as nobody
+  // renames one, and the failure is silent — every criterion proven by a gate
+  // becomes `unverified` with the note "which is not in this project", a false
+  // claim about the build produced by a rename nobody connected to this.
+  //
+  // Line by line, never the block regex (bite 27).
+  const auditSrc = readFileSync(new URL("../src/verify/completion-audit.ts", import.meta.url), "utf8")
+    .split("\n")
+    .filter((line) => {
+      const t = line.trim();
+      return !(t.startsWith("//") || t.startsWith("/*") || t.startsWith("*"));
+    })
+    .join("\n");
+  ok("the comment stripper left completion-audit.ts roughly whole",
+    auditSrc.length > 0 && auditSrc.includes("GATE_CITATIONS"));
+  ok("the allow-list is built from GATE_CITATIONS, not its own literals",
+    /GATE_EVIDENCE[^=]*=\s*new Set\(Object\.values\(GATE_CITATIONS\)\)/.test(auditSrc));
+  for (const key of ["page", "types", "tests"] as const) {
+    ok(`the prompt's ${key} line interpolates the constant`,
+      auditSrc.includes("${GATE_CITATIONS." + key + "}: ${opts.gates."));
+  }
+  ok("and no gate line is a hard-coded tool name",
+    !/`(check_page|check_types|run_tests): \$\{/.test(auditSrc));
+
   const outcomeCost = build.match(/costUsd: result\.costUsd[^,\n]*/)?.[0] ?? "";
   const runningCost = build.match(/cumulativeCostUsd = result\.costUsd[^;\n]*/)?.[0] ?? "";
   ok("the recorded outcome cost includes the acceptance extraction",
