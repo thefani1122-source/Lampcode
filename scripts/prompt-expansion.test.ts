@@ -56,7 +56,7 @@ check(
   "the generic collection preview policy remains available",
   habitExpanded.includes("5–8 realistic domain-specific sample records"),
 );
-const buildRouteSource = readFileSync("src/server/routes/build.ts", "utf8");
+const buildRouteSource = readFileSync("src/build/run-fast-build.ts", "utf8");
 check(
   "full-stack build prompts reuse the same first-run data contract",
   buildRouteSource.includes("expandUserPrompt(prompt)") &&

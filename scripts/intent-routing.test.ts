@@ -115,9 +115,10 @@ console.log("\nAll model-first intent routing and query-mode isolation tests pas
 
 
 // ── End-to-End Route Lifecycle Guarantees for Query vs Build ───────────────
-const buildSrc = readFileSync("src/server/routes/build.ts", "utf-8");
+const buildSrc = readFileSync("src/build/run-fast-build.ts", "utf-8");
 
-// Locate the query handler inside runFastBuild
+// Locate the query handler inside runFastBuild (in src/build/run-fast-build.ts
+// since 2026-12-18; it was in the HTTP route file before that)
 const queryMatch = buildSrc.match(/if\s*\(promptIntent\.type === "query"\)\s*\{([\s\S]*?)return;\s*\}/);
 check("build route has an explicit query execution branch that returns early", Boolean(queryMatch), true);
 

@@ -238,8 +238,8 @@ async function main(): Promise<void> {
       return !(t.startsWith("//") || t.startsWith("/*") || t.startsWith("*"));
     }).join("\n");
 
-  const buildSrc = stripped(await readFile("src/server/routes/build.ts", "utf8"));
-  ok("the build.ts comment stripper kept the file roughly intact",
+  const buildSrc = stripped(await readFile("src/build/run-fast-build.ts", "utf8"));
+  ok("the run-fast-build.ts comment stripper kept the file roughly intact",
     buildSrc.includes("export async function runFastBuild") && buildSrc.length > 200_000,
     `${buildSrc.length} chars — the usual block-comment regex eats this file (bite 27)`);
 

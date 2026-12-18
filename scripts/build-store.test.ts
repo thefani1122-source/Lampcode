@@ -47,7 +47,7 @@ function stripComments(src: string): string {
 
 const storeSrc = readFileSync("src/server/build-store.ts", "utf8");
 const pgSrc = readFileSync("src/server/build-store-postgres.ts", "utf8");
-const buildSrc = readFileSync("src/server/routes/build.ts", "utf8");
+const buildSrc = readFileSync("src/build/run-fast-build.ts", "utf8");
 const indexSrc = readFileSync("src/server/index.ts", "utf8");
 const storeCode = stripComments(storeSrc);
 const pgCode = stripComments(pgSrc);
@@ -69,7 +69,7 @@ ok(
 {
   const lines = buildSrc.split("\n");
   const start = lines.findIndex((l) => l.startsWith("export async function runFastBuild("));
-  ok("runFastBuild is still in build.ts", start > -1);
+  ok("runFastBuild is still in run-fast-build.ts", start > -1);
   let depth = 0, started = false, end = -1;
   for (let i = start; i < lines.length && end === -1; i++) {
     for (const ch of lines[i]!) {

@@ -119,7 +119,7 @@ ok("formatted output includes an actionable remediation", formatted.includes("Br
 // The module existed and nothing called it. These pin the decisions in how it
 // is wired, which are as load-bearing as the detection itself.
 {
-  const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+  const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
 
   ok("the gate is called on the delivered file set", build.includes("findArchitectureGaps(allFiles)"));
   ok("after the repair chain, so it describes the final code", build.indexOf("await withTimeout(previewWork") < build.indexOf("findArchitectureGaps(allFiles)"));

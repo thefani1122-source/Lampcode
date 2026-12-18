@@ -434,7 +434,7 @@ console.log("\n— both run in the build —");
 {
   const sec = readFileSync(new URL("../src/verify/security.ts", import.meta.url), "utf8");
   ok("both are in runSecurityChecks", sec.includes("checkServiceRole(files)") && sec.includes("checkCallerIdentity(files)"));
-  const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+  const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
   ok("and the safe security runner is what the build calls", build.includes("runSecurityChecksSafely(projectId"));
   ok("neither can abort the build", build.includes('c.id.startsWith("secret-") || c.id.startsWith("packages-undeclared-")'));
 
@@ -593,7 +593,7 @@ CREATE POLICY "read_all" ON posts FOR SELECT USING (auth.uid() IS NOT NULL);
   );
 }
 {
-  const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+  const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
   const securityStart = build.indexOf("const failing = report.checks.filter");
   const securityEnd = build.indexOf("const finalSecurityScan", securityStart);
   const securityLoop = securityStart >= 0 && securityEnd > securityStart
@@ -620,7 +620,7 @@ CREATE POLICY "read_all" ON posts FOR SELECT USING (auth.uid() IS NOT NULL);
   );
 }
 {
-  const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+  const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
   const syntaxStart = build.indexOf('usageCategory: "syntax_fix"');
   const syntaxEnd = build.indexOf('logger.error({ sessionId, fixErr }, "Syntax/orphan fix dispatch failed")', syntaxStart);
   const syntaxLoop = syntaxStart >= 0 && syntaxEnd > syntaxStart
@@ -632,7 +632,7 @@ CREATE POLICY "read_all" ON posts FOR SELECT USING (auth.uid() IS NOT NULL);
   );
 }
 {
-  const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+  const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
   ok(
     "the build performs a fresh final security scan after the repair loop",
     build.includes("const finalSecurityScan = await runSecurityChecksSafely") &&
@@ -702,7 +702,7 @@ CREATE POLICY "read_all" ON posts FOR SELECT USING (auth.uid() IS NOT NULL);
   );
 }
 {
-  const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+  const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
   ok(
     "hard-block security findings (secrets, undeclared packages) still fail the build",
     build.includes("const unresolvedHardBlockers = unresolvedSecurity.filter(isHardBlockSecurityCheck)") &&

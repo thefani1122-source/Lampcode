@@ -1,0 +1,2969 @@
+
+> lampcode@1.0.0 test
+> tsx scripts/user-plugins.test.ts && tsx scripts/vitest-parse.test.ts && tsx scripts/classifier.test.ts && tsx scripts/classify-corpus.test.ts && tsx scripts/planner.test.ts && tsx scripts/user-skills.test.ts && tsx scripts/inventory-view.test.ts && tsx scripts/project-skills.test.ts && tsx scripts/memory.test.ts && tsx scripts/project-intelligence.test.ts && tsx scripts/pricing.test.ts && tsx scripts/tool-registry-lazy.test.ts && tsx scripts/mcp-tools.test.ts && tsx scripts/mcp-integration.test.ts && tsx scripts/mcp-oauth-integration.test.ts && tsx scripts/mcp-action-guard.test.ts && tsx scripts/mcp-ssrf.test.ts && tsx scripts/mcp-connection.test.ts && tsx scripts/mcp-transport.test.ts && tsx scripts/mcp-oauth.test.ts && tsx scripts/mcp-health.test.ts && tsx scripts/mcp-parity.test.ts && tsx scripts/mcp-secrets.test.ts && tsx scripts/mcp-relevance.test.ts && tsx scripts/imports.test.ts && tsx scripts/completion-audit.test.ts && tsx scripts/dead-code.test.ts && tsx scripts/wiring.test.ts && tsx scripts/code-intel.test.ts && tsx scripts/impact.test.ts && tsx scripts/data-layer.test.ts && tsx scripts/database-prompt.test.ts && tsx scripts/supabase-creds.test.ts && tsx scripts/interactions.test.ts && tsx scripts/render.test.ts && tsx scripts/page-evaluate-args.test.ts && tsx scripts/page-failure.test.ts && tsx scripts/test-failure.test.ts && tsx scripts/browser-failure-reason.test.ts && tsx scripts/page-gate-applies.test.ts && tsx scripts/query-history.test.ts && tsx scripts/tool-result-contract.test.ts && tsx scripts/cost-ceiling.test.ts && tsx scripts/unfinished-gates.test.ts && tsx scripts/build-notes.test.ts && tsx scripts/repair-context.test.ts && tsx scripts/redis-test-safety.test.ts && tsx scripts/sandbox-shims.test.ts && tsx scripts/sandbox-framework-pairing.test.ts && tsx scripts/auto-check.test.ts && tsx scripts/hollow-tests.test.ts && tsx scripts/delete-file.test.ts && tsx scripts/search.test.ts && tsx scripts/checkpoints.test.ts && tsx scripts/diff.test.ts && tsx scripts/deploy.test.ts && tsx scripts/deploy-run.test.ts && tsx scripts/review.test.ts && tsx scripts/reasoning-tag-splitter.test.ts && tsx scripts/reasoning-router.test.ts && tsx scripts/stream-narration.test.ts && tsx scripts/tool-narration.test.ts && tsx scripts/checks-card.test.ts && tsx scripts/orphan-exports.test.ts && tsx scripts/dispatch-retry.test.ts && tsx scripts/responses-transport.test.ts && tsx scripts/dispatch-record.test.ts && tsx scripts/entry-point-injection.test.ts && tsx scripts/token-budget.test.ts && tsx scripts/prompt-cache.test.ts && tsx scripts/model-routing.test.ts && tsx scripts/workspace-base.test.ts && tsx scripts/tool-result-limit.test.ts && tsx scripts/gate-evidence.test.ts && tsx scripts/ts-project.test.ts && tsx scripts/sandbox-retry.test.ts && tsx scripts/sandbox-driver.test.ts && tsx scripts/local-driver.test.ts && tsx scripts/build-reporter.test.ts && tsx scripts/terminal-reporter.test.ts && tsx scripts/desktop-reporter.test.ts && tsx scripts/cli-host.test.ts && tsx scripts/desktop-engine.test.ts && tsx scripts/desktop-packaging.test.ts && tsx scripts/build-store.test.ts && tsx scripts/build-store-local.test.ts && tsx scripts/toolchain.test.ts && tsx scripts/driver-selection.test.ts && tsx scripts/cli.test.ts && tsx scripts/cli-config.test.ts && tsx scripts/cli-interrupt.test.ts && tsx scripts/cli-session.test.ts && tsx scripts/package-publish.test.ts && tsx scripts/dev-server-probe.test.ts && tsx scripts/ingest.test.ts && tsx scripts/repo-mode.test.ts && tsx scripts/api-contract.test.ts && tsx scripts/authz-probe.test.ts && tsx scripts/input-fuzz.test.ts && tsx scripts/framework-rules.test.ts && tsx scripts/payment-rules.test.ts && tsx scripts/inspection-coverage.test.ts && tsx scripts/github-commit.test.ts && tsx scripts/tenant-isolation.test.ts && tsx scripts/review-scope.test.ts && tsx scripts/payment-authz.test.ts && tsx scripts/checks-card-verification.test.ts && tsx scripts/regression.test.ts && tsx scripts/persistence.test.ts && tsx scripts/build-evidence.test.ts && tsx scripts/sandbox-scripts.test.ts && tsx scripts/test-harness.test.ts && tsx scripts/framework-detect.test.ts && tsx scripts/outcome-projection.test.ts && tsx scripts/security.test.ts && tsx scripts/threat-model.test.ts && tsx scripts/jwt-forwarding.test.ts && tsx scripts/env-example.test.ts && tsx scripts/allowed-origins.test.ts && tsx scripts/env-empty.test.ts && tsx scripts/required-vars.test.ts && tsx scripts/eval/auth.test.ts && tsx scripts/eval/score.test.ts && tsx scripts/eval/browser-evidence.test.ts && tsx scripts/architecture.test.ts && tsx scripts/capabilities.test.ts && tsx scripts/backend-preview.test.ts && tsx scripts/backend-probe.test.ts && tsx scripts/e2b-template.test.ts && tsx scripts/tiers.test.ts && tsx scripts/storage.test.ts && tsx scripts/web-search.test.ts && tsx scripts/pseudo-tools.test.ts && tsx scripts/mcp-escalation.test.ts && tsx scripts/lifecycle.test.ts && tsx scripts/project-isolation.test.ts && tsx scripts/vision.test.ts && tsx scripts/shell.test.ts && tsx scripts/model-tools.test.ts && tsx scripts/analysis-scope.test.ts && tsx scripts/self-tools.test.ts && tsx scripts/journey.test.ts && tsx scripts/audit-repair.test.ts && tsx scripts/render-fix-targets.test.ts && tsx scripts/apply-parsed.test.ts && tsx scripts/socket-adapter.test.ts && tsx scripts/preview-auth-guidance.test.ts && tsx scripts/rest-query.test.ts && tsx scripts/integrations-status.test.ts && tsx scripts/rest-write.test.ts && tsx scripts/github-write.test.ts && tsx scripts/vercel-write.test.ts && tsx scripts/test-registration.test.ts && tsx scripts/intent-routing.test.ts && tsx scripts/product-ui-design.test.ts && tsx scripts/prompt-expansion.test.ts && tsx scripts/build-recovery.test.ts && tsx scripts/context-orchestration.test.ts && tsx scripts/prompt-composition.test.ts && tsx scripts/npm-manifest.test.ts && tsx scripts/prompt-ceiling.test.ts && tsx scripts/mcp-discovery.test.ts && tsx scripts/brain-snapshot.test.ts
+
+All declarative plugin package checks passed.
+
+╔══════════════════════════════════════════════════════╗
+║       MISSING REQUIRED ENVIRONMENT VARIABLES         ║
+╚══════════════════════════════════════════════════════╝
+  - DATABASE_URL
+  - SUPABASE_URL
+  - SUPABASE_SERVICE_KEY
+  - REDIS_URL
+  - ENCRYPTION_KEY
+  - LLM_ENDPOINT_URL — where to send the model request. It ends at /openai with no trailing slash.
+  - LLM_API_KEY — the credential for that endpoint, sent as a bearer token.
+  - LLM_MODEL_NAME — which deployment to call. On Azure this is the DEPLOYMENT name, not the catalogue name.
+  - E2B_API_KEY — the e2b driver builds in a remote sandbox and cannot create one without this. Use --driver local to build in this directory instead.
+
+Add them to your .env file.
+The server will start but most endpoints will be unavailable
+until these variables are configured.
+
+[redis] Neither REDIS_URL nor REDIS_PUBLIC_URL is set — Redis-dependent features (BullMQ, interview sessions) will be unavailable until one of them is set in the host's environment settings.
+✔ mixed run: outcome
+✔ mixed run: counts
+✔ mixed run: one failure collected
+✔ mixed run: failure names the test, not the file
+✔ mixed run: message keeps expected/received
+✔ mixed run: message is the assertion plus one frame
+✔ mixed run: keeps the frame in the project's own file
+✔ mixed run: drops node_modules frames
+✔ component failure: outcome
+✔ component failure: keeps what testing-library said
+✔ component failure: drops node_modules frames
+✔ component failure: message stays bounded
+✔ all passing: outcome
+✔ all passing: counts
+✔ all passing: no failures listed
+✔ no test files: outcome is none, NOT passed
+✔ no test files: nothing counted
+✔ vitest missing: outcome
+✔ vitest missing: reason says so plainly
+✔ startup crash: outcome
+✔ empty output: outcome
+✔ truncated report: outcome
+✔ report with zero tests: outcome
+✔ a file that cannot be loaded is a FAILURE, not 'none'
+✔ and it is reported, so the model has something to fix
+✔ the failure names the file
+✔ and gives the reason vitest gave
+✔ a broken file beside a passing one is NOT 'passed'
+✔ the counts still come from the report
+✔ the passing test is not reported as a failure
+✔ and the one failure is the file that could not load
+✔ a clean run with suite counts still passes
+✔ a run vitest calls failed is not reported as passed
+✔ and it says the report named nothing, rather than inventing a test
+✔ a test's own JSON log does not shadow the report
+✔ noisy run: counts come from the report
+
+all cases passed
+
+— model output validation —
+✔ Next.js frontend-only decision is preserved
+✔ Next.js frontend-only decision has no backend
+✔ local browser persistence is distinct from a database
+✔ model tool needs are retained for the agent
+✔ Next.js Route Handlers can be full-stack without Supabase
+✔ Next.js server APIs use its Node runtime
+✔ React/Vite frontend can be selected by the model
+✔ React/Hono full-stack with Supabase is supported
+✔ React/Vite can use the Python backend when the model selects it
+✔ FastAPI can select the supported Supabase persistence path
+✔ the current FastAPI scaffold rejects MongoDB instead of receiving Hono-only instructions
+✔ unknown tool names invalidate the model decision instead of becoming tool grants
+✔ legacy needsServer classifier output is rejected
+✔ malformed JSON is rejected
+✔ empty model response is rejected
+✔ Next.js with Python backend is rejected
+✔ frontend-only with Supabase is rejected
+✔ full-stack with no backend runtime is rejected
+✔ full-stack without a database cannot silently select browser-local persistence
+✔ Supabase cannot be paired with browser-local persistence
+
+— model invocation and original prompt preservation —
+✔ model receives the exact original user request
+✔ original prompt is passed as a JSON-encoded data string
+✔ missing architecture dispatcher fails closed without guessing
+✔ architecture planning prompt advertises its dedicated decision mode
+✔ architecture planning is not biased by the default Next.js implementation skill
+✔ architecture planning does not receive Vite/Hono implementation skills
+
+— metadata, not keyword matching, controls prompt/runtime selection —
+✔ new projects default to Next.js without reading prompt vocabulary
+✔ React is selected by a trusted framework marker
+✔ Next.js is selected by a trusted framework marker
+✔ TanStack remains readable as an explicit trusted marker
+✔ database words in raw user text do not select Supabase
+✔ database words in raw user text do not select MongoDB
+✔ database marker selects Supabase
+✔ database marker selects MongoDB
+✔ backend runtime comes from model metadata
+✔ no database keyword means no inferred full-stack prompt
+✔ trusted full-stack marker selects full-stack prompt
+✔ explicit frontend metadata overrides a legacy full-stack prefix
+✔ legacy Vite sandbox can be reused for React
+✔ legacy Vite sandbox is not reused for Next.js
+✔ Next.js sandbox is reused for Next.js
+✔ Next.js sandbox is replaced for React
+
+— skill routing follows trusted architecture markers —
+✔ Next.js production skill is available for frontend-only Next builds
+✔ frontend-only Next build does not receive Supabase RLS
+✔ frontend-only Next build does not receive database RLS
+✔ React/Hono skill follows a React backend decision
+✔ database-free Hono does not receive Supabase RLS
+✔ Next.js Supabase build receives Supabase RLS skill
+✔ Next.js Supabase build receives database security guidance
+
+All model-owned build architecture cases passed.
+[2026-12-18 15:24:52.646 +0000] [34mDEBUG[39m (5558): [36mPrompt built[39m
+    [35magentType[39m: "planning"
+    [35mestimatedInputTokens[39m: 4373
+
+— model decision schema —
+✔ a model-selected Next.js server without database is valid
+✔ legacy boolean-only classifier output is no longer accepted
+✔ an invalid framework is rejected instead of silently mapped to React
+✔ an unsupported tool cannot become an authorized capability
+
+— architecture prompt rules —
+✔ new projects default to Next.js App Router
+✔ React/Vite requires an explicit or project-specific reason
+✔ frontend-only does not imply or require a server
+✔ a server can exist without a database
+✔ browser-local storage is distinguished from shared database persistence
+✔ required tool capabilities are model-selected recommendations, not grants
+
+— original prompt delivery —
+✔ the historical evaluation corpus still contains 22 tasks
+✔ model architecture input JSON-encodes the exact original prompt: counter
+✔ model architecture input keeps the original request after the architecture contract: counter
+✔ model architecture input JSON-encodes the exact original prompt: counter-journey
+✔ model architecture input keeps the original request after the architecture contract: counter-journey
+✔ model architecture input JSON-encodes the exact original prompt: todo
+✔ model architecture input keeps the original request after the architecture contract: todo
+✔ model architecture input JSON-encodes the exact original prompt: pricing-page
+✔ model architecture input keeps the original request after the architecture contract: pricing-page
+✔ model architecture input JSON-encodes the exact original prompt: form-validation
+✔ model architecture input keeps the original request after the architecture contract: form-validation
+✔ model architecture input JSON-encodes the exact original prompt: kanban
+✔ model architecture input keeps the original request after the architecture contract: kanban
+✔ model architecture input JSON-encodes the exact original prompt: dashboard
+✔ model architecture input keeps the original request after the architecture contract: dashboard
+✔ model architecture input JSON-encodes the exact original prompt: data-table
+✔ model architecture input keeps the original request after the architecture contract: data-table
+✔ model architecture input JSON-encodes the exact original prompt: calendar
+✔ model architecture input keeps the original request after the architecture contract: calendar
+✔ model architecture input JSON-encodes the exact original prompt: chat-ui
+✔ model architecture input keeps the original request after the architecture contract: chat-ui
+✔ model architecture input JSON-encodes the exact original prompt: file-explorer
+✔ model architecture input keeps the original request after the architecture contract: file-explorer
+✔ model architecture input JSON-encodes the exact original prompt: settings-tabs
+✔ model architecture input keeps the original request after the architecture contract: settings-tabs
+✔ model architecture input JSON-encodes the exact original prompt: wizard-state
+✔ model architecture input keeps the original request after the architecture contract: wizard-state
+✔ model architecture input JSON-encodes the exact original prompt: search-filter
+✔ model architecture input keeps the original request after the architecture contract: search-filter
+✔ model architecture input JSON-encodes the exact original prompt: theme-system
+✔ model architecture input keeps the original request after the architecture contract: theme-system
+✔ model architecture input JSON-encodes the exact original prompt: python-api
+✔ model architecture input keeps the original request after the architecture contract: python-api
+✔ model architecture input JSON-encodes the exact original prompt: crm
+✔ model architecture input keeps the original request after the architecture contract: crm
+✔ model architecture input JSON-encodes the exact original prompt: project-tracker
+✔ model architecture input keeps the original request after the architecture contract: project-tracker
+✔ model architecture input JSON-encodes the exact original prompt: form-builder
+✔ model architecture input keeps the original request after the architecture contract: form-builder
+✔ model architecture input JSON-encodes the exact original prompt: spreadsheet
+✔ model architecture input keeps the original request after the architecture contract: spreadsheet
+✔ model architecture input JSON-encodes the exact original prompt: editor-undo
+✔ model architecture input keeps the original request after the architecture contract: editor-undo
+✔ model architecture input JSON-encodes the exact original prompt: invoicing
+✔ model architecture input keeps the original request after the architecture contract: invoicing
+
+— classifier implementation has no prompt-keyword decision layer —
+✔ the old server keyword regex is removed
+✔ the old client keyword regex is removed
+✔ the old auth keyword regex is removed
+✔ the old readSignals decision layer is removed
+✔ the old heuristic decide() fallback is removed
+✔ architecture is requested from a model dispatch
+✔ and not from the planner's or the audit's agent type
+✔ model failure does not fall back to regex or a guessed framework
+✔ a second bounded call can repair invalid model JSON
+
+64 model-owned build architecture checks passed.
+✔ existing React projects with backend artifacts use the full-stack edit route
+✔ existing React frontend-only projects keep the frontend edit route
+✔ a frontend-only Next.js App Router project keeps the frontend edit route
+✔ a Next.js project with Route Handlers uses the full-stack edit route
+✔ a new app never enters the existing-project full-stack edit route
+✔ existing full-stack edits are identified as an existing project, not a new frontend
+✔ existing backend artifacts are explicitly preserved
+✔ existing MongoDB provider is not replaced with browser storage
+✔ absence of a backend file in selected context is not treated as proof of frontend-only architecture
+✔ a declined database setup is distinct from a connected or browser-persisted database
+✔ a full-stack database decline does not silently tell the agent to use localStorage
+✔ Next.js planner context names the App Router as its framework
+✔ Next.js server runtime without a database does not invent a Supabase setup
+✔ an unconfirmed database connection is not falsely reported as declined
+✔ new frontend-only builds receive an explicit no-backend shape
+✔ existing MongoDB package/configuration is detected
+✔ existing Supabase package/configuration is detected
+✔ an unidentified existing database is left unknown rather than guessed
+✔ stripping comments leaves most of the source — otherwise every check below is vacuous
+✔ there is no separate planning dispatch any more
+✔ and nothing dispatches on the planning agent type from the build route
+✔ the builder still receives the trusted build shape
+✔ existing React backend edits are routed through buildFullstackEditPrompt
+✔ the feature-addition shortcut does not bypass the full-stack edit mode
+✔ agentic full-stack edits are directed to sandbox tools, not fenced code or pipeline markers
+✔ pipeline full-stack edits retain complete filename-fenced output
+✔ full-stack edit prompt helper varies its write instruction by agentic mode
+✔ MongoDB full-stack builds are not sent through the Supabase-only database connection gate
+✔ MongoDB full-stack projects do not receive the Supabase-specific Hono skill
+✔ MongoDB security requests retain generic database guidance but skip Supabase RLS guidance
+✔ MongoDB full-stack projects still receive core production and product UI skills
+✔ Supabase full-stack projects retain the Hono skill for the React/Vite Hono runtime
+✔ Next.js builds do not receive the React/Hono architecture skill
+✔ TanStack builds do not receive the React/Hono architecture skill
+✔ FastAPI builds do not receive the React/Hono architecture skill
+✔ browser-only frontend builds receive the current E2B runtime rules, not obsolete Sandpack restrictions
+✔ E2B frontend skill permits browser storage when it is the selected persistence architecture
+✔ new full-stack builds retain their required scaffolding and provider instructions
+✔ full-stack edit prompt still includes the edit-mode preservation contract
+✔ agentic full-stack edits use complete-file writes rather than pipeline surgical markers
+✔ non-agentic full-stack edits also use complete files and do not inherit generic surgical markers
+✔ existing React/Hono edits carry the real existing project files into the generation message
+✔ existing-project edits do not receive fresh Supabase or MongoDB schema scaffolding
+✔ existing full-stack edits do not receive new-app scaffold/rewrite instructions
+✔ existing projects skip the Supabase-only full-stack scaffolding skill
+✔ existing-project security edits keep generic DB rules without assuming Supabase RLS
+✔ unknown existing database providers do not silently receive Supabase DB instructions
+
+all cases passed
+[2026-12-18 15:24:53.037 +0000] [34mDEBUG[39m (5599): [36mPrompt built[39m
+    [35magentType[39m: "frontend"
+    [35mestimatedInputTokens[39m: 20332
+[2026-12-18 15:24:53.038 +0000] [34mDEBUG[39m (5599): [36mPrompt built[39m
+    [35magentType[39m: "frontend"
+    [35mestimatedInputTokens[39m: 14679
+[2026-12-18 15:24:53.039 +0000] [34mDEBUG[39m (5599): [36mPrompt built[39m
+    [35magentType[39m: "frontend"
+    [35mestimatedInputTokens[39m: 8675
+[2026-12-18 15:24:53.041 +0000] [34mDEBUG[39m (5599): [36mPrompt built[39m
+    [35magentType[39m: "frontend"
+    [35mestimatedInputTokens[39m: 17535
+All user skill document validation checks passed.
+✔ the declared hosts are shown
+✔ secret NAMES are shown
+✔ the runtime comes from the manifest
+✔ the write scope comes from the manifest
+✔ nothing is reported as a problem
+✔ the fingerprint is short enough to compare by eye, and is not the whole hash
+✔ the files are listed
+✔ an empty host list is shown as empty, because that is a real answer
+✔ a missing manifest yields NULL hosts, never an empty list
+✔ and it says why
+✔ secrets are unknown too, not none
+✔ the runtime is unknown too
+✔ the tool is still listed, not hidden
+✔ an unreadable manifest yields NULL hosts as well
+✔ and it carries the parser's own reason, not a guess
+✔ a multi-line description cannot become two lines on the page
+✔ invisible characters are stripped from a name
+✔ the source marker is what tells them apart
+✔ a manual skill is not a tool
+✔ the refusal says where the row can be managed
+✔ each supported capability kind is counted
+✔ a kind this product does not support is dropped, not displayed
+✔ the commit is shortened
+✔ the version a rollback would restore is named
+✔ no snapshot means no rollback offered
+✔ a disabled plugin is reported as disabled and still listed
+✔ a repository value that is not an https URL is not linked: "javascript:alert(1)"
+✔ a repository value that is not an https URL is not linked: "data:text/html,<script>alert(1)</script>"
+✔ a repository value that is not an https URL is not linked: "http://github.com/acme/x"
+✔ a repository value that is not an https URL is not linked: ""
+✔ a repository value that is not an https URL is not linked: "not a url"
+✔ a real https repository is passed through
+
+All inventory view cases passed.
+
+╔══════════════════════════════════════════════════════╗
+║       MISSING REQUIRED ENVIRONMENT VARIABLES         ║
+╚══════════════════════════════════════════════════════╝
+  - DATABASE_URL
+  - SUPABASE_URL
+  - SUPABASE_SERVICE_KEY
+  - REDIS_URL
+  - ENCRYPTION_KEY
+  - LLM_ENDPOINT_URL — where to send the model request. It ends at /openai with no trailing slash.
+  - LLM_API_KEY — the credential for that endpoint, sent as a bearer token.
+  - LLM_MODEL_NAME — which deployment to call. On Azure this is the DEPLOYMENT name, not the catalogue name.
+  - E2B_API_KEY — the e2b driver builds in a remote sandbox and cannot create one without this. Use --driver local to build in this directory instead.
+
+Add them to your .env file.
+The server will start but most endpoints will be unavailable
+until these variables are configured.
+
+[2026-12-18 15:24:53.990 +0000] [34mDEBUG[39m (5670): [36mPrompt built[39m
+    [35magentType[39m: "frontend"
+    [35mestimatedInputTokens[39m: 7313
+All project-defined skill checks passed.
+✔ first build records its prompt
+✔ the second build appends, keeping the first
+✔ history keeps accumulating in order
+✔ oldest entry survives three builds
+✔ history is capped at 8
+✔ the cap drops the oldest, not the newest
+✔ no memory yields no history
+✔ memory in the OLD LLM shape yields no history
+✔ empty string yields no history
+✔ parsing stops at the next section
+✔ non-numbered lines in the section are ignored
+✔ a long prompt is truncated
+✔ truncation is marked
+✔ frontend-only with localStorage
+✔ a Python backend is detected from main.py
+✔ a Node backend is detected from src/server/*.ts
+✔ Supabase and mongoose are both reported
+✔ charting and animation libraries are named
+✔ non-source files do not contribute to the stack
+✔ CREATE TABLE variants are all picked up
+✔ duplicate table names are collapsed
+✔ no SQL files means no tables
+✔ an empty SQL file means no tables
+✔ the :root block's variables are extracted
+✔ a :root block with no custom properties is not tokens
+✔ no css file means no tokens
+✔ a css file with no :root means no tokens
+✔ views are listed
+✔ components are listed
+✔ logic modules are listed
+✔ tests are listed separately
+✔ a test file is not also a logic module
+✔ backend files are listed when there is a backend
+✔ declared tables are named
+✔ design tokens are carried
+✔ tokens come with an instruction not to change them
+✔ it says it was derived, not written by a model
+✔ it does not restate the manifest's export lists
+✔ no backend section when there is no backend
+✔ no token section when the project has no tokens
+✔ absence of SQL is stated rather than omitted
+✔ an empty project still produces memory
+✔ an empty project still records the prompt
+✔ a sizeable project's memory stays compact
+
+all cases passed
+
+╔══════════════════════════════════════════════════════╗
+║       MISSING REQUIRED ENVIRONMENT VARIABLES         ║
+╚══════════════════════════════════════════════════════╝
+  - DATABASE_URL
+  - SUPABASE_URL
+  - SUPABASE_SERVICE_KEY
+  - REDIS_URL
+  - ENCRYPTION_KEY
+  - LLM_ENDPOINT_URL — where to send the model request. It ends at /openai with no trailing slash.
+  - LLM_API_KEY — the credential for that endpoint, sent as a bearer token.
+  - LLM_MODEL_NAME — which deployment to call. On Azure this is the DEPLOYMENT name, not the catalogue name.
+  - E2B_API_KEY — the e2b driver builds in a remote sandbox and cannot create one without this. Use --driver local to build in this directory instead.
+
+Add them to your .env file.
+The server will start but most endpoints will be unavailable
+until these variables are configured.
+
+[redis] Neither REDIS_URL nor REDIS_PUBLIC_URL is set — Redis-dependent features (BullMQ, interview sessions) will be unavailable until one of them is set in the host's environment settings.
+[2026-12-18 15:24:55.468 +0000] [34mDEBUG[39m (5722): [36mPrompt built[39m
+    [35magentType[39m: "frontend"
+    [35mestimatedInputTokens[39m: 7254
+All project-intelligence regression checks passed.
+
+╔══════════════════════════════════════════════════════╗
+║       MISSING REQUIRED ENVIRONMENT VARIABLES         ║
+╚══════════════════════════════════════════════════════╝
+  - DATABASE_URL
+  - SUPABASE_URL
+  - SUPABASE_SERVICE_KEY
+  - REDIS_URL
+  - ENCRYPTION_KEY
+  - LLM_ENDPOINT_URL — where to send the model request. It ends at /openai with no trailing slash.
+  - LLM_API_KEY — the credential for that endpoint, sent as a bearer token.
+  - LLM_MODEL_NAME — which deployment to call. On Azure this is the DEPLOYMENT name, not the catalogue name.
+  - E2B_API_KEY — the e2b driver builds in a remote sandbox and cannot create one without this. Use --driver local to build in this directory instead.
+
+Add them to your .env file.
+The server will start but most endpoints will be unavailable
+until these variables are configured.
+
+✔ fresh input and output are priced at the headline rates
+✔ zero tokens cost nothing
+✔ a mostly-cached prompt costs a fraction of a fresh one
+✔ the cached count is reported back
+✔ a fully-cached prompt is billed entirely at the cached rate
+✔ cached above the total is clamped, never negative
+✔ a negative cached count is ignored
+✔ a cache write costs more than fresh input, not less
+✔ reads and writes in one call are priced separately
+✔ a write that would overflow the total is clamped against the read
+✔ normalised Anthropic usage prices the cache read
+✔ dropping the cache read would have under-billed
+✔ an unknown model still produces a non-zero cost
+✔ model lookup is case-insensitive
+✔ totalTokens is input plus output
+✔ gpt-6-astra input is $10/M
+✔ gpt-6-astra output is $50/M
+✔ gpt-6-luna is the cheap one
+✔ gpt-6.1-terra sits between
+✔ kimi-k3.1-pro output is $11.50/M
+✔ a deployment name's casing does not change the bill
+✔ gpt-6-astra is priced, not falling through to DEFAULT_PRICING
+✔ gpt-6.2-astra is priced, not falling through to DEFAULT_PRICING
+✔ gpt-6-sol is priced, not falling through to DEFAULT_PRICING
+✔ gpt-6.1-sol is priced, not falling through to DEFAULT_PRICING
+✔ gpt-6.1-terra is priced, not falling through to DEFAULT_PRICING
+✔ gpt-6-luna is priced, not falling through to DEFAULT_PRICING
+✔ kimi-k3.1-pro is priced, not falling through to DEFAULT_PRICING
+✔ gpt-6-astra cached input bills at Azure's published $1/M
+
+all cases passed
+[2026-12-18 15:24:55.948 +0000] [33mWARN[39m (5745): [36mNo pricing entry for this model — billing at DEFAULT_PRICING, which is a guess. Add it to MODEL_PRICING.[39m
+    [35mmodel[39m: "some-model-nobody-priced"
+✔ comment stripping keeps the file, rather than eating it
+✔ the registry still has static imports to check
+✔ every static import in registry.ts is type-only
+✔ REGISTRY is a top-level variable declaration
+✔ and it is still `new Map(...)`
+✔ whose single argument is an array literal
+✔ holding 50+ entries
+✔ every entry starts with a string-literal tool name
+✔ every entry's value is a function, i.e. a loader
+✔ loaders were found to check
+✔ every loader points at a module that exists on disk
+✔ executeTool exists in tools.ts
+✔ it tests registration
+✔ it loads the handler
+✔ it still refuses a sandbox tool with no project
+✔ registration is tested before the import
+✔ the sandbox refusal comes before the import too
+✔ note_finding loads to a function
+✔ the loader runs once across two calls
+✔ and both calls return the handler it loaded
+✔ the memo probe is removed from the map
+✔ an unregistered name does not throw
+✔ and resolves to undefined
+✔ a loader returning a non-function throws
+✔ and the message names the tool
+✔ and says where the fault is
+✔ the probe is removed again
+✔ every deferred name is registered
+✔ the deferred set is not empty
+
+29 lazy-registry checks, 0 failed
+✔ exactly the allowed tools become read tools
+✔ a destructive tool is never in the read set
+✔ an ambiguous tool is offered behind approval, not hidden
+✔ read and write sets are disjoint
+✔ registry resolves a read tool to its server and real tool name
+✔ a null authToken survives — it must not become an empty Bearer header
+✔ every offered tool has a registry entry to execute it
+✔ same tool name on two servers stays distinct
+✔ the server's own input schema is carried through
+✔ a tool with no advertised schema still gets a valid object schema
+✔ no servers means no tools
+✔ no report means no tools
+✔ a tool for a disconnected server is dropped
+✔ a discovery-failed tool is not offered
+✔ the envelope that broke the real connection is unwrapped
+✔ a correctly-stored flat object is returned untouched
+✔ creds alongside other keys is data, not an envelope
+✔ a lone creds holding a STRING is a credential, not an envelope
+✔ a lone creds holding null is left alone
+✔ an empty object survives
+✔ a doubly-wrapped envelope is unwrapped exactly one level
+✔ push_files is reachable behind approval
+✔ create_or_update_file is reachable too
+✔ create_repository still is
+✔ a read tool stays on the read path
+✔ and is NOT duplicated into the write proxy
+✔ every write-proxied tool is registered for dispatch
+✔ the SDK offers the protocol we recorded
+✔ it still accepts the 2025-06-18 spec
+✔ and the stateful 2025-03-26 one
+✔ the negotiated default is not newer than what servers support
+✔ every static tool has a registry entry and the registry has no extras
+✔ static tool registry covers all definitions
+✔ runtime MCP write/read proxy paths are documented outside the static registry
+
+all cases passed
+ok real SDK initialize and listTools reached the local mock
+ok only the app-owned known read tool is auto-enabled
+ok read-like untrusted name cannot bypass approval
+ok provider readOnlyHint cannot bypass approval
+ok credential-valued tool names are omitted
+ok unannotated write remains available on approval path
+ok provider schema text is redacted before entering model tool definitions
+[2026-12-18 15:24:58.446 +0000] [33mWARN[39m (5826): [36m[mcp-tool-classifier] unsafe tool metadata omitted[39m
+    [35mserver[39m: "github"
+    [35mcategory[39m: "invalid_tool_metadata"
+    [35momitted[39m: 1
+[2026-12-18 15:24:58.447 +0000] [32mINFO[39m (5826): [36m[mcp-tool-classifier] discovery pass[39m
+    [35mservers[39m: [
+      "github"
+    ]
+    [35mtools[39m: 4
+    [35mallowed[39m: 1
+    [35mfailed[39m: 0
+    [35mdurationMs[39m: 45
+ok URL-embedded credentials are redacted from discovered schemas
+ok OpenAI gateway read proxy exposes only the confirmed read
+ok Anthropic gateway write proxy exposes ambiguous writes behind approval
+[2026-12-18 15:24:58.456 +0000] [33mWARN[39m (5826): [36m[mcp-tool-classifier] unsafe tool metadata omitted[39m
+    [35mserver[39m: "github"
+    [35mcategory[39m: "invalid_tool_metadata"
+    [35momitted[39m: 1
+[2026-12-18 15:24:58.457 +0000] [32mINFO[39m (5826): [36m[mcp-tool-classifier] discovery pass[39m
+    [35mservers[39m: [
+      "github"
+    ]
+    [35mtools[39m: 4
+    [35mallowed[39m: 1
+    [35mfailed[39m: 0
+    [35mdurationMs[39m: 10
+ok local mock read executes through the MCP SDK
+ok denied write is stopped before the mock server receives it
+ok approved write executes on the mock MCP server
+ok credential echoed by a tool result is redacted before model context
+ok write proxy remains separated from the automatic read registry
+ok authentication failure returns a safe category
+ok authentication failure does not expose credentials
+[2026-12-18 15:24:58.481 +0000] [33mWARN[39m (5826): [36m[mcp] callTool failed[39m
+    [35mcategory[39m: "transport_error"
+    [35mserverSlug[39m: "github"
+ok cross-origin redirect from an MCP endpoint is not followed
+ok the recorder handles MCP tool calls
+ok and writes them as tool rows
+ok marked as MCP, so the transcript can tell them apart
+ok naming the server they went to
+ok with a label written for a person
+ok and the outcome recorded either way
+24 local MCP integration checks passed
+ok local mock starts OAuth authorization
+ok SDK registration and PKCE verifier are persisted
+ok authorization redirect carries state and PKCE challenge
+ok OAuth callback exchanges the local authorization code
+ok callback stores access and refresh tokens in the session
+ok expired-session refresh uses the provider refresh token
+ok refresh token survives a response that omits rotation
+ok failed refresh returns to authorization instead of using the expired access token
+8 local OAuth integration checks passed
+ok legacy MCP path remains usable without user servers
+ok one user server is refused by the legacy path
+ok multiple user servers are refused by the legacy path
+3 legacy MCP guard checks passed
+ok public IPv4 is accepted
+ok 127.0.0.1 is rejected
+ok 10.1.2.3 is rejected
+ok 172.16.0.1 is rejected
+ok 192.168.1.1 is rejected
+ok 169.254.169.254 is rejected
+ok 100.64.0.1 is rejected
+ok 192.0.2.1 is rejected
+ok 198.18.0.1 is rejected
+ok 224.0.0.1 is rejected
+ok public IPv6 is accepted
+ok ::1 is rejected
+ok fc00::1 is rejected
+ok fe80::1 is rejected
+ok ::ffff:127.0.0.1 is rejected
+ok 2001:db8::1 is rejected
+ok 2001:10::1 is rejected
+ok 2002::1 is rejected
+ok 3fff::1 is rejected
+ok mixed public/private DNS answers fail closed
+ok cloud metadata host is rejected before connecting
+ok private IP and metadata path are rejected
+22 MCP SSRF checks passed
+✔ GitHub's hosted MCP uses OAuth
+✔ GitHub's hosted MCP has no static credential form
+✔ GitHub OAuth session connects as bearer
+✔ GitHub rows connected before the OAuth flip keep their PAT working
+✔ an OAuth session wins over a leftover PAT in the same row
+✔ Stitch is an api_key provider, not OAuth
+✔ Stitch asks for exactly one credential: the Stitch API key
+✔ Stitch connection uses the API key with X-Goog-Api-Key header
+✔ Stitch invents no header without a key
+✔ embedded-token endpoint does not duplicate URL auth
+✔ Exa public MCP does not require a fabricated key
+✔ Vercel connection uses bearer access token
+✔ Vercel's hosted MCP has no static credential form after the OAuth flip
+✔ Railway hosted MCP uses OAuth
+✔ Railway's hosted MCP has no static credential form after the OAuth flip
+✔ Railway rows connected with an API token keep working on the hosted MCP
+✔ Resend hosted MCP uses OAuth
+✔ Resend rows connected with an API key keep working on the hosted MCP
+✔ MongoDB hosted MCP uses OAuth
+✔ MongoDB's hosted MCP has no static credential form after the OAuth flip
+✔ Supabase hosted MCP uses OAuth
+✔ Supabase hosted MCP points at mcp.supabase.com
+✔ Supabase rows from the dedicated PAT route keep working as bearer
+✔ Netlify hosted MCP uses OAuth
+✔ Netlify hosted MCP points at Netlify's remote server
+✔ Netlify PAT rows keep working on the hosted MCP
+✔ OAuth session wins over a stored Netlify PAT
+✔ notion hosted MCP uses OAuth
+✔ notion hosted MCP has no incompatible static credential form
+✔ sentry hosted MCP uses OAuth
+✔ sentry hosted MCP has no incompatible static credential form
+✔ framer hosted MCP uses OAuth
+✔ framer hosted MCP has no incompatible static credential form
+✔ custom server can use explicit header auth
+✔ cleartext non-local custom MCP URLs are rejected
+✔ IPv6 loopback custom MCP URLs are rejected
+✔ metadata service paths are rejected
+✔ malformed provider URLs are rejected
+All MCP connection resolution cases passed.
+ok explicit SSE endpoint prefers SSE
+ok SSE endpoint with trailing slash is recognized
+ok SSE endpoint with query parameters is recognized
+ok Streamable HTTP endpoint falls back to SSE
+ok similar but non-SSE paths use Streamable HTTP first
+5 MCP transport selection checks passed
+✔ state is generated with high entropy
+✔ only the hash is persisted for callback matching
+✔ PKCE verifier is persisted in the encrypted session owner
+✔ same-origin OAuth resource is accepted
+✔ cross-origin OAuth resource is rejected
+✔ authorization redirect URL is not fabricated before SDK challenge
+✔ static client is seeded so the SDK skips dynamic registration
+✔ the seeded client carries its token endpoint auth method
+✔ an existing client registration is never overwritten
+All MCP OAuth provider cases passed.
+? HTTP status is a safe failure category
+? timeout detail is reduced to a category
+? unknown failures do not echo provider response text
+? custom URL rejects loopback addresses
+? custom URL rejects cloud metadata address
+? custom API key requires an explicit safe header name
+? custom credentials are checked before persistence
+? registry provider credentials are checked before persistence
+? OAuth-only providers reject token-form connection attempts
+? successful OAuth callbacks return to the MCP store
+All MCP health-safety cases passed.
+✔ both model providers use the same local read definitions
+✔ write proxies remain approval-gated in the shared dispatcher
+✔ dispatcher never sends remote MCP connector definitions to Anthropic
+✔ Anthropic gateway exposes only its standard local tool stream
+✔ relevance cap remains on both local read and write tool sets
+All MCP provider-parity cases passed.
+✔ build dispatcher has no REST credential interpolation
+✔ action agent has no REST credential interpolation
+✔ build does not load REST provider secrets for model context
+✔ legacy REST secrets have no model-facing loader
+✔ Firecrawl uses its documented v2 MCP endpoint
+✔ Exa is treated as public and receives no fabricated API key
+All MCP credential-boundary cases passed.
+✔ a plain app build attaches no MCP server at all
+✔ and the dropped list says which ones, for the log
+✔ naming a server keeps it
+✔ 'push to github' keeps github
+✔ 'create a repo' keeps github
+✔ 'commit' keeps github
+✔ 'deploy it' keeps every deploy server
+✔ 'go live' counts as deploying
+✔ an automation request keeps n8n
+✔ a wordpress request keeps wordpress
+✔ a stitch request keeps google-stitch
+✔ a stitch typo request keeps google-stitch
+✔ a repo + deploy request keeps exactly those two
+✔ 'prepublished' does not count as publish
+✔ the exact regression: a Hinglish ecomm build keeps supabase
+✔ and the English form of the same prompt keeps it too
+✔ a prompt that mentions no infrastructure at all still keeps it
+✔ shape does not keep deploy servers
+✔ shape does not keep repo servers
+✔ a fullstack build with no database keeps nothing on shape's account
+✔ and a frontend-only build keeps nothing either
+✔ an absent shape keeps nothing it would not already have kept
+✔ an unconfirmed database still counts as a data layer
+✔ a named server reports 'named'
+✔ a shape-kept server reports 'shape'
+✔ a keyword-kept server reports 'keyword'
+✔ and it really was the hint, not the name
+✔ and a dropped server has no reason
+✔ 'store' keeps the commerce servers
+✔ 'shop' keeps them
+✔ 'ecomm' keeps them
+✔ 'ecommerce' keeps them
+✔ 'dukan' keeps them
+✔ 'login' is a database signal
+✔ 'signup' is a database signal
+✔ bare 'users' is not a database signal
+✔ a small list is untouched
+✔ the same list keeps its order
+✔ 225 tools are capped
+✔ and the omitted count is honest
+✔ a tool the request names survives the cut
+✔ the same request produces the same list twice
+✔ an empty prompt still caps
+✔ the provider ceiling is the measured Azure limit
+✔ the per-category MCP cap alone cannot satisfy it
+✔ the 159-tool request comes back inside the ceiling
+✔ and it uses the whole ceiling rather than under-filling
+✔ every native tool survived
+✔ the omitted count is reported, not silent
+✔ natives are never traded away for MCP tools
+✔ MCP gets exactly the remainder
+✔ natives over the ceiling are still returned whole
+✔ the overflow is reported so the cause can be named
+✔ and no MCP tool is added on top of an already-full request
+✔ a small request is untouched
+✔ nothing is reported omitted
+✔ natives still come first
+✔ the one MCP slot goes to the tool the request names
+✔ a duplicated name is sent once
+✔ the duplicate is counted
+✔ the native copy is the one kept
+✔ an explicit max is honoured
+✔ with the max exactly filled by natives, every MCP tool is omitted
+✔ and that is not reported as a native overflow
+✔ the stripper left dispatcher.ts roughly whole
+✔ the round's tools come from the budget, not from a raw spread
+✔ the budget is given the configured ceiling as its last argument
+✔ no round builds its tool array by spreading TOOL_DEFINITIONS straight into the request
+
+All MCP relevance cases passed.
+
+╔══════════════════════════════════════════════════════╗
+║       MISSING REQUIRED ENVIRONMENT VARIABLES         ║
+╚══════════════════════════════════════════════════════╝
+  - DATABASE_URL
+  - SUPABASE_URL
+  - SUPABASE_SERVICE_KEY
+  - REDIS_URL
+  - ENCRYPTION_KEY
+  - LLM_ENDPOINT_URL — where to send the model request. It ends at /openai with no trailing slash.
+  - LLM_API_KEY — the credential for that endpoint, sent as a bearer token.
+  - LLM_MODEL_NAME — which deployment to call. On Azure this is the DEPLOYMENT name, not the catalogue name.
+  - E2B_API_KEY — the e2b driver builds in a remote sandbox and cannot create one without this. Use --driver local to build in this directory instead.
+
+Add them to your .env file.
+The server will start but most endpoints will be unavailable
+until these variables are configured.
+
+[redis] Neither REDIS_URL nor REDIS_PUBLIC_URL is set — Redis-dependent features (BullMQ, interview sessions) will be unavailable until one of them is set in the host's environment settings.
+✔ the import that broke three builds is found
+✔ relative, alias and builtin specifiers are not packages
+✔ a deep import resolves to its package
+✔ a scoped package keeps both segments
+✔ a scoped deep import still resolves to the package
+✔ side-effect, dynamic, require and re-export forms are all seen
+✔ duplicates across files collapse to one
+✔ non-source files are ignored
+✔ test files count — their imports need installing too
+✔ a url specifier is not treated as a package
+✔ an uppercase or otherwise invalid name is dropped
+✔ no files means no packages
+✔ an empty file means no packages
+✔ the dc1fbc17 failure, exactly
+✔ an import that resolves is not reported
+✔ the @/ alias resolves
+✔ an index file resolves
+✔ a bare package is never reported
+✔ a template-owned stylesheet is not reported
+✔ a Vite query suffix is not a path
+✔ an image import is not reported
+✔ the same missing import twice is reported once
+✔ an empty project reports nothing
+✔ the message says what to do, not just what is wrong
+✔ nothing broken formats to nothing
+✔ none of the original three is still missing
+✔ all three were fixed
+✔ the four are recognised as newly introduced
+✔ and the sentence never says four of three are still missing
+✔ it says the files were written
+✔ and that they import four more
+✔ nothing was fixed
+✔ both are still missing
+✔ and nothing was introduced
+✔ the sentence keeps the original wording for this case
+✔ one of the originals was fixed
+✔ one original is still missing
+✔ one is new
+✔ both facts are stated
+✔ everything was fixed
+✔ a clean repair has no sentence
+✔ one unfixed import reads as singular
+✔ one introduced import reads as singular
+✔ a different importer is a different finding
+✔ so it counts as introduced
+✔ and the original counts as fixed
+✔ the build route diffs the two sets
+✔ and uses the shared sentence
+✔ it no longer calls the after-count 'those'
+
+all cases passed
+
+╔══════════════════════════════════════════════════════╗
+║       MISSING REQUIRED ENVIRONMENT VARIABLES         ║
+╚══════════════════════════════════════════════════════╝
+  - DATABASE_URL
+  - SUPABASE_URL
+  - SUPABASE_SERVICE_KEY
+  - REDIS_URL
+  - ENCRYPTION_KEY
+  - LLM_ENDPOINT_URL — where to send the model request. It ends at /openai with no trailing slash.
+  - LLM_API_KEY — the credential for that endpoint, sent as a bearer token.
+  - LLM_MODEL_NAME — which deployment to call. On Azure this is the DEPLOYMENT name, not the catalogue name.
+  - E2B_API_KEY — the e2b driver builds in a remote sandbox and cannot create one without this. Use --driver local to build in this directory instead.
+
+Add them to your .env file.
+The server will start but most endpoints will be unavailable
+until these variables are configured.
+
+✔ parseCriteria: plain object
+✔ parseCriteria: ```json fence and surrounding prose
+✔ parseCriteria: duplicate model ids are renumbered, not collided
+✔ parseCriteria: unknown kind falls back to behaviour
+✔ parseCriteria: missing kind falls back to behaviour
+✔ parseCriteria: blank and non-string text dropped
+✔ parseCriteria: same text twice is one criterion
+✔ parseCriteria: empty string
+✔ parseCriteria: prose with no JSON
+✔ parseCriteria: malformed JSON
+✔ parseCriteria: criteria not an array
+✔ parseCriteria: wrong top-level key
+✔ parseCriteria: capped at 36
+✔ parseCriteria: retains a TaskFlow-sized 32-requirement prompt
+✔ parseCriteria: a 32-requirement prompt drops nothing
+✔ parseCriteria: the cap reports how many it dropped
+✔ parseCriteria: exactly at the cap drops nothing
+✔ parseCriteria: under the cap drops nothing
+✔ parseCriteria: past the cap, only real new criteria count as dropped
+✔ parseVerdicts: proven with a real file stands
+✔ parseVerdicts: proven citing a file that does not exist is downgraded
+✔ parseVerdicts: proven with no evidence is downgraded
+✔ parseVerdicts: the gate name "page-render-gate" is acceptable evidence
+✔ parseVerdicts: the gate name "type-check-gate" is acceptable evidence
+✔ parseVerdicts: the gate name "test-gate" is acceptable evidence
+✔ parseVerdicts: an invented gate name is not
+✔ parseVerdicts: the deleted tool name "check_page" is not evidence
+✔ parseVerdicts: the deleted tool name "check_types" is not evidence
+✔ parseVerdicts: the deleted tool name "run_tests" is not evidence
+✔ the gate names do not name a tool that no longer exists
+✔ there are three of them
+✔ and they are distinct
+✔ parseVerdicts: path:line and a leading ./ still resolve
+✔ parseVerdicts: several citations, one real, is enough
+✔ parseVerdicts: the real false positive is downgraded, not shown as NOT DONE
+✔ parseVerdicts: a contradicted claim whose quote IS in the file stands
+✔ parseVerdicts: a quote matches across reflowed whitespace
+✔ parseVerdicts: a verified absence corroborates a contradicted verdict
+✔ parseVerdicts: claiming something is missing when it IS there is downgraded
+✔ parseVerdicts: a phrase rather than an identifier does not corroborate
+✔ parseVerdicts: an absence claim about a file that is not in the set proves nothing
+✔ parseVerdicts: contradicted with no quote at all is downgraded
+✔ parseVerdicts: a too-short quote does not corroborate
+✔ parseVerdicts: a quote found in a DIFFERENT file than the one cited does not count
+✔ parseVerdicts: a downgraded complaint still carries what was reported
+✔ parseVerdicts: with paths only, a contradicted claim cannot be corroborated
+✔ parseVerdicts: a criterion the audit ignored is unverified
+✔ parseVerdicts: an unknown status is unverified
+✔ parseVerdicts: unparseable reply leaves every criterion unverified
+✔ parseVerdicts: every criterion always gets exactly one verdict
+✔ parseVerdicts: lowercase id from the model still matches
+✔ tallyVerdicts counts the three states
+✔ unverifiedAudit: nothing is proven when the audit could not run
+✔ formatAuditForUser: a clean audit says so in one line
+✔ formatAuditForUser: names the unverified requirement in the user's words
+✔ formatAuditForUser: the auditor's note is NOT shown to the user
+✔ formatAuditForUser: no jargon labels
+✔ formatAuditForUser: says how many of how many are there
+✔ formatAuditForUser: proven requirements are not listed
+✔ formatAuditForUser: explains that unconfirmed is not the same as broken
+✔ formatAuditForUser: tells the user what to do next
+✔ formatAuditForUser: no criteria means no output at all
+✔ generation checklist is empty when no requirements were extracted
+✔ generation checklist preserves ids and exact original wording
+✔ generator is told UI placeholders are not end-to-end features
+✔ business logic and persistence receive focused test guidance
+✔ broken integrations cannot be hidden behind mock persistence
+✔ independent criteria are awaited before generation
+✔ generation prompt includes the acceptance checklist
+✔ final audit reuses the same extraction result
+✔ the comment stripper left completion-audit.ts roughly whole
+✔ the allow-list is built from GATE_CITATIONS, not its own literals
+✔ the prompt's page line interpolates the constant
+✔ the prompt's types line interpolates the constant
+✔ the prompt's tests line interpolates the constant
+✔ and no gate line is a hard-coded tool name
+✔ the recorded outcome cost includes the acceptance extraction
+✔ the running total the cost guard reads includes it too
+✔ formatCriteriaForUser: no requirements means no output
+✔ formatCriteriaForUser: extraction reason means no output
+✔ formatCriteriaForUser: one requirement uses singular wording
+✔ formatCriteriaForUser: shows the user's words
+✔ formatCriteriaForUser: several requirements use plural wording
+✔ formatCriteriaForUser: dropped requirements make the partial list explicit
+✔ formatCriteriaForUser: one dropped requirement reads as singular
+✔ formatCriteriaForUser: invites a correction
+✔ formatCriteriaForUser: no jargon or code identifiers in fixed wording
+✔ formatAuditForUser: a contradicted requirement reads as missing, in plain words
+✔ formatAuditForUser: and names it in the user's own words
+✔ formatAuditForUser: a contradicted verdict does not carry its note either
+✔ formatFilesForAudit: every path is labelled
+✔ formatFilesForAudit: content is included
+✔ formatFilesForAudit: nothing is reported clipped when everything fitted
+✔ formatFilesForAudit: a small file survives next to a 400 KB one
+✔ formatFilesForAudit: the huge file is shown in part, not dropped
+✔ formatFilesForAudit: total stays within budget
+✔ formatFilesForAudit: a clipped file is reported with its real size
+✔ formatFilesForAudit: the head of a clipped file is shown
+✔ formatFilesForAudit: and so is the TAIL, where the media queries live
+✔ formatFilesForAudit: the marker names the exact number of dropped characters
+✔ formatFilesForAudit: and tells the auditor it may not conclude absence from it
+✔ formatFilesForAudit: a 20 KB file among eight is shown WHOLE, not cut at 6 KB
+✔ formatFilesForAudit: forty 10 KB files still fit inside the total budget
+✔ formatFilesForAudit: and every one of them is still represented
+✔ a verdict citing a faked file is no longer proven
+✔ a verdict citing a clean file is untouched
+✔ the tallies are recomputed, not left stale
+✔ the note says why, and keeps what was claimed
+✔ it is never upgraded to contradicted
+✔ nothing faked leaves the audit identical
+✔ a faked file nothing cites changes nothing
+✔ a leading ./ on either side still matches
+✔ an already-unverified verdict keeps its own note
+✔ why: nothing at all is empty-response
+✔ why: whitespace only is empty-response
+✔ why: prose with no object is not-json
+✔ why: a question back is not-json
+✔ why: a bare array is wrong-shape, via the entry inside it
+✔ why: a cut-off object is malformed-json, not prose
+✔ why: trailing junk inside the braces is malformed-json
+✔ why: an object with no criteria key is wrong-shape
+✔ why: criteria that is not an array is wrong-shape
+✔ why: an empty criteria array is none-stated
+✔ why: entries with no text are all-entries-invalid, NOT none-stated
+✔ why: duplicate entries keep the first copy and record no reason
+✔ why: several textless entries are all-entries-invalid
+✔ none-stated and all-entries-invalid are different values
+✔ a cut-off reply and a prose reply get different reasons
+✔ why: a successful parse records no reason
+✔ why: one good entry beside unusable ones records no reason
+✔ why: a fenced empty array is still none-stated
+✔ why: a fenced good answer records no reason
+✔ parseCriteria still works with no stats argument
+✔ a capped result is non-empty
+✔ a capped result counts what it dropped
+✔ a capped result records no empty-reason
+✔ a clipped excerpt warns the auditor before it writes any verdict
+✔ …naming the file and how much of it was shown
+✔ …and saying which verdict that forces
+✔ and the clip is recorded on the audit, not only in the prompt
+✔ a complete excerpt carries no such warning
+✔ and records an empty clip rather than nothing at all
+✔ a failed dispatch is still every verdict unverified
+✔ and still says which files it would have been blind to
+
+All completion-audit cases passed.
+[2026-12-18 15:25:01.651 +0000] [32mINFO[39m (6075): [36m[audit] the auditor was not shown every file whole[39m
+    [35msessionId[39m: "s"
+    [35mclipped[39m: [
+      "app/storefront.css 90000/200000"
+    ]
+    [35momitted[39m: []
+    [35munverified[39m: 1
+[2026-12-18 15:25:01.652 +0000] [33mWARN[39m (6075): [36m[audit] audit dispatch failed[39m
+    [35msessionId[39m: "s"
+    err: "provider is down"
+✔ parseImports: named, renamed, default and namespace
+✔ parseImports: a side-effect import yields no binding
+✔ parseNamedExports: declarations and braced re-exports
+✔ parseNamedExports: a default export is not reported
+✔ stripComments: a name in a comment is not code
+✔ stripComments: a URL inside a string survives
+✔ stripComments: a glob in a string does not open a comment
+✔ a glob in a string no longer makes a used import look unused
+✔ stripComments: a real block comment after a glob is still removed
+✔ stripComments: code between a glob and a real comment survives
+✔ stripComments: a // inside a string does not start a comment
+✔ stripComments: an escaped quote does not end the string
+✔ an import never mentioned again is unused
+✔ an import that IS used is not reported
+✔ a type import used only in an annotation is live
+✔ a component import used only in JSX is live
+✔ a component nobody renders is reported as never-rendered
+✔ a rendered component is not reported
+✔ an unused helper is an unreferenced export, not never-rendered
+✔ an imported helper is not reported
+✔ an export from an entry file is never reported
+✔ a SCREAMING_CASE constant is not called a component
+✔ a symbol used only by its own test is left alone
+✔ a test file's exports are not reported
+✔ non-code files are not parsed for symbols
+✔ a stylesheet is not mined for symbols even when it is wired up
+✔ an empty project yields nothing
+✔ tallyDeadCode separates the kinds
+✔ formatDeadCode says so plainly when there is nothing
+✔ formatDeadCode names the file and symbol
+✔ formatDeadCode tells the model to confirm first
+✔ the cut exists
+✔ and runs before the files are synced anywhere
+✔ unused imports are eligible
+✔ unreferenced exports are eligible
+✔ a never-rendered view is NOT eligible
+✔ an orphan stylesheet is NOT eligible
+✔ it refuses to cut with no sandbox to verify in
+✔ it requires the type check GREEN before cutting
+✔ it type-checks again after cutting
+✔ it restores the snapshot when the check breaks
+✔ and rewrites the sandbox from the restored copy
+✔ it only replaces files that already exist
+✔ it cannot fail the build
+✔ it respects the cost ceiling
+✔ an import whose name appears only in a string IS unused
+✔ an import shadowed by a same-named METHOD call is unused
+✔ an import statement inside a STRING is not reported at all
+✔ an import inside a COMMENT after a quote-bearing regex is not reported
+✔ a React import used only by JSX is left alone
+✔ an incomplete reference graph falls back to the text rule
+✔ a complete graph does use the compiler's answer
+✔ a symbol used through an `export * from` barrel is not dead
+✔ a stylesheet nobody imports is reported
+✔ a stylesheet that IS imported is left alone
+✔ an @import from another stylesheet counts as wiring
+✔ an aliased import counts as wiring
+✔ scss and less are covered too
+✔ a project with no stylesheets reports nothing
+✔ the tally counts orphan stylesheets separately
+✔ an orphan stylesheet is not counted as an unreferenced export
+✔ a markdown file naming the stylesheet does NOT count as wiring
+✔ JSON naming the stylesheet does not count either
+✔ an html file CAN wire a stylesheet, so it still counts
+
+All dead-code cases passed.
+✔ extractTags: a > inside a braced expression does not end the tag
+✔ extractTags: a > inside a string does not end the tag
+✔ extractTags: a bare tag, with where it starts
+✔ extractTags: does not match a longer tag name
+✔ a button inside an asChild trigger is left alone
+✔ a bare button AFTER a closed asChild trigger is still reported
+✔ tagAttributes: a bare boolean attribute counts
+✔ tagAttributes: a name inside a string does not
+✔ tagAttributes: a braced value is not mined for names
+✔ handlerExpressions: nested braces are kept whole
+✔ handlerExpressions: several handlers on one element
+✔ isDeadHandler: () => {}
+✔ isDeadHandler: (e) => {}
+✔ isDeadHandler: e => {}
+✔ isDeadHandler: async () => {}
+✔ isDeadHandler: () => {   }
+✔ isDeadHandler: () => void 0
+✔ isDeadHandler: () => undefined
+✔ isDeadHandler: function () {}
+✔ isDeadHandler: () => { console.log("clicked") }
+✔ isDeadHandler: () => { console.log(a); console.log(b); }
+✔ isDeadHandler leaves alone: handleClick
+✔ isDeadHandler leaves alone: () => setOpen(true)
+✔ isDeadHandler leaves alone: () => { setOpen(true); }
+✔ isDeadHandler leaves alone: () => { alert("saved") }
+✔ isDeadHandler leaves alone: (e) => { e.preventDefault(); save(); }
+✔ isDeadHandler leaves alone: async () => { await save(); }
+✔ isDeadHandler leaves alone: () => navigate("/todos")
+✔ a handler passed by name is never judged, even when its body is empty
+✔ a bare button is reported
+✔ a button with an onClick is not
+✔ a button forwarding props from a wrapper is not
+✔ a disabled button is not
+✔ a bare button in a file containing a form is left alone
+✔ a type=submit button outside a form is not reported
+✔ an empty onClick yields exactly one finding
+✔ a form with no onSubmit and no action is reported
+✔ a form with onSubmit is not
+✔ normalizeRoute: express param
+✔ normalizeRoute: fastapi param
+✔ normalizeRoute: template literal
+✔ normalizeRoute: trailing slash
+✔ normalizeRoute: root
+✔ normalizeRoute: query is dropped
+✔ declaredRoutes: jsx and object form
+✔ linkTargets: internal only
+✔ a link to an undeclared route is reported
+✔ and it names the path the user would click
+✔ links are not checked in a project that declares no routes
+✔ backendEndpoints: hono/express and fastapi shapes
+✔ requestedEndpoints: string and template forms
+✔ a path mismatch is reported from both sides
+✔ a fetch that matches is not
+✔ a backend route declared without the /api prefix still matches
+✔ a path parameter matches a template literal call
+✔ an endpoint no frontend file calls is reported
+✔ the backend is not reported when the frontend calls nothing
+✔ fetches are not checked in a project with no backend
+✔ a hardcoded dev host in frontend code is reported
+✔ and it names the host so the fix is obvious
+✔ 0.0.0.0 counts too
+✔ a backend file naming localhost is left alone
+✔ the baked vite config is left alone
+✔ a comment mentioning localhost is not a finding
+✔ a bare port is not guessed at
+✔ the same host twice in one file is one finding
+✔ a dev host is repairable
+✔ the API_BASE pattern the prompt now asks for is clean
+✔ stub copy that shipped is reported
+✔ ordinary copy is not
+✔ an empty project yields nothing
+✔ a test file is not analysed
+✔ a non-JSX file is not scanned for elements
+✔ the tally counts dead handlers
+✔ the tally counts bare buttons
+✔ the tally counts dead links
+✔ the tally counts placeholder copy
+✔ the tally totals
+✔ the repairable set excludes the two that need a product decision
+✔ and a clean project has nothing to repair
+✔ an empty tally is all zeroes
+✔ the report counts the findings
+✔ the report names the file
+✔ the report forbids satisfying a finding by deleting the element
+✔ a clean project reports that it is clean
+✔ a clean build says nothing at all
+✔ a build where everything was repaired says so, in the singular
+✔ and in the plural
+✔ what could not be fixed and what was declined are kept apart
+✔ a single declined finding reads as singular
+✔ several declined findings read as plural
+✔ a dev host is explained as preview-only, in the user's terms
+✔ a dead link names the page the user asked for
+✔ but not when there are too many to read
+✔ nothing shown to the user names a file or an identifier
+✔ the hollow-app shape is caught in full
+✔ the prompt prioritizes the requested workflow without scope inflation
+✔ the prompt distinguishes sample data from connected production data
+✔ the prompt keeps visible controls tied to the requested workflow
+✔ real markup with an empty handler is still reported
+✔ the same markup inside a template literal is NOT reported
+✔ markup in a comment after a quote-bearing regex is NOT reported
+✔ a link to an undeclared route is still found inside its href string
+✔ a type=submit button is still recognised through its attribute value
+✔ masking preserves length, so every index stays valid
+✔ masking preserves newlines, so line numbers stay valid
+✔ a string's contents are blanked
+✔ JSX text is NOT blanked — a quote in it is not a string opening
+✔ a template's substitution expression survives as code
+✔ real JSX inside a ${} substitution is still analysed
+✔ unparseable text is returned unchanged rather than emptied
+
+All wiring cases passed.
+✔ finds definition and references from two files
+✔ does not count declaration as reference
+✔ missing symbol is an exact empty result
+✔ syntax-broken file does not discard valid compiler results
+✔ caps references and keeps omitted count
+✔ formatter states omitted reference count
+✔ path mode includes useful symbols and kinds
+✔ TSX component declaration resolves to its use
+✔ ambiguous same-named unrelated locals are not combined
+✔ a broken caller adds a degraded possible reference without losing the definition
+✔ broken-file spelling cannot resolve ambiguity between valid compiler symbols
+✔ broken-file matches obey the 40-reference cap and omitted count
+✔ broken-file fallback ordering is deterministic
+✔ result ordering is independent of object insertion order
+✔ empty project does not throw
+
+All code-intel cases passed.
+✔ symbol callers and a declared route are included
+✔ isolated definition is a valid small impact report
+✔ a test is covering only through a real direct import
+✔ frontend and server together cross the auth boundary
+✔ server and database alone are not an auth boundary
+✔ missing symbol has no fabricated impact
+✔ malformed source is disclosed as degraded
+✔ lists cap at 25 and retain omitted counts
+✔ formatted impact makes truncation visible
+✔ one-hop radius stops at importers of direct reference files
+✔ same-named unrelated declaration does not create fake caller impact
+✔ code_intel is executable
+✔ code_intel is offered to agentic builds
+✔ impact_analysis is executable
+✔ impact_analysis is offered to agentic builds
+✔ one tool list is built for both provider branches
+✔ and what was offered is logged, so availability is checkable afterwards
+✔ code-intel.ts reads the current in-memory files
+✔ code-intel.ts says so when there is nothing to read yet
+✔ impact-analysis.ts reads the current in-memory files
+✔ impact-analysis.ts says so when there is nothing to read yet
+✔ analysisFiles is still the one place that decides
+✔ and it composes projectFiles, generatedFiles and deletedFiles
+✔ while preferring an ingested repository when there is one
+✔ code_intel caps its references
+✔ and clips each line
+✔ impact_analysis caps each list
+
+All impact cases passed.
+✔ a supabase query is a queried table
+✔ the python client's .table() counts too
+✔ Array.from(files) is not a table
+✔ Array.from({ length: 8 }) is not a table
+✔ Array.from with a string literal is still not a table
+✔ a test file's queries are ignored
+✔ a table used on six pages is one table
+✔ CREATE TABLE is a declaration
+✔ IF NOT EXISTS and a schema qualifier do not hide it
+✔ a declared table on a real database is silent
+✔ a queried table the app never declared is reported
+✔ a schema nothing will apply is reported
+✔ a configured database whose schema migration fails is reported separately
+✔ an unattempted migration is not misreported as a Supabase rejection
+✔ a migration failure does not tell the user the database was disconnected
+✔ no database at all outranks the schema finding
+✔ an app that stores nothing is never warned
+✔ and neither is one whose only .from is Array.from
+✔ a labelled demo mode standing in for the API is caught
+✔ and so is the same thing without the word 'demo'
+✔ a remembered theme is NOT faked persistence
+✔ an unsent draft kept in storage is NOT faked persistence
+✔ a real api client with no storage is NOT faked
+✔ a test file that mocks is NOT a finding
+✔ the user is warned in plain words, first
+✔ the repair exists
+✔ the repair runs before the wiring loop
+✔ and before anything shows the files to the user
+✔ it refuses a fallback kept behind a flag
+✔ it names the hardcoded-host cause
+✔ it keeps legitimate localStorage
+✔ it respects the cost ceiling
+✔ it cannot fail the build
+✔ it only replaces files that already exist
+✔ the model's format is silent on a clean app
+✔ the user's format is silent on a clean app
+✔ the user's format names the missing tables
+
+— undeclared tables —
+✔ only the undeclared table is returned
+✔ with the file that queries it
+✔ a declared table is not reported
+✔ case does not matter
+✔ no schema at all means every queried table is missing
+✔ a frontend-only app reports nothing
+✔ the finding and the repair agree on what is missing
+
+— the schema repair instruction —
+✔ it names the missing table and where it is queried
+✔ it carries the querying code, so columns come from USE not from the name
+✔ it carries the whole existing schema
+✔ it demands the COMPLETE file
+✔ and says what a partial file would do
+✔ RLS is required on every new table
+✔ with an owner-scoped policy
+✔ and USING (true) is called out
+✔ it explains why the failure is invisible
+✔ no schema file is said plainly, not faked
+
+— how the repair is wired into the build —
+✔ the repair runs in the build
+✔ it runs BEFORE the security loop, so RLS is checked on the new tables
+✔ only the schema and types files may be written
+✔ it uses the tested apply path
+✔ a schema that lost a table is reverted
+✔ the repair respects the cost ceiling
+✔ a skip from the ceiling is logged, not silent
+✔ the write is recorded so the gates above it are re-validated
+✔ a dispatch failure does not fail the build
+✔ still-missing tables are said out loud
+✔ the user is told the tables were added
+
+All data-layer cases passed.
+✔ the question says what happens to THEIR app
+✔ there are exactly two options
+✔ connecting is the recommended one
+✔ connecting carries the connect action
+✔ declining carries no action
+✔ declining is offered explicitly
+✔ declining says plainly that nothing is kept
+✔ the connect button means connect
+✔ the decline button means decline
+✔ 'no, skip it' is a decline
+✔ 'don't connect anything' is a decline
+✔ 'not now' is a decline
+✔ 'without a database' is a decline
+✔ 'maybe later' is a decline
+✔ 'done' is a connect
+✔ 'connected it' is a connect
+✔ 'ok ready' is a connect
+✔ Hinglish 'kar diya' is a connect
+✔ Hinglish 'nahi' is a decline
+✔ a timeout is unclear, never a yes
+✔ an empty answer is unclear
+✔ something off-topic is unclear
+✔ the first build for a person asks
+✔ the second does not
+✔ and a NEW project by the same person does not ask again
+✔ a different person is still asked
+✔ the memory is per process, not forever
+✔ the database gate has its own timeout
+✔ and uses it, not the 10-minute approval timeout
+✔ no answer is said out loud, not decided in silence
+✔ and the message says where the data will live
+✔ the schema apply is awaited, not dropped
+✔ and bounded, so a slow database cannot hold the build
+✔ it happens before the preview chain starts
+✔ the result reaches the record
+✔ a failure is logged with its reason
+✔ a failed apply is said out loud
+✔ so is a schema with no database to go into
+✔ and a successful one
+✔ a failed apply stops the build claiming a real backend
+✔ the prompt demands every queried table be declared
+✔ and says what happens when one is missing
+✔ and asks the model to check its own routes
+
+All database-prompt cases passed.
+✔ project_ref stays on the scoped MCP URL
+✔ read-only discovery keeps read_only=true
+✔ get_project_url sends no project_id in a scoped session
+✔ get_publishable_keys sends no project_id in a scoped session
+✔ apply_migration sends only name and query in a scoped session
+✔ a key in structuredContent is found when content is empty
+✔ and the same payload as text still works
+✔ the legacy anon key wins over the publishable one
+✔ a project that retired its legacy key still connects
+✔ a disabled key is never handed out
+✔ every key disabled yields nothing, not a bad key
+✔ a single-object anon_key shape still works
+✔ a bare key in prose is the last resort
+✔ a bare publishable key in prose too
+✔ a key buried in an unexpected envelope is still found
+✔ and so is a publishable one
+✔ an envelope with no key at all still yields null
+✔ an isError result throws instead of reading as empty
+✔ a normal result passes straight through
+✔ isError false is not treated as an error
+✔ an isError result with no text still names the tool
+✔ an empty result yields null
+✔ an empty key list yields null
+✔ unrelated prose yields null
+✔ one project in the usual envelope resolves to its ref
+✔ a bare array is accepted too
+✔ the list can arrive as text instead of structuredContent
+✔ a numeric id is NOT taken for a project ref
+✔ an entry with no usable ref is dropped, not guessed at
+✔ a project with no name falls back to its ref rather than an empty label
+✔ the same project listed twice is counted once
+✔ prose is not a project list
+✔ a resolved project has no problem to report
+✔ several projects names them and asks for a choice
+✔ and never claims one was used
+✔ no project at all says to create one
+✔ a lookup that failed carries the reason it gave
+✔ and does not blame the token
+✔ a 401 is recognised as an expired credential
+✔ a 403 counts too — a revoked token is the same situation from here
+✔ a timeout is NOT an expired credential
+✔ and neither is a resolved project
+✔ nor an ambiguous one
+✔ the expired message says the authorisation expired
+✔ and says to connect it again
+✔ and does NOT tell them to choose a project
+✔ and still says nothing was applied
+✔ a timeout still gets the choose-a-project remedy
+✔ the problem sentence is returned to the caller, not only logged
+✔ and the returned shape declares it
+✔ the build path checks it before applying a schema
+✔ and records the sentence as the reason, rather than 'no Supabase connected'
+✔ and still tells the user on the preview log
+✔ a connection with no problem still applies the schema
+✔ the shared read resolves a missing project ref instead of returning a token nothing can use
+✔ and writes it back, so the lookup is paid for once
+✔ a failure to store it never fails the connection
+✔ an unresolvable project is said out loud with what to do
+✔ a project with no readable anon key is not reported as credentials
+✔ and says why the preview will have none
+✔ the preview env carries the Next.js spelling
+✔ and still carries the Vite spelling, which React builds read
+✔ and the server-side spelling, which has no public prefix
+✔ no service-role key is ever given a public prefix
+✔ the Next.js contract still names the variables this writer now provides
+✔ the type-check loop records the verdict it already measures
+✔ the generated suite is actually run after the build, not only on revalidation
+✔ and both runs record what they found
+✔ the post-build run is guarded on a live sandbox rather than assuming one
+✔ a suite that does not exist is "none", not a pass
+✔ and a gate that could not run records nothing at all
+
+All Supabase cred cases passed.
+✔ clean JSON line
+✔ prose around JSON
+✔ same-line prose
+✔ bracketed log prefix on another line
+✔ truncated JSON
+✔ empty stdout
+✔ garbage
+✔ wrong shape: null
+✔ wrong shape: 1
+✔ wrong shape: true
+✔ wrong shape: "text"
+✔ wrong shape: {}
+✔ wrong shape: {"entries":[{"kind":"button","label":"Save","changed":false,"consoleErrors":[]}]}
+✔ wrong shape: [null]
+✔ wrong shape: ["x"]
+✔ wrong shape: [[]]
+✔ successful control is not a finding
+✔ skipped false result is never a failure
+✔ skipped errors are never failures
+✔ uncertain skipped marker is not coerced
+✔ null result is not false
+✔ string false is not false
+✔ missing changed is uncertain
+✔ unknown kind is ignored
+✔ prototype names are not kinds
+✔ empty label is ignored
+✔ wrong label is ignored
+✔ wrong errors are ignored
+✔ nonstring errors are ignored
+✔ empty report
+✔ label brackets and escaped quotes stay inside strings
+✔ runtime path is retained for model
+✔ missing path does not invent a file
+✔ errors surface even when the page changes
+✔ unchanged and error are separate observations
+✔ error detail is useful to the model
+✔ link kind
+✔ form kind
+✔ tally separates kinds
+✔ empty tally
+✔ user report silent without findings
+✔ user lines contain no paths or identifiers
+✔ model report names target
+✔ model must confirm before repairing
+✔ model cannot game the fingerprint
+✔ empty report does not promise coverage
+✔ only printing is capped
+✔ parsing is not capped
+✔ script imports only the file reader and playwright
+✔ no static imports or require escape hatch
+✔ script never references baked renderer
+✔ script opens the preview port
+✔ runtime passes the probe through JSON input
+✔ runtime supplies browser environment
+✔ runtime passes routes as JSON file data
+✔ and the port comes from a resolved framework, never a bare react default
+✔ script reads routes from structured input
+✔ script loops over them
+✔ each entry records which route it came from
+✔ the budget is spread across pages
+✔ the probe is only marked attempted after its result is known
+✔ only a real run consumes the once-per-build attempt
+✔ an unavailable probe is explicitly left pending for retry
+✔ a failed probe reports why, not four fixed words
+✔ a failed probe still yields no findings
+✔ a probe that ran and found nothing is NOT reported as failed
+✔ an app with no controls is not mistaken for a broken probe
+✔ a skipped control without the marker is not a probe failure
+✔ a marked failure with no reason still says something
+✔ junk stdout is not a probe failure
+✔ the marker is found behind a log prefix on its own line
+✔ the sandbox script keeps the thrown error
+✔ and no longer reports the four fixed words as the reason
+✔ it names which half failed
+✔ the sandbox body carries no host interpolation
+✔ the host checks for a failed probe
+✔ and reports it as not having run
+✔ a successful command alone no longer proves the probe ran
+
+All interaction cases passed.
+✔ root is always visited, even with nothing declared
+✔ root is first and not duplicated
+✔ declared routes are visited
+✔ parameterised routes are skipped, not guessed
+✔ wildcards are skipped
+✔ non-absolute paths are ignored
+✔ detects first-run empty-state copy: No habits yet
+✔ detects first-run empty-state copy: No tasks yet
+✔ detects first-run empty-state copy: No items yet
+✔ detects first-run empty-state copy: Create your first habit
+✔ detects first-run empty-state copy: Add your first task
+✔ detects first-run empty-state copy: Nothing to show yet
+✔ does not classify a populated screen as empty
+✔ does not confuse a real collection heading with an empty state
+✔ unparseable output is null, not an empty pass
+✔ empty output is null
+✔ a marker with broken JSON is null
+✔ the marked line is found among noise on both sides
+✔ a quiet page is ok
+✔ allRoutesOk agrees
+✔ HMR websocket noise is dropped
+✔ a page with only HMR noise is ok
+✔ a real backend websocket error is kept
+✔ and the route is not ok
+✔ the generic resource console line is dropped
+✔ a missing favicon is not a failed request
+✔ a page is not broken just for lacking a favicon
+✔ /apple-touch-icon.png missing is cosmetic
+✔ /site.webmanifest missing is cosmetic
+✔ /manifest.json missing is cosmetic
+✔ /robots.txt missing is cosmetic
+✔ a failing API call makes the route not ok
+✔ the failing path and status are both named
+✔ the sandbox host is not carried back
+✔ a blank page is not ok
+✔ allRoutesOk is false when one route is blank
+✔ a visible first-run empty state alone is not a page failure
+✔ the empty-state copy survives parsing
+✔ allRoutesOk accepts a working app that opens empty
+✔ the model is still told what the empty first run says
+✔ and it is told the empty state is not the failure
+✔ the finding reaches the owner through summariseEmptyStateFindings
+✔ a page with no empty state produces no finding, rather than an empty list
+✔ a real error beside an empty state still fails the route
+✔ and allRoutesOk still rejects it
+✔ and the model is given the real cause, not the empty state
+✔ the empty state is not quoted as the reason the page is broken
+✔ a heading and one primary button are not a complete collection workspace
+✔ the exact collection-surface issue survives report parsing
+✔ the agent receives an actionable collection-surface defect
+✔ an intentionally structured empty database page can pass the surface gate
+✔ a Vite overlay is not ok
+✔ layout findings alone no longer fail the page gate
+✔ mobile horizontal overflow fails the layout gate
+✔ a full-width desktop password form is specifically identified
+✔ mobile form edge-to-edge layout is specifically identified
+✔ layout findings are passed back to the agent
+✔ a console error beside layout findings still fails
+✔ a constrained card-based login layout passes objective checks
+✔ text is capped
+✔ a route entry with no route name is dropped
+✔ broken routes are named
+✔ a blank page is described as rendering nothing
+✔ the console error is quoted
+✔ an unopenable route is reported as unverified, not as working
+✔ the working route's text is carried back
+✔ a clean run still tells the model to read the text
+✔ a clean run does not claim pages are broken
+✔ a route with no text says so explicitly
+✔ nothing checked says so
+✔ an unchanged re-check is one short line
+✔ and it is far shorter than the full report
+✔ a newly broken page is called out
+✔ the unchanged page is not repeated
+✔ a fixed page is reported
+✔ a still-broken page is ALWAYS restated
+✔ and it is not reported as unchanged-and-fine
+✔ changed text on a working page is shown
+✔ a newly declared route is reported
+✔ a removed route is reported
+✔ a plain frontend first run must contain initial content
+✔ a non-frontend agent has no first-run content requirement
+✔ a full-stack build is not forced to contain seeded browser data
+✔ an existing backend project is not forced to contain seeded content
+✔ an explicit empty first run is respected
+✔ a full-stack tracker still needs a substantial workspace
+✔ an explicit no-sample-data request still needs real dashboard structure
+✔ login-only apps do not get collection workspace requirements
+✔ explicit wireframes do not get application-workspace requirements
+✔ non-frontend agents do not get collection workspace requirements
+✔ a habit tracker requires a representative browser journey
+✔ a full-stack task tracker does not require an automated mutating journey against a live database
+✔ an existing full-stack edit does not require an automated mutating journey
+✔ a read-only analytics dashboard does not force a CRUD journey
+✔ a wireframe does not require a browser journey
+✔ non-frontend agents do not require browser journeys
+✔ the agentic sweep uses the shared first-run policy
+✔ the agentic sweep carries the separate collection-surface policy
+✔ the tool context receives the collection-surface flag
+✔ post-repair page revalidation uses the multi-route sweep
+✔ post-repair page revalidation does not downgrade to the homepage-only check
+✔ post-repair page revalidation preserves the same seeded-content rule
+✔ post-repair page revalidation repeats the collection-surface rule
+✔ the script launches exactly one browser
+✔ the script resets errors per route
+✔ the script prints the marker
+✔ the browser sweep detects known first-run empty states
+✔ the browser sweep checks desktop and mobile viewports
+✔ the browser sweep measures password form width
+✔ the browser sweep measures mobile horizontal overflow
+✔ the browser sweep receives the app's first-run content policy from structured input
+✔ the browser sweep receives the separate collection-surface policy
+✔ the collection-surface check measures semantic content rather than sample-record counts
+✔ every content-policy value reaches the evaluated page
+✔ and they arrive bound to the callback's own parameters
+✔ the script reads configuration from a JSON input file
+✔ the script closes the browser in a finally
+✔ render routes use per-run JSON input
+✔ render service passes both independent content policies
+✔ shell receives only the generated input path
+✔ the overlay is hidden with CSS
+✔ and in the template too, so a rebuilt image keeps it
+✔ hmr.overlay is NOT disabled in the template
+✔ nor anywhere in the preview service
+✔ the page check still queries the element
+✔ and still reads its shadow root
+✔ hiding it can never fail a sandbox
+✔ it is applied at runtime, not only baked
+✔ and it is skipped on Next.js, which has no overlay to hide
+
+All render cases passed.
+✔ counts a no-argument callback as one argument
+✔ counts a callback plus one object as two
+✔ counts the four-argument form that broke the gate as five
+✔ a comma inside a destructured parameter is not an argument
+✔ a comma inside a string literal is not an argument
+✔ a call assembled by string concatenation reads as one argument
+✔ unbalanced parentheses are reported, not guessed
+✔ a comment-only line goes
+✔ a block comment's body goes line by line
+✔ a glob pattern inside a string literal survives
+✔ and so does code that merely mentions a comment marker
+✔ there are source files to scan
+✔ the scan actually found evaluate calls
+✔ no evaluate call passes more than one argument after its callback
+✔ every evaluate call's parentheses balance
+✔ the content inspection takes a single destructured object
+✔ and is handed one object literal, not four positional values
+✔ the positional form is gone
+✔ a failed inspection still records the browser's own message
+
+All page-evaluate-args cases passed.
+✔ a clean sweep produces no summary
+✔ a sweep that saw NO routes still produces a summary
+✔ and says the page was never observed rather than reporting it clean
+✔ a route failed with no reason fields is still reported
+✔ and it is labelled as a missing reason, not as a healthy page
+✔ the wording says the sweep recorded no reason
+✔ a blank page is reported
+✔ console errors are reported with their text
+✔ the dev-server overlay is reported
+✔ a failed request names its url and status
+✔ first-run empty-state copy is NOT reported as a reason the gate failed
+✔ and a route that broke on an error beside one is still explained by the error
+✔ a content issue is reported
+✔ a layout issue is NOT named as a reason the page gate failed
+✔ a route failing ONLY on layout therefore has no reason left to give
+✔ whitespace-only fields do not count as reasons
+✔ an unreachable route produces a summary even when visited routes are fine
+✔ it is counted as unreachable
+✔ and names the route
+✔ the stored route list is capped
+✔ the overflow is stated rather than silently dropped
+✔ the total still counts every failing route
+✔ and the kind count covers the omitted ones too
+✔ a long reason is clipped so the row stays storable
+✔ no failure reads as none
+✔ the line names the kind
+✔ the line names the first route
+✔ the line carries the denominator
+✔ an empty sweep is NOT a pass
+✔ a clean sweep still passes
+✔ a broken route still fails
+✔ an unreachable route still fails
+✔ the opens row is still a fail
+✔ and names the route
+✔ and says what went wrong there
+✔ with no reason recorded the row keeps the generic wording rather than inventing one
+✔ the sweep sets the verdict
+✔ the sweep sets the reason
+✔ both are decided from the same `passed`, so they cannot disagree
+✔ a pass CLEARS the reason, so a fixed failure cannot outlive it
+✔ the reason is written into build_outcome
+✔ absent stays absent rather than becoming an empty object
+✔ the honest-status log line carries the reason
+✔ the checks card is given the reason
+✔ the persisted reason follows the FOLD verdict, not the draft
+✔ the draft is spread first
+✔ the fold is spread over it
+✔ and the reconciliation happens after BOTH, or it would be undone by the spread
+✔ a layout finding on a PASSING route is still reported
+✔ only the route that has one is listed
+✔ and it is the right route
+✔ with the measurement kept
+✔ a sweep with no layout findings reports none
+✔ an empty issue list is not a finding
+✔ a sweep that saw no routes has no findings to report either
+✔ the finding list is capped
+✔ and each issue is clipped
+✔ a layout row appears on the card
+✔ it is a warn, not a fail
+✔ the page gate is untouched by it
+✔ the row names the route
+✔ no findings means no row — not a clean bill of health for a sweep that may not have run
+✔ a second route is counted rather than dropped
+✔ layoutFindings is not reconciled away alongside pageFailure
+✔ and it is persisted into the outcome draft at all
+✔ and handed to the card
+✔ an empty first run produces a finding
+✔ which names the route
+✔ and quotes the copy the user saw
+✔ a sweep with no empty state reports null, not an empty list
+✔ the empty state is NOT named as a reason the page gate failed
+✔ the list is capped like every other summary
+✔ an empty-state row appears on the card
+✔ it is a warn, not a fail
+✔ the page gate is untouched by it
+✔ the row quotes what the user would have read
+✔ no finding means no row, rather than a clean bill of health
+✔ a second route is counted rather than dropped
+✔ emptyStateFindings is not reconciled away alongside pageFailure either
+✔ and it is persisted into the outcome draft
+✔ and handed to the card
+✔ the revalidation records the failure reason from the report it just read
+✔ and clears it when the re-run passes
+✔ and refreshes the advisory findings from the same fresh report
+✔ all three gate-result declarations were found
+✔ every one of them carries pageFailure
+✔ and every one of them carries layoutFindings
+✔ and every one of them carries emptyStateFindings
+✔ and every one of them carries testFailure
+
+All page-failure cases passed.
+✔ a passing run produces no summary
+✔ an empty suite produces no summary
+✔ a runner that could not start produces no summary
+✔ a failing run produces a summary
+✔ which names the failing test
+✔ and carries its assertion message
+✔ and the scale of the failure
+✔ a failing run with an EMPTY failure list still produces a summary
+✔ and says the detail was not recorded rather than reporting it clean
+✔ and the counter still carries the real number of failing tests
+✔ so the synthetic entry can never be mistaken for the whole story
+✔ at most ten failing tests are stored
+✔ the rest are counted, not dropped silently
+✔ and failedTests still reports all of them
+✔ an oversized message is clipped
+✔ and the clip names what it dropped
+✔ a .test.ts file counts
+✔ a .spec.tsx file counts
+✔ an ordinary component does not
+✔ a directory named tests with no test file in it does not
+✔ an empty project does not
+✔ the log line says none when there is nothing to explain
+✔ the log line carries the counts
+✔ and the first failing test
+✔ the detail names the test and its message
+✔ the detail says how many of how many failed
+✔ and falls back to a sentence that does not claim the tests are fine
+✔ the card still has a tests row
+✔ which is a failure
+✔ and its detail names the failing test instead of saying "some tests fail"
+✔ a row with no recorded summary says so rather than claiming the tests pass
+✔ and a passing suite is unchanged
+✔ a failing tests gate is still an objection
+✔ the nudge quotes the failing test verbatim
+✔ and its assertion message
+✔ and tells the model to re-run the suite the same way the server did
+✔ a passing tests gate gets no test detail in the nudge
+✔ stripping build.ts removed comments and kept the code at the end of it
+✔ stripping dispatcher.ts removed comments and kept the code at the end of it
+✔ both post-loop runTests sites record the failing tests, not only the status
+✔ the summary is cleared when a later run no longer fails
+✔ a summary is never left beside a verdict that is not a failure
+✔ the card is handed the summary
+✔ and the honest-status log line carries the reason beside the verdict
+✔ build.ts gives the dispatcher a way to run the suite
+✔ the tool loop runs the suite, behind the option that supplies it
+✔ the run records a verdict on the gate
+✔ and it happens BEFORE the objections are computed, or the nudge would have nothing to say
+✔ it only does so when the project actually has a test file
+✔ and only once per build
+✔ a run that could not happen never becomes a pass
+✔ and the nudge is given the summary the run produced
+
+All test-failure cases passed.
+✔ the script captures the navigation error instead of discarding it
+✔ it records whether the page had actually opened before the failure
+✔ it asks the server over plain HTTP before launching the browser
+✔ the preflight runs BEFORE chromium.launch, so a broken browser cannot hide it
+✔ the script body contains no backtick that would terminate its own literal
+✔ the reason survives parsing
+✔ the navigated flag survives parsing
+✔ a failed preflight survives parsing
+✔ a successful preflight keeps its status and timing
+✔ an older report carries NO reasons key rather than an empty one
+✔ a malformed reason entry is dropped rather than parsed into a blank one
+✔ a dead preview names the port error the model could never see before
+✔ and says plainly that this is the environment, not the app
+✔ a live server with a failed navigation says the server answered
+✔ and does NOT tell the model to leave its code alone — here the page may be at fault
+✔ a route that OPENED and then failed inspection is not called unreachable
+✔ and it still counts as unverified rather than quietly passing
+✔ a sweep that died before any route reports the fatal, not a shrug
+✔ with no reason recorded at all it still says something true
+✔ the comment stripper left most of the file intact
+✔ a framework resolver exists that falls back to Redis, not straight to react
+✔ the full-page sweep resolves the framework instead of assuming react
+✔ the preview screenshot resolves it too
+✔ the screenshot no longer swallows a failed navigation
+✔ and the caller turns that into null plus a logged reason, never a picture
+✔ a migration with no project selected is refused before any network call
+✔ and the refusal names the missing project, not a ZodError
+✔ and it says the token is fine, so nobody regenerates a working token
+✔ and it names the remedy: reconnect and pick the project
+✔ and it is explicit that NO tables were created
+✔ an empty migration stays a no-op success and is not dragged into the guard
+✔ the guard sits at the point of USE, so a new connect door cannot route around it
+
+All browser-failure-reason cases passed.
+
+╔══════════════════════════════════════════════════════╗
+║       MISSING REQUIRED ENVIRONMENT VARIABLES         ║
+╚══════════════════════════════════════════════════════╝
+  - DATABASE_URL
+  - SUPABASE_URL
+  - SUPABASE_SERVICE_KEY
+  - REDIS_URL
+  - ENCRYPTION_KEY
+  - LLM_ENDPOINT_URL — where to send the model request. It ends at /openai with no trailing slash.
+  - LLM_API_KEY — the credential for that endpoint, sent as a bearer token.
+  - LLM_MODEL_NAME — which deployment to call. On Azure this is the DEPLOYMENT name, not the catalogue name.
+  - E2B_API_KEY — the e2b driver builds in a remote sandbox and cannot create one without this. Use --driver local to build in this directory instead.
+
+Add them to your .env file.
+The server will start but most endpoints will be unavailable
+until these variables are configured.
+
+[redis] Neither REDIS_URL nor REDIS_PUBLIC_URL is set — Redis-dependent features (BullMQ, interview sessions) will be unavailable until one of them is set in the host's environment settings.
+✔ an absent flag gates the build
+✔ an explicit true gates the build
+✔ undefined gates the build
+✔ false with nothing written lifts the gate
+✔ writing src/App.tsx brings the gate back
+✔ writing App.jsx brings the gate back
+✔ writing src/main.tsx brings the gate back
+✔ writing app/page.tsx brings the gate back
+✔ writing app/layout.tsx brings the gate back
+✔ writing src/pages/Dashboard.tsx brings the gate back
+✔ writing src/routes/index.tsx brings the gate back
+✔ writing src/components/Card.tsx brings the gate back
+✔ writing src/screens/Home.tsx brings the gate back
+✔ writing src/views/List.vue brings the gate back
+✔ writing src/App.svelte brings the gate back
+✔ writing REPORT.md alone does not
+✔ writing docs/dead-code.md alone does not
+✔ writing analysis.json alone does not
+✔ writing src/lib/utils.ts alone does not
+✔ writing package.json alone does not
+✔ writing tsconfig.json alone does not
+✔ one page among many non-page files is enough
+✔ an empty write map is not a surface
+✔ no write map at all is not a surface
+✔ writes are not counted against a not-applicable page gate
+✔ and they are still counted against a real verdict
+✔ an explicit false is honoured
+✔ the gate applies when the field is missing
+✔ the gate applies when it is null
+✔ the gate applies when it is the STRING "false"
+✔ the gate applies when it is 0
+✔ the gate applies when it is an empty string
+✔ the gate applies when it is nonsense
+✔ an unparsable answer still reaches the build path gated
+✔ and so does a classifier that is simply down
+✔ a query is still a query
+✔ a not-applicable page gate is not shown as a pass
+✔ nor as a failure
+✔ it says it does not apply
+✔ "never" still reads as not checked, not as inapplicable
+✔ not-applicable is excluded from pageUnverified
+✔ typesUnverified is untouched — code either compiles or it does not
+✔ the decision is taken from the prompt intent, before the build
+✔ and handed to the dispatcher
+✔ and the kind is recorded on the row
+✔ decided before the verdict is read
+✔ GateOutcome itself was NOT widened
+✔ the page gate has its own type instead
+✔ all three gate declarations use it for checkPage
+✔ and none of them widened checkTypes
+✔ the automatic sweep obeys the predicate
+✔ the sweep's only callers are shared.ts and write-files.ts — found: src/agents/tools/shared.ts, src/agents/tools/write-files.ts
+
+All page-gate cases passed.
+
+╔══════════════════════════════════════════════════════╗
+║       MISSING REQUIRED ENVIRONMENT VARIABLES         ║
+╚══════════════════════════════════════════════════════╝
+  - DATABASE_URL
+  - SUPABASE_URL
+  - SUPABASE_SERVICE_KEY
+  - REDIS_URL
+  - ENCRYPTION_KEY
+  - LLM_ENDPOINT_URL — where to send the model request. It ends at /openai with no trailing slash.
+  - LLM_API_KEY — the credential for that endpoint, sent as a bearer token.
+  - LLM_MODEL_NAME — which deployment to call. On Azure this is the DEPLOYMENT name, not the catalogue name.
+  - E2B_API_KEY — the e2b driver builds in a remote sandbox and cannot create one without this. Use --driver local to build in this directory instead.
+
+Add them to your .env file.
+The server will start but most endpoints will be unavailable
+until these variables are configured.
+
+✔ the oldest turn comes first
+✔ and the newest comes last
+✔ a user turn is paired with its own reply, in that order
+✔ both turns survive
+✔ the current session is left out
+✔ but the earlier one stays
+✔ a turn with no reply still contributes its question
+✔ in the right order
+✔ and carries no empty assistant turn
+✔ a whitespace-only prompt is not a turn
+✔ no sessions means no history, not a crash
+✔ the number of turns is capped
+✔ and the cap is configurable
+✔ the turns kept are the RECENT ones, not the oldest
+✔ a long turn is clipped
+✔ and says it was clipped rather than ending mid-word silently
+✔ newlines are flattened so one turn cannot forge another
+✔ the finding reaches the next turn
+✔ and says it need not be re-run
+✔ named by the tool that found it
+✔ an older turn's findings are NOT promoted into the present
+✔ excluding the current turn makes the one before it the newest, and its findings travel
+✔ a turn with no findings adds no empty heading
+✔ a finding whose text is blank is not listed
+✔ findings are capped in number
+✔ and each one is clipped
+✔ a short result is stored whole
+✔ an empty result stores nothing
+✔ a non-string stores nothing
+✔ a huge result is clipped
+✔ and says how much was dropped, rather than ending mid-word
+✔ the head is kept, because a tool result leads with its finding
+✔ a GitHub token is redacted before storage
+✔ a Postgres URL with credentials is redacted too
+✔ and the redaction is counted, not silent
+✔ the query path loads it
+✔ and puts it ahead of the user message
+✔ no prior turns means no history block at all, not an empty heading
+✔ the row records what actually happened
+✔ and the budget cut-off is named instead of blamed on the checks
+✔ the generic wording survives for an empty answer with no known cause
+✔ the result is redacted AND clipped at the one emit site every tool passes through
+✔ and it is actually sent
+✔ the recorder bounds how many rows per session carry one
+✔ and a dropped one leaves a visible gap rather than silence
+✔ the row budget is a real number
+✔ history skips a tool row that carries only a name
+
+All query-history cases passed.
+✔ the dispatcher emits at least one result value
+✔ every result value the dispatcher emits is one the client handles
+✔ the cancelled value is actually used, not merely allowed
+✔ the helper exists and says cancelled, not error
+✔ comments really are stripped before matching
+✔ it is used from both the budget ceiling and the round limit
+✔ each site says which limit stopped the step
+✔ the reason is a required argument, not an optional one
+✔ the recorder reads the cancelled flag off the wire
+✔ a cancelled call is NOT stored as ok — the default here is true
+✔ the row keeps the cancellation and its reason
+✔ cancelled is a field of its own, not inferred from ok
+
+All tool-result contract cases passed.
+✔ both ceilings go through one helper rather than a bare parseFloat
+✔ no spend ceiling is read with parseFloat any more
+✔ the helper lives in a module a test can import on its own
+✔ no ceiling anywhere is read with parseFloat
+✔ and the stripping that check depends on really works
+✔ the query ceiling is a named constant, not an inline literal
+✔ the query ceiling is 0.50, raised from 0.10 on 2026-12-08
+✔ the build ceiling default is unchanged at 1.0
+✔ both defaults are readable
+✔ a query turn may cost at most half of what a build may
+✔ the query branch computes its usage with the same margin as the build path
+✔ and writes it onto the session row, not merely into the log
+✔ the write happens on the same call as the status, so one cannot land without the other
+✔ the log line carries the cost, the ceiling, and whether the ceiling was hit
+✔ the query usage line exists
+✔ the margin is applied once on the query path, not twice
+✔ and it is the dispatch's own cost that is margined, not an already-margined figure
+✔ a ceiling of "three" falls back rather than becoming NaN
+✔ a ceiling of "" falls back rather than becoming NaN
+✔ a ceiling of "   " falls back rather than becoming NaN
+✔ a ceiling of "$3" falls back rather than becoming NaN
+✔ a ceiling of "3,0" falls back rather than becoming NaN
+✔ a ceiling of "abc1" falls back rather than becoming NaN
+✔ a ceiling of "NaN" falls back rather than becoming NaN
+✔ a ceiling of "Infinity" falls back rather than becoming NaN
+✔ a ceiling of "-Infinity" falls back rather than becoming NaN
+✔ the fallback is never NaN for any of those
+✔ a ceiling of "0" falls back
+✔ a ceiling of "0.0" falls back
+✔ a ceiling of "-1" falls back
+✔ a ceiling of "-0.5" falls back
+✔ a plain number is taken
+✔ a decimal is taken
+✔ surrounding whitespace is tolerated
+✔ a leading plus is tolerated
+✔ an exponent is tolerated
+✔ a number with a trailing unit is rejected, not truncated
+✔ a number with a leading unit is rejected
+✔ an unset variable is quiet
+✔ a blank variable is quiet
+✔ a typo is reported
+✔ the warning names the variable and the value, so it can be found and fixed
+✔ and says what would have happened, because NaN disabling a ceiling is not obvious
+✔ a valid value warns about nothing
+✔ every returned ceiling stops some spend
+
+All cost-ceiling cases passed.
+✔ comment stripping actually removes comments
+✔ a failing page gate is an objection
+✔ a failing type gate is an objection
+✔ a failing test gate is an objection
+✔ all three failing are all three reported
+✔ a passing gate is not an objection
+✔ a page gate that does not apply is never an objection
+✔ a gate that could not run is not an objection on any of the three
+✔ a test gate reading none is not an objection
+✔ a stale PASS is left to the free server-side revalidation
+✔ a stale FAIL is still an objection, because revalidation cannot fix it
+✔ a page gate that was never run is an objection while it applies
+✔ a page gate that was never run is NOT an objection when it does not apply
+✔ types and tests get no never-run objection, for want of an applicability check
+✔ a turn that wrote nothing is never nudged, whatever the gates say
+✔ no objections means no message
+✔ a message is produced for a failing page gate
+✔ the message names the gate that failed
+✔ and does not tell the model to call a tool that no longer exists
+✔ the message says the gate FAILED
+✔ a failing page gate carries the real failure detail, not just the verdict
+✔ a never-run page gate says so rather than claiming a failure
+✔ detail is withheld when the page gate never ran
+✔ the detail is capped, so one broken route cannot flood the next prompt
+✔ a failing gate with no detail recorded still yields a message
+✔ the page gate has a label in the message
+✔ the types gate has a label in the message
+✔ the tests gate has a label in the message
+✔ the message leaves the model a way to disagree
+✔ the final nudge asks for a note_finding by name
+✔ and tells the model which tag a later build searches for
+✔ and says why the note outlives the report
+✔ the report is still asked for as well
+✔ fixing the cause is still the first thing offered
+✔ the first nudge does not ask for a note
+✔ it asks for the fix instead
+✔ the nudge count is bounded by a small finite constant
+✔ the dispatcher counts them from zero rather than tracking a single flag
+✔ the count advances before the loop continues, so the nudge cannot repeat for ever
+✔ the nudge is also bounded by the round cap
+✔ the message is told which attempt it is
+✔ and the objections and the page detail reach it too
+✔ the model's own turn is replayed before the nudge
+✔ the dispatcher asks pageGateApplies rather than re-deriving it
+✔ the renderable-surface rule is defined exactly once
+✔ the nudge is reachable only where the model claims to be finished
+✔ the module imports gate types only as types
+✔ the module reaches no sandbox, database or logger
+
+All unfinished-gate cases passed.
+✔ the compactor did compact, so this is a real test of it
+✔ and the message protocol still holds
+✔ the note survives compaction word for word
+✔ the tool result beside it was shortened
+✔ and the note is still in that same message
+✔ an empty finding is refused
+✔ and nothing was stored
+✔ an over-long finding is KEPT, not refused
+✔ it says how much was clipped
+✔ and names the clipping in the text itself
+✔ the note after the limit is REFUSED, not silently dropped
+✔ and the refusal says the earlier notes are intact
+✔ nothing was evicted to make room
+✔ a missing tag gets a usable default
+✔ the block says it is the model's own note
+✔ it says which round it came from
+✔ it says it is not an instruction
+✔ and the finding itself is verbatim
+✔ the handler reports the note number
+✔ it stored one note
+✔ and handed it to the dispatcher to place
+✔ the pending note carries the round it was written in
+✔ without a store it does not claim to have recorded anything
+✔ and it does not say it succeeded
+✔ note_finding is offered on agentic builds
+✔ and it has a handler behind it
+✔ comment stripping left the source intact
+✔ the dispatcher places notes as text blocks
+✔ every note block is pushed after the last tool_result block
+✔ the compactor still only concerns itself with tool_result, image and tool_use
+✔ the first nudge asks for a fix
+✔ and tells the model how to get fresh evidence
+✔ and does not yet call itself the last
+✔ the final nudge says it is the last
+✔ it asks what was measured
+✔ it accepts 'I cannot clear this' as an answer
+✔ the diagnosis is asked for as a note, not only as prose
+✔ and it still refuses a bare claim of completion
+✔ no objections means no nudge, at any attempt
+✔ the nudge count is bounded
+✔ the loop honours that bound
+✔ and tells the message which attempt this is
+✔ the sweep reads the servers' own logs
+✔ only when a route actually failed
+✔ the model is told it is raw output, not a summary
+✔ silence from the servers is reported as itself
+✔ the tail is bounded
+
+— notes become the project's stored reasoning —
+✔ notes produce a rationale
+✔ it carries the model's own words
+✔ and every note, not just the first
+✔ each one says which round it came from
+✔ and its tag, which is what a later build searches by
+✔ a note tagged as a cause becomes the root cause
+✔ the count is reported
+✔ an untagged note is not treated as a root cause
+✔ no notes gives a named absence, not an empty rationale
+✔ which says nothing was recorded
+✔ and refuses to be read as a decision
+✔ a long build's rationale is bounded
+✔ and says how many notes did not fit, rather than dropping them silently
+✔ the constant rationale is gone from the dispatcher
+✔ the record's rationale comes from the notes
+✔ and the absence is stored when there are none
+✔ a row with no reasoning is filterable by tag
+✔ and no new dispatch is made to produce it
+✔ the prompt tells the model to search past decisions
+✔ it names the project's own past builds
+✔ tells it to look before changing, not after
+✔ and says an empty search is an answer too
+✔ note_finding says the notes outlive the build
+✔ and names the tag a later build searches for
+✔ the requirement is shortened in a list entry
+✔ the decision too
+✔ and the rationale, which is the field that grew
+✔ and says where the full record is
+✔ an empty search says it looked and found nothing
+
+All build-notes cases passed.
+✔ stripComments drops comment lines and keeps code lines
+✔ stripComments does not eat code between a glob string and a later one
+✔ stripComments leaves build.ts almost whole
+✔ the named files come back as fenced blocks
+✔ a path the record does not hold is omitted, not sent as an empty fence
+✔ an empty string is treated as absent too
+✔ nothing showable returns null
+✔ an empty path list returns null
+✔ every path missing returns null
+✔ files outside the path list are not included
+✔ an oversized file is named rather than truncated
+✔ repairFilesBlock delegates to formatFilesForRepair, not its own formatter
+✔ a repeated path appears once
+✔ no repair site fences `allFiles[p] ?? ""` into a prompt any more
+✔ the broken-import repair no longer caps the files it shows at three
+✔ all four repair prompts go through repairFilesBlock
+✔ the orphan branch sends the project files
+✔ the orphan branch is shown the same snapshot findOrphanExports judged
+✔ projectNow defaults to empty, so a throwing check cannot leak a stale snapshot
+✔ the flat E2B_PREVIEW_TIMEOUT_MS constant is gone
+✔ build.ts defines previewTimeoutMs over the framework
+✔ its numbers are the ones asserted here
+✔ readyPollTimeoutMs still has readable numbers
+✔ the Next.js sandbox budget leaves room beyond its own readiness poll
+✔ the React/Vite budget leaves room beyond its readiness poll
+✔ POST_BUILD_WAIT_MS is readable
+✔ every framework budget fits inside POST_BUILD_WAIT_MS
+✔ both withTimeout sites use the computed budget
+✔ the budget is computed once, from the build's framework
+✔ emitPreviewLoading accepts a timeoutMs
+✔ no emitPreviewLoading call site sends sessionId alone
+✔ every emitPreviewLoading call carries a budget
+
+All repair-context cases passed
+✔ a probe created a client
+✔ a `*.test.ts` process exits after createRedis()
+✔ and it exits cleanly
+✔ the non-test probe created a client too
+✔ a process NOT named *.test.ts keeps reconnecting and does not exit
+✔ the stripper kept the code it is asked about
+✔ the test clamp is spread after `overrides`, not before
+✔ the eager connect is skipped under a test
+✔ the detection reads argv, not NODE_ENV
+✔ the production retry strategy is still endless
+
+All redis-test-safety cases passed
+Sandbox shim and ui-primitive placement tests passed.
+✔ stripping comments leaves at least half the file behind
+✔ and it did strip something
+✔ the stripper keeps `const sandboxes = new Map`
+✔ the stripper keeps `const sandboxFrameworks = new Map`
+✔ the longest line survives, so no block regex swallowed the file
+✔ `sandboxes` is written in exactly ONE place
+✔ `sandboxes` is deleted in exactly ONE place
+✔ `sandboxFrameworks` is deleted in exactly ONE place
+✔ `sandboxFrameworks` is written in exactly TWO places — rememberSandbox and the Redis cache
+✔ and the second one is resolveFramework's cache repopulate
+✔ which deliberately does NOT touch the sandbox Map, because it holds no handle
+✔ rememberSandbox exists
+✔ rememberSandbox writes BOTH halves
+✔ forgetSandbox exists
+✔ forgetSandbox drops BOTH halves
+✔ no site reads the framework Map with a silent `?? "react"`
+✔ frameworkOfLive exists
+✔ and a bypassed pairing is LOGGED, not defaulted in silence
+✔ its message names the consequence, not just the fault
+✔ the live reader has real callers
+✔ devPort is never called on a raw Map read
+
+All sandbox/framework pairing cases passed.
+✔ no gate object asks for nothing
+✔ never checked
+✔ never checked, even after many writes
+✔ just checked
+✔ one write since
+✔ just under the threshold
+✔ at the threshold
+✔ well past it
+✔ a failing verdict also goes stale
+✔ unavailable then writes is stale, not never
+✔ verdict with no counter is not stale
+
+All auto-check cases passed.
+✔ real application assertion
+✔ computed value is not literal-vs-literal
+✔ relative helper counts as project code
+✔ non-test files are never analysed
+✔ empty project
+✔ commented skip is ignored
+✔ block comments are ignored
+✔ quoted fixture is not executable
+✔ template fixture is not executable
+✔ escaped quotes remain inside fixtures
+✔ glob in a string does not eat real source
+✔ computed expected value is not literal-vs-literal
+✔ one meaningful expectation defeats every-literal claim
+✔ custom matcher is not guessed at
+✔ objects are not primitive literals
+✔ negated expectations are left alone
+✔ assertion helpers can throw
+✔ named callbacks may assert elsewhere
+✔ expression callbacks may assert elsewhere
+✔ parameter callbacks may receive assertion tools
+✔ callback defaults may execute checks
+✔ locally defined test is not a runner
+✔ object test methods are not runner tests
+✔ object skip methods are not runner tests
+✔ shadowed expect is not understood
+✔ imported lookalike runner is left alone
+✔ semicolonless statement boundaries are not guessed
+✔ assertion reference may be used by a helper
+✔ alias imports are not assumed external
+✔ package imports might be workspace packages
+✔ side effect import may initialise app
+✔ require may load project code
+✔ dynamic import may load project code
+✔ remote app tests need not import app code
+✔ file based tests need not import app code
+✔ regex fixtures are not read as tests
+✔ JSX text is not read as tests
+✔ nested templates are deliberately unreadable
+✔ unclosed string is left alone
+✔ unbalanced delimiters are left alone
+✔ malformed input does not throw
+✔ missing assertions
+✔ empty callback
+✔ async empty callback
+✔ function empty callback
+✔ literal-vs-literal: 1
+✔ literal-vs-literal: true
+✔ literal-vs-literal: "a"
+✔ literal-vs-literal: 'a'
+✔ literal-vs-literal: null
+✔ imported expect binding is not another assertion
+✔ local mock with no project import
+✔ disabled test: it.skip
+✔ disabled test: test.skip
+✔ disabled test: describe.skip
+✔ disabled test: it.todo
+✔ disabled test: test.todo
+✔ disabled test: xit
+✔ disabled test: xdescribe
+✔ spec files are included
+✔ tally separates every kind
+✔ empty tally
+✔ clean user report is silent
+✔ user lines expose no source data
+✔ model report identifies source
+✔ model instructions forbid weakening tests
+✔ clean report does not promise coverage
+✔ only printing is capped
+✔ scan is not capped
+
+All hollow-test cases passed.
+✔ template-owned paths are refused and named
+✔ the active and framework entry points are refused and named
+✔ a missing path is reported as already absent, not thrown
+✔ successful deletion removes the current path without destroying the baseline
+✔ a successful deletion records removed lines and marks the build write
+✔ a tombstone prevents both baseline and generated merges from restoring a deleted path
+✔ delete then edit resolves absent and instructs explicit recreation
+✔ delete then write_files explicitly clears the tombstone and recreates the path
+✔ a mixed batch reports successful, refused, and missing paths separately
+✔ deleting every requested path still leaves the entry point
+✔ unsafe paths are refused before any file lookup
+
+All delete-file cases passed.
+✔ literal search returns a hit and two lines of context
+✔ regex search is opt-in
+✔ invalid regex is graceful and explains the syntax error
+✔ path glob includes matching files and excludes others
+✔ single star does not cross a directory separator
+✔ a hit on the first line has no before context and no negative line numbers
+✔ a hit on the last line has no after context or overflow
+✔ empty query is rejected
+✔ no matches is not an error
+✔ vendor, build, oversized, and binary-like files are skipped and counted
+✔ generated current source overrides project memory
+✔ new generated source is searchable
+✔ maxResults defaults to 40 and reports the omitted hits
+✔ a small maxResults value also reports truncation
+✔ formatted total output stays capped and states that it was truncated
+
+All search cases passed.
+✔ snapshot copies file contents by value
+✔ changed and deleted checkpoint files are restored and later files are removed
+✔ unchanged files are counted and not rewritten
+✔ empty projects can be checkpointed and restored
+✔ restore plan formatting is plain and notes unchanged files
+✔ same-label replacement reports replacement
+✔ same-label replacement moves the label to newest position
+✔ sixth distinct checkpoint evicts the oldest
+✔ unknown label lists available checkpoint labels
+✔ unknown label with no saved checkpoints says none exist
+✔ restoring a tombstoned baseline file clears its tombstone and uses the baseline
+✔ restore removes post-checkpoint files and preserves the baseline
+✔ the build-start baseline remains unchanged
+✔ revert removes a baseline file deleted after an empty checkpoint
+✔ a checkpoint remains in the map after restore planning
+✔ rollback restores exact generated-file presence and tombstone state
+
+All checkpoint cases passed.
+✔ single-line edit has unified headers and replacement lines
+✔ single-line counts are exact
+✔ separated edits produce multiple hunks
+✔ new file is all-added
+✔ deleted file is all-removed
+✔ multiple files are included
+✔ paths have deterministic lexical order
+✔ identical input says no changes
+✔ empty maps say no changes
+✔ empty before is represented as all additions
+✔ empty after is represented as all removals
+✔ pure-created file diff is byte-equivalent alongside another change
+✔ pure-created file exact counts
+✔ four 11,000-line creates do not hide the later one-line edit
+✔ large pure deletion does not hide a later edit and exact totals hold
+✔ pure create beyond the line safety limit is still omitted
+✔ tombstoned baseline files appear as deletions alongside edits and new files
+✔ checkpoint comparisons start from the named snapshot contents
+✔ context includes lines at the beginning and end
+✔ context zero emits no surrounding lines
+✔ EOF without newline is explicit on both sides
+✔ added and removed line totals are counted
+✔ character truncation is reported while exact counts remain
+✔ character cap keeps complete hunks and omits the oversized file block
+✔ real modification still uses bounded Myers and allows a later small edit
+
+All diff tests passed.
+✔ a frontend-only app is static
+✔ an App Router app is detected as Next.js
+✔ the src/App Router layout is also detected
+✔ Next.js takes precedence over stale Hono files after a framework switch
+✔ the Hono app file means hono
+✔ so does the starter the sandbox detects
+✔ a FastAPI entry means fastapi
+✔ a Vite frontend and FastAPI backend are detected as one multi-service app
+✔ python wins over a leftover ts server, matching the sandbox's own order
+✔ static apps probe only the homepage, not assumed API endpoints
+✔ Hono health checks are enabled only for an explicit route
+✔ a POST-only health path is not probed with GET
+✔ JavaScript Next.js Route Handlers are recognised
+✔ FastAPI auth checks are enabled only for an explicit route
+✔ Vite + FastAPI smoke tests inspect the declared Python API routes
+✔ backend apps without optional probe routes are not penalised
+✔ a static app gets package.json, which the template owns and never ships
+✔ a static app gets vite.config.ts, which the template owns and never ships
+✔ a static app gets index.html, which the template owns and never ships
+✔ a static app gets tsconfig.json, which the template owns and never ships
+✔ a hono app gets its API entry
+✔ a Hono/Vite deploy materializes package.json
+✔ a Hono/Vite deploy materializes vite.config.ts
+✔ a Hono/Vite deploy materializes index.html
+✔ a Hono/Vite deploy materializes tsconfig.json
+✔ a Hono/Vite deploy materializes src/components/ui/button.tsx
+✔ a Hono/Vite deploy materializes src/lib/utils.ts
+✔ a Hono/Vite deploy materializes src/lib/queryClient.ts
+✔ a Hono/Vite deploy materializes src/styles.css
+✔ FastAPI deploy declares its nested Vercel entrypoint
+✔ FastAPI scaffold declares the Vercel tool table
+✔ FastAPI scaffold preserves existing project metadata
+✔ FastAPI scaffold preserves other pyproject tool tables
+✔ FastAPI scaffold adds the Vercel table to an existing pyproject
+✔ an explicit app-owned Vercel entrypoint is not overwritten
+✔ the custom Vercel entrypoint is preserved
+✔ Python requirements parser keeps the pinned FastAPI version
+✔ Python requirements parser keeps compound version ranges
+✔ Python requirements parser keeps PEP 508 environment markers
+✔ Python requirements parser rejects recursive pip directives
+✔ Vite + FastAPI is not misclassified as a Python-only app
+✔ Vite + FastAPI scaffold creates a complete frontend root
+✔ Vite + FastAPI scaffold creates the Python backend root
+✔ Vite + FastAPI scaffold maps Python dependencies to backend pyproject
+✔ Nested requirements are not uploaded raw
+✔ Root requirements are not uploaded raw
+✔ Three.js dependency is preserved in Vite frontend
+✔ React Three Fiber dependency is preserved in Vite frontend
+✔ Drei dependency is preserved in Vite frontend
+✔ Services frontend points to its isolated Vite root
+✔ Services backend points to its isolated FastAPI root
+✔ Services backend keeps the Python entrypoint
+✔ Services config includes Vercel JSON schema
+✔ per-service settings use documented root and entrypoint only
+✔ backend routing uses documented path wildcard
+✔ frontend catch-all remains last
+✔ Vercel Services rejects unsupported global function configuration
+✔ API routing is declared before the frontend catch-all
+✔ Frontend catch-all routes to the Vite service
+✔ Next.js deploy uses next build, not Vite
+✔ Next.js version is pinned to the sandbox template
+✔ React version matches the Next.js template
+✔ user runtime dependencies survive Next.js scaffolding
+✔ user dev dependencies survive Next.js scaffolding
+✔ Tailwind PostCSS is included for Next.js
+✔ Next.js app and PostCSS configs are reconstructed
+✔ Next.js provider and SSR-safe query cache are reconstructed
+✔ Next.js deploy includes shared UI primitives
+✔ Next.js deploy does not add Vite config or index.html
+✔ Next.js app-owned page content is not overwritten
+✔ the deployed vite config carries no dev proxy
+✔ the deployed index.html mounts the app's real entry point
+✔ a declared dependency survives to the deploy
+✔ the app's own pin wins over the baseline
+✔ the baseline is still there
+✔ a generated package.json that does not parse does not break the deploy
+✔ the api entry does NOT use the deprecated hono/vercel adapter
+✔ it default-exports the app the generator wrote
+✔ and imports it from where the split put it
+✔ a slug lowercases and dashes
+✔ symbols collapse
+✔ no leading or trailing dash
+✔ an unusable name still deploys
+✔ an empty name still deploys
+✔ a long name is capped
+✔ and the cap cannot leave a trailing dash
+✔ dependencies, build output and env files are never uploaded
+✔ no env file reaches the request
+✔ what was left out is reported, not silently dropped
+✔ files are inlined as utf-8 with their content
+✔ plain json parses
+✔ json wrapped in prose parses
+✔ garbage yields null, not a throw
+✔ empty yields null
+✔ a healthy deploy is ok, with the url
+✔ and reports the shape it deployed as
+✔ the api scaffold is uploaded with the app
+✔ alongside the app's own server file
+✔ the project name is slugged
+✔ it targets production, not a preview URL
+✔ a vite app uses the vite preset
+✔ framework-detection confirmation is skipped
+✔ Vite + FastAPI deployment reports its combined shape
+✔ Vercel receives the Services framework preset
+✔ the generated frontend and FastAPI app are both uploaded
+✔ the Vite build files and shared routing config are uploaded
+✔ Python dependencies are mapped and requirements files are not uploaded raw
+✔ the Vite deployment still includes Three.js
+✔ post-deploy smoke tests still inspect the FastAPI route
+✔ Next.js deploy reports the correct shape
+✔ Vercel receives the native Next.js preset
+✔ Next.js deploy uploads the App Router page
+✔ Next.js deploy does not upload Vite config
+✔ Next.js smoke checks only configured API routes
+✔ a refused deploy is not ok and has no url
+✔ and says what Vercel said
+✔ a failed build is not ok
+✔ and the state is reported
+✔ READY plus a failing smoke check is NOT ok
+✔ but the url is still reported, because it exists
+✔ and the failure is named
+✔ a thrown smoke verifier cannot turn a READY deploy green
+✔ the deployed URL is retained when verification throws
+✔ the verification failure is explicit
+✔ the user is told the URL exists but is unverified
+✔ the user is not falsely told nothing changed
+✔ a build still running when time runs out is not ok
+✔ and says it may still be building
+✔ it does not claim the build finished
+✔ an empty project is refused before any call
+✔ a frontend-only app gets no api entry
+✔ static deploy passes homepage-only smoke options
+✔ a live app is one line with the link
+✔ a half-working deploy says so, and names what didn't answer
+✔ a failed deploy reassures that nothing was changed
+✔ no user-facing line leaks the token or a file path
+✔ the deploy token is read as its own credential
+✔ and not from the MCP server record's authToken
+✔ the context is only built when a token was found
+✔ a failed read is not fatal
+✔ the reader exists and unwraps the stored envelope
+✔ it accepts the key a static connection stored
+✔ and falls back to the legacy table
+✔ a credential that cannot be read is logged without its value
+
+All deploy cases passed.
+✔ an UNWRAPPED response still deploys
+✔ the REAL recorded Vercel response deploys
+✔ Next.js homepage-only smoke test passes without API routes
+✔ missing legacy API endpoints are not probed
+✔ each declared smoke endpoint is requested only once
+✔ smoke results report only checks actually performed
+✔ a health response is not mislabeled as database connectivity
+
+All deploy cases passed.
+[2026-12-18 15:25:22.109 +0000] [32mINFO[39m (6826): [36mDeploying to the user's Vercel[39m
+    [35mproject[39m: "rota"
+    [35mshape[39m: "hono"
+    [35mframework[39m: "vite"
+    [35mfiles[39m: 20
+    [35mskipped[39m: 0
+[2026-12-18 15:25:22.110 +0000] [32mINFO[39m (6826): [36mDeploying to the user's Vercel[39m
+    [35mproject[39m: "full-stack-python-app"
+    [35mshape[39m: "vite-fastapi"
+    [35mframework[39m: "services"
+    [35mfiles[39m: 20
+    [35mskipped[39m: 0
+[2026-12-18 15:25:22.110 +0000] [32mINFO[39m (6826): [36mDeploying to the user's Vercel[39m
+    [35mproject[39m: "next-app"
+    [35mshape[39m: "nextjs"
+    [35mframework[39m: "nextjs"
+    [35mfiles[39m: 22
+    [35mskipped[39m: 0
+[2026-12-18 15:25:22.110 +0000] [32mINFO[39m (6826): [36mDeploying to the user's Vercel[39m
+    [35mproject[39m: "rota"
+    [35mshape[39m: "hono"
+    [35mframework[39m: "vite"
+    [35mfiles[39m: 20
+    [35mskipped[39m: 0
+[2026-12-18 15:25:22.111 +0000] [33mWARN[39m (6826): [36mVercel create_deployment failed[39m
+    [35mproject[39m: "rota"
+    err: {
+      "type": "Error",
+      "message": "403 forbidden",
+      "stack":
+          Error: 403 forbidden
+              at call (/home/user/thefani1122-source/lampcode/scripts/deploy.test.ts:395:34)
+              at deployToVercel (/home/user/thefani1122-source/lampcode/src/deploy/vercel.ts:838:21)
+              at <anonymous> (/home/user/thefani1122-source/lampcode/scripts/deploy.test.ts:492:21)
+    }
+[2026-12-18 15:25:22.114 +0000] [32mINFO[39m (6826): [36mDeploying to the user's Vercel[39m
+    [35mproject[39m: "rota"
+    [35mshape[39m: "hono"
+    [35mframework[39m: "vite"
+    [35mfiles[39m: 20
+    [35mskipped[39m: 0
+[2026-12-18 15:25:22.114 +0000] [32mINFO[39m (6826): [36mDeploying to the user's Vercel[39m
+    [35mproject[39m: "rota"
+    [35mshape[39m: "hono"
+    [35mframework[39m: "vite"
+    [35mfiles[39m: 20
+    [35mskipped[39m: 0
+[2026-12-18 15:25:22.114 +0000] [32mINFO[39m (6826): [36mDeploying to the user's Vercel[39m
+    [35mproject[39m: "rota"
+    [35mshape[39m: "hono"
+    [35mframework[39m: "vite"
+    [35mfiles[39m: 20
+    [35mskipped[39m: 0
+[2026-12-18 15:25:22.115 +0000] [33mWARN[39m (6826): [36mPost-deploy smoke verification failed[39m
+    [35mproject[39m: "rota"
+    err: {
+      "type": "Error",
+      "message": "probe crashed",
+      "stack":
+          Error: probe crashed
+              at smoke (/home/user/thefani1122-source/lampcode/scripts/deploy.test.ts:529:33)
+              at deployToVercel (/home/user/thefani1122-source/lampcode/src/deploy/vercel.ts:929:19)
+              at async <anonymous> (/home/user/thefani1122-source/lampcode/scripts/deploy.test.ts:526:15)
+    }
+[2026-12-18 15:25:22.115 +0000] [32mINFO[39m (6826): [36mDeploying to the user's Vercel[39m
+    [35mproject[39m: "rota"
+    [35mshape[39m: "hono"
+    [35mframework[39m: "vite"
+    [35mfiles[39m: 20
+    [35mskipped[39m: 0
+[2026-12-18 15:25:22.118 +0000] [32mINFO[39m (6826): [36mDeploying to the user's Vercel[39m
+    [35mproject[39m: "rota"
+    [35mshape[39m: "static"
+    [35mframework[39m: "vite"
+    [35mfiles[39m: 17
+    [35mskipped[39m: 0
+[2026-12-18 15:25:22.120 +0000] [32mINFO[39m (6826): [36mDeploying to the user's Vercel[39m
+    [35mproject[39m: "rota"
+    [35mshape[39m: "hono"
+    [35mframework[39m: "vite"
+    [35mfiles[39m: 20
+    [35mskipped[39m: 0
+[2026-12-18 15:25:22.120 +0000] [32mINFO[39m (6826): [36mDeploying to the user's Vercel[39m
+    [35mproject[39m: "deploy-probe"
+    [35mshape[39m: "static"
+    [35mframework[39m: "vite"
+    [35mfiles[39m: 17
+    [35mskipped[39m: 0
+✔ an empty project refuses on files, not on the missing token
+✔ and nothing was uploaded
+✔ no credential refuses before the scan runs
+✔ the security scan is not even started without a token
+✔ and nothing was uploaded
+✔ a whitespace-only token is no token
+✔ a scan that could not complete is a REFUSAL, not a pass
+✔ nothing was sent to Vercel with an unknown security status
+✔ and the user is told the status is unknown, not that it failed
+✔ a critical finding blocks the deploy
+✔ nothing was uploaded
+✔ the finding itself is named, so the user can fix it
+✔ a low-severity warning does not block a deploy
+✔ the scan reads the exact snapshot being deployed
+✔ the token is trimmed before it is used
+✔ the project name is passed through
+✔ teamId is absent, not undefined, when the user has no team
+✔ a team-scoped token carries its teamId
+✔ a failed-but-uploaded deploy still counts as having run
+✔ and its ok stays false
+✔ while the URL is kept, so the user can look at it
+✔ every refusal has its own code
+✔ no refusal is left without words
+✔ no refusal reads as a crash
+✔ a refusal is a 409 — the request was fine, the project is not deployable
+✔ the agent tool goes through runProjectDeploy
+✔ the agent tool does not call deployToVercel itself
+✔ the agent tool does not run its own security scan
+✔ the agent tool does not write its own refusal wording
+✔ the HTTP route goes through runProjectDeploy
+✔ the HTTP route does not call deployToVercel itself
+✔ the HTTP route does not run its own security scan
+✔ the HTTP route does not write its own refusal wording
+✔ the tool tells the model when it may NOT claim success
+✔ the tool tells the model when the deploy IS verified
+✔ a refusal tells the model to stop rather than retry
+✔ the route refuses before it records anything
+✔ the route records the deploy only after the refusal path has returned
+✔ the route merges settings instead of replacing them
+✔ the route answers 200 for a deploy that ran, whatever its outcome
+✔ readiness reports an unreadable bucket as null, not as an empty project
+✔ both responses were found, so this case can actually fail
+✔ no response body carries the user's Vercel token
+✔ one deploy per project at a time
+
+All deploy-run cases passed.
+✔ resolves a relative specifier without an extension
+✔ resolves the @/ alias to src/
+✔ resolves a parent-relative specifier
+✔ resolves a directory to its index file
+✔ resolves a .js specifier to the .ts file on disk
+✔ a bare package specifier resolves to nothing
+✔ importSpecifiers catches side-effect, re-export and dynamic imports
+✔ fan-in counts the files that import a module
+✔ a module nothing imports has no importers
+✔ a bare package lands in unresolved, not imports
+✔ test files are not units — reviewing assertions is a different job
+✔ the most-imported module ranks above an orphan
+✔ fan-in is named as the reason when it dominates
+✔ a sibling test is detected
+✔ a missing sibling test is detected
+✔ a component-only file is not counted as untested logic
+✔ ordering is stable across runs
+✔ a relative import that resolves to nothing is a broken-import finding
+✔ a bare package import is NOT reported as broken
+✔ logic that other files depend on, with no test, is reported
+✔ the same logic without its test is reported
+✔ an import of a template-owned file is not reported as broken
+✔ a stylesheet import is never a broken import
+✔ a type-only module does not outrank a real module on fan-in
+✔ a type-only module is not reported as untested logic
+✔ a data constant is not called untested logic
+✔ an exported function with no test IS called untested logic
+✔ the drift guard actually found BAKED_FILES
+✔ every file e2b-service bakes is in review-units' copy
+✔ the guard actually found selectTemplate
+✔ Next.js selection requires an Ubuntu candidate ID
+✔ missing or stale Next.js IDs fail closed with an actionable error
+✔ TanStack remains disabled until its runtime is verified
+✔ the existing Vite production template remains the fallback for React
+✔ a whole file nothing imports is reported, even with only a default export
+✔ an entry file is never called an orphan
+✔ an imported file is not an orphan
+✔ a test file is never called an orphan
+✔ a finding whose quote is really in the file is kept
+✔ a finding whose quote is NOT in the file is dropped and counted
+✔ a quote matches across reflowed whitespace
+✔ a finding citing a file that is not in the set is dropped
+✔ an unknown severity falls back to smell rather than being discarded
+✔ an unparseable reply yields nothing, not a crash
+✔ the report states coverage before anything else
+✔ partial coverage says the rest was skipped, not cleared
+✔ a failed unit is reported as NOT reviewed
+✔ dropped claims are surfaced, not hidden
+✔ truncated units are disclosed
+✔ truncation says the remainder is unreviewed
+✔ the truncation note sits in the opening paragraph
+✔ a review with nothing truncated says nothing about it
+✔ an oversized unit body declares itself truncated
+✔ the truncated body tells the reviewer not to speak for the rest
+✔ a small unit body carries no truncation notice
+✔ the unit body contains the file itself
+✔ the unit body contains an importer
+✔ the unit body states the blast radius
+✔ the unit body does NOT contain unrelated files
+
+All review cases passed.
+✔ tags intact in one chunk
+✔ opening tag split across chunks
+✔ self-closing opening tag with attributes (M2.5)
+✔ tag-free content passes through, flush joins it
+✔ a lone < that is not a tag stays content
+✔ unterminated think block becomes reasoning
+✔ closing tag split at end of stream
+✔ several think blocks in one stream
+✔ thought tag family
+✔ bracket tag family
+✔ bracket tag split across chunks
+All reasoning-tag-splitter cases passed.
+✔ field reasoning passes through as reasoning
+✔ stats attribute field reasoning
+✔ think tags split out of content
+✔ stats attribute tag reasoning
+✔ historyText rebuilds the raw turn
+✔ tag spanning four chunks still routes as reasoning
+✔ bracket reasoning tags split out
+✔ bracket reasoning is preserved in history
+✔ via reports both channels
+✔ field reasoning stays out of historyText
+✔ unclosed tag flushes as reasoning
+✔ plain content passes through untouched
+✔ via reports none when nothing reasoned
+
+all reasoning-router checks passed
+[stream] content chunk #1, len=86, total=86
+[stream] loop done: totalChunks=3 contentChunks=1 fullContentLen=86 stopReason=undefined
+[reasoning] summary: via=field chunks=1 chars=20 contentChars=86 first="weighing the options"
+[parser] input length: 86
+[parser] fence count: 0
+[parser] first 500 chars: I will plan the best approach. { "criteria": [ { "text": "User can create notes" } ] }
+[parser] extracted: []
+✔ acceptance narrates nothing to the user
+[stream] content chunk #1, len=86, total=86
+[stream] loop done: totalChunks=3 contentChunks=1 fullContentLen=86 stopReason=undefined
+[reasoning] summary: via=field chunks=1 chars=20 contentChars=86 first="weighing the options"
+[parser] input length: 86
+[parser] fence count: 0
+[parser] first 500 chars: I will plan the best approach. { "criteria": [ { "text": "User can create notes" } ] }
+[parser] extracted: []
+✔ audit narrates nothing to the user
+[stream] content chunk #1, len=86, total=86
+[stream] loop done: totalChunks=3 contentChunks=1 fullContentLen=86 stopReason=undefined
+[reasoning] summary: via=field chunks=1 chars=20 contentChars=86 first="weighing the options"
+[parser] input length: 86
+[parser] fence count: 0
+[parser] first 500 chars: I will plan the best approach. { "criteria": [ { "text": "User can create notes" } ] }
+[parser] extracted: []
+✔ review narrates nothing to the user
+[stream] content chunk #1, len=86, total=86
+[stream] loop done: totalChunks=3 contentChunks=1 fullContentLen=86 stopReason=undefined
+[reasoning] summary: via=field chunks=1 chars=20 contentChars=86 first="weighing the options"
+[parser] input length: 86
+[parser] fence count: 0
+[parser] first 500 chars: I will plan the best approach. { "criteria": [ { "text": "User can create notes" } ] }
+[parser] extracted: []
+✔ planning narrates nothing to the user
+[stream] content chunk #1, len=86, total=86
+[stream] loop done: totalChunks=3 contentChunks=1 fullContentLen=86 stopReason=undefined
+[reasoning] summary: via=field chunks=1 chars=20 contentChars=86 first="weighing the options"
+[parser] input length: 86
+[parser] fence count: 0
+[parser] first 500 chars: I will plan the best approach. { "criteria": [ { "text": "User can create notes" } ] }
+[parser] extracted: []
+✔ frontend still emits the structured phase
+✔ frontend streams provider reasoning to the chat
+✔ frontend does not expose planning prose as progress
+[stream] content chunk #1, len=86, total=86
+[stream] loop done: totalChunks=3 contentChunks=1 fullContentLen=86 stopReason=undefined
+[reasoning] summary: via=field chunks=1 chars=20 contentChars=86 first="weighing the options"
+[parser] input length: 86
+[parser] fence count: 0
+[parser] first 500 chars: I will plan the best approach. { "criteria": [ { "text": "User can create notes" } ] }
+[parser] extracted: []
+✔ backend still emits the structured phase
+✔ backend streams provider reasoning to the chat
+✔ backend does not expose planning prose as progress
+[stream] content chunk #1, len=86, total=86
+[stream] loop done: totalChunks=3 contentChunks=1 fullContentLen=86 stopReason=undefined
+[reasoning] summary: via=field chunks=1 chars=20 contentChars=86 first="weighing the options"
+[parser] input length: 86
+[parser] fence count: 0
+[parser] first 500 chars: I will plan the best approach. { "criteria": [ { "text": "User can create notes" } ] }
+[parser] extracted: []
+✔ fix still emits the structured phase
+✔ fix streams provider reasoning to the chat
+✔ fix does not expose planning prose as progress
+[stream] content chunk #1, len=80, total=80
+[stream] loop done: totalChunks=3 contentChunks=1 fullContentLen=80 stopReason=undefined
+[reasoning] summary: via=field chunks=1 chars=19 contentChars=80 first="tracing the failure"
+[parser] input length: 80
+[parser] fence count: 0
+[parser] first 500 chars: Found the bug in the router.
+
+Fixing the guard now, then I will write the tests.
+[parser] extracted: []
+✔ builder prose streams to the user as build:message
+✔ the streamed prose carries no code fences
+✔ the streamed prose message closes with done
+[stream] content chunk #1, len=86, total=86
+[stream] loop done: totalChunks=3 contentChunks=1 fullContentLen=86 stopReason=undefined
+[reasoning] summary: via=field chunks=1 chars=20 contentChars=86 first="weighing the options"
+[parser] input length: 86
+[parser] fence count: 0
+[parser] first 500 chars: I will plan the best approach. { "criteria": [ { "text": "User can create notes" } ] }
+[parser] extracted: []
+✔ a structured plan object never reaches build:message
+[stream] content chunk #1, len=80, total=80
+[stream] loop done: totalChunks=3 contentChunks=1 fullContentLen=80 stopReason=undefined
+[reasoning] summary: via=field chunks=1 chars=19 contentChars=80 first="tracing the failure"
+[parser] input length: 80
+[parser] fence count: 0
+[parser] first 500 chars: Found the bug in the router.
+
+Fixing the guard now, then I will write the tests.
+[parser] extracted: []
+✔ empty_output_fix prose never reaches the user's chat
+✔ empty_output_fix streams no reasoning to the user either
+[stream] content chunk #1, len=80, total=80
+[stream] loop done: totalChunks=3 contentChunks=1 fullContentLen=80 stopReason=undefined
+[reasoning] summary: via=field chunks=1 chars=19 contentChars=80 first="tracing the failure"
+[parser] input length: 80
+[parser] fence count: 0
+[parser] first 500 chars: Found the bug in the router.
+
+Fixing the guard now, then I will write the tests.
+[parser] extracted: []
+✔ missing_files_retry prose never reaches the user's chat
+✔ missing_files_retry streams no reasoning to the user either
+[stream] content chunk #1, len=80, total=80
+[stream] loop done: totalChunks=3 contentChunks=1 fullContentLen=80 stopReason=undefined
+[reasoning] summary: via=field chunks=1 chars=19 contentChars=80 first="tracing the failure"
+[parser] input length: 80
+[parser] fence count: 0
+[parser] first 500 chars: Found the bug in the router.
+
+Fixing the guard now, then I will write the tests.
+[parser] extracted: []
+✔ syntax_fix prose never reaches the user's chat
+✔ syntax_fix streams no reasoning to the user either
+[stream] content chunk #1, len=80, total=80
+[stream] loop done: totalChunks=3 contentChunks=1 fullContentLen=80 stopReason=undefined
+[reasoning] summary: via=field chunks=1 chars=19 contentChars=80 first="tracing the failure"
+[parser] input length: 80
+[parser] fence count: 0
+[parser] first 500 chars: Found the bug in the router.
+
+Fixing the guard now, then I will write the tests.
+[parser] extracted: []
+✔ security_fix prose never reaches the user's chat
+✔ security_fix streams no reasoning to the user either
+[stream] content chunk #1, len=80, total=80
+[stream] loop done: totalChunks=3 contentChunks=1 fullContentLen=80 stopReason=undefined
+[reasoning] summary: via=field chunks=1 chars=19 contentChars=80 first="tracing the failure"
+[parser] input length: 80
+[parser] fence count: 0
+[parser] first 500 chars: Found the bug in the router.
+
+Fixing the guard now, then I will write the tests.
+[parser] extracted: []
+✔ backend_crash_fix prose never reaches the user's chat
+✔ backend_crash_fix streams no reasoning to the user either
+[stream] content chunk #1, len=80, total=80
+[stream] loop done: totalChunks=3 contentChunks=1 fullContentLen=80 stopReason=undefined
+[reasoning] summary: via=field chunks=1 chars=19 contentChars=80 first="tracing the failure"
+[parser] input length: 80
+[parser] fence count: 0
+[parser] first 500 chars: Found the bug in the router.
+
+Fixing the guard now, then I will write the tests.
+[parser] extracted: []
+✔ typecheck_fix prose never reaches the user's chat
+✔ typecheck_fix streams no reasoning to the user either
+[stream] content chunk #1, len=80, total=80
+[stream] loop done: totalChunks=3 contentChunks=1 fullContentLen=80 stopReason=undefined
+[reasoning] summary: via=field chunks=1 chars=19 contentChars=80 first="tracing the failure"
+[parser] input length: 80
+[parser] fence count: 0
+[parser] first 500 chars: Found the bug in the router.
+
+Fixing the guard now, then I will write the tests.
+[parser] extracted: []
+✔ browser_render_fix prose never reaches the user's chat
+✔ browser_render_fix streams no reasoning to the user either
+[stream] content chunk #1, len=80, total=80
+[stream] loop done: totalChunks=3 contentChunks=1 fullContentLen=80 stopReason=undefined
+[reasoning] summary: via=field chunks=1 chars=19 contentChars=80 first="tracing the failure"
+[parser] input length: 80
+[parser] fence count: 0
+[parser] first 500 chars: Found the bug in the router.
+
+Fixing the guard now, then I will write the tests.
+[parser] extracted: []
+✔ the build itself still narrates its prose
+✔ the build itself still streams its reasoning
+✔ comment stripping left the source intact
+✔ the narrating categories are an explicit allow-list
+✔ and nothing but the build is on it
+✔ narrate() consults it on every emission
+✔ usageCategory is required, not optional
+✔ build.ts still dispatches repair loops by usageCategory alone
+✔ planning asks for JSON, so it must be silent
+✔ acceptance asks for JSON, so it must be silent
+✔ audit asks for JSON, so it must be silent
+
+All narration cases passed.
+✔ an unchanged file produces no diff
+✔ a one-line change counts one added and one removed
+✔ it produces a single hunk
+✔ the changed lines carry context either side
+✔ the hunk starts at the first context line
+✔ a pure insertion removes nothing
+✔ a pure deletion adds nothing
+✔ two distant edits become two hunks
+✔ an oversized diff still reports exact counts
+✔ and drops the hunks
+✔ and admits it was truncated
+✔ a late edit reports a line number from the real file, not the trimmed middle
+✔ an edit names the file in both tenses
+✔ an object still works, for any caller that holds one
+✔ a multi-file write counts the files
+✔ one file is not pluralised
+✔ plugin library tools have readable narration
+✔ GitHub skill installation is narrated clearly
+✔ a half-streamed argument string does not break the label
+✔ a write with no arguments does not claim zero files
+✔ the free checks speak plainly
+✔ a long path keeps the filename visible
+✔ a search quotes its pattern
+✔ a file search shows its pattern
+✔ reading a page names the page
+✔ a long URL keeps the host
+✔ and is still short enough to read in a row
+✔ an unknown tool still reads as words
+✔ a delta uses a real minus sign
+✔ no change means no delta
+✔ an insertion-only delta omits the minus half
+✘ the registry was actually parsed
+    found 0
+✔ every registered tool has a phrase
+✔ stream-handler still passes tool arguments as a string
+✔ and it is that same value that is narrated
+✔ the dispatcher narrates the arguments it was given too
+
+36 tool-narration checks, 1 failed
+TEST_EXIT=1

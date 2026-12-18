@@ -36,7 +36,8 @@ function check(name: string, got: unknown, want: unknown): void {
 // were good cases for code that no longer exists: who got a planning pass, what
 // survived parsing a model's answer, and whether a plan naming template-owned
 // files was refused. The reasoning for the removal is in the long note in
-// `src/server/routes/build.ts` where the pass used to run.
+// `src/build/run-fast-build.ts` where the pass used to run (it was in
+// `src/server/routes/build.ts` until the loop was extracted on 2026-12-18).
 //
 // What is asserted INSTEAD is at the bottom of this file: that the separate
 // pass has not come back, and that the trusted build shape — the part that was
@@ -244,7 +245,7 @@ check(
 // string literals, so the usual block-comment regex eats a third of it and the
 // assertions go green on code that has vanished.
 const plannerSource = readFileSync("src/agents/build-planner.ts", "utf8");
-const buildRouteSource = readFileSync("src/server/routes/build.ts", "utf8");
+const buildRouteSource = readFileSync("src/build/run-fast-build.ts", "utf8");
 
 function stripComments(source: string): string {
   return source

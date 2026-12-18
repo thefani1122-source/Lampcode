@@ -50,7 +50,7 @@ function stripComments(src: string): string {
 
 const reporterSrc = readFileSync("src/websocket/build-reporter.ts", "utf8");
 const serverSrc = readFileSync("src/websocket/server.ts", "utf8");
-const buildSrc = readFileSync("src/server/routes/build.ts", "utf8");
+const buildSrc = readFileSync("src/build/run-fast-build.ts", "utf8");
 const streamSrc = readFileSync("src/agents/stream-handler.ts", "utf8");
 
 const reporterCode = stripComments(reporterSrc);
@@ -272,7 +272,7 @@ ok(
 );
 ok(
   "and no file anywhere calls it",
-  ["src/server/routes/build.ts", "src/agents/dispatcher.ts", "src/agents/mcp-action-agent.ts",
+  ["src/build/run-fast-build.ts", "src/agents/dispatcher.ts", "src/agents/mcp-action-agent.ts",
    "src/agents/stream-handler.ts", "src/websocket/server.ts"]
     .every((f) => !/getWebSocketServer\s*\(\)/.test(stripComments(readFileSync(f, "utf8")))),
 );

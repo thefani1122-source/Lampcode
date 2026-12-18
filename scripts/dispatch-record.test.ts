@@ -137,7 +137,7 @@ const modal = read('src/agents/modal-gateway.ts')
 const responses = read('src/agents/responses-gateway.ts')
 const anthropic = read('src/agents/model-gateway.ts')
 const dispatcher = read('src/agents/dispatcher.ts')
-const build = read('src/server/routes/build.ts')
+const build = read('src/build/run-fast-build.ts')
 
 ok('the chat transport records what it sent', /recordDispatch\([\s\S]{0,200}transport: "chat"/.test(modal))
 ok('the Responses transport records what it sent', /recordDispatch\([\s\S]{0,200}transport: "responses"/.test(responses))

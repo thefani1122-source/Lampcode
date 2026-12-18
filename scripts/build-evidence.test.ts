@@ -96,7 +96,7 @@ function ok(name: string, condition: boolean, detail = ""): void {
 
 // ── 4. Taken after the last thing that can change the code ─────────────────
 {
-  const build = readFileSync("src/server/routes/build.ts", "utf8");
+  const build = readFileSync("src/build/run-fast-build.ts", "utf8");
 
   const captureAt = build.indexOf("const screenshotCapture:");
   const auditRepairAt = build.indexOf("[build] audit repair complete");

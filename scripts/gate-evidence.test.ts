@@ -31,7 +31,7 @@ function ok(name: string, condition: boolean, detail = ""): void {
 }
 
 const e2b = readFileSync("src/preview/e2b-service.ts", "utf8");
-const build = readFileSync("src/server/routes/build.ts", "utf8");
+const build = readFileSync("src/build/run-fast-build.ts", "utf8");
 
 // ── 1. unavailable implies a reason ────────────────────────────────────────
 // Each `unavailable: true` is checked inside the object literal that holds

@@ -188,7 +188,7 @@ const kinds = (files: Record<string, string>): string[] =>
   const { readFileSync } = await import("node:fs");
   const own: Record<string, string> = {};
   for (const p of [
-    "src/server/routes/build.ts", "src/server/routes/projects.ts",
+    "src/build/run-fast-build.ts", "src/server/routes/projects.ts",
     "src/agents/tools/github-writes.ts", "src/verify/payment-rules.ts",
     "src/agents/tools/rest-writes.ts", "src/server/index.ts",
   ]) { try { own[p] = readFileSync(p, "utf8"); } catch { /* not present */ } }

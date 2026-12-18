@@ -26,7 +26,7 @@
 
 import { readFileSync } from "node:fs";
 
-const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
 
 /**
  * The same source with its comments removed, for the assertions that must be

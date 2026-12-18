@@ -9,7 +9,7 @@ function ok(name: string, value: boolean): void {
 
 const dispatcher = readFileSync("src/agents/dispatcher.ts", "utf8");
 const actionAgent = readFileSync("src/agents/mcp-action-agent.ts", "utf8");
-const build = readFileSync("src/server/routes/build.ts", "utf8");
+const build = readFileSync("src/build/run-fast-build.ts", "utf8");
 const integrations = readFileSync("src/server/routes/integrations.ts", "utf8");
 ok("build dispatcher has no REST credential interpolation", !dispatcher.includes("rp.creds") && !dispatcher.includes("restContext"));
 ok("action agent has no REST credential interpolation", !actionAgent.includes("rp.creds") && !actionAgent.includes("restContext"));

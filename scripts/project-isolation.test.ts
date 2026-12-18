@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 const projects = readFileSync(new URL("../src/server/routes/projects.ts", import.meta.url), "utf8");
 const storage = readFileSync(new URL("../src/storage/project-files.ts", import.meta.url), "utf8");
 const preview = readFileSync(new URL("../src/preview/e2b-service.ts", import.meta.url), "utf8");
-const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
 const pgStore = readFileSync(new URL("../src/server/build-store-postgres.ts", import.meta.url), "utf8");
 
 let checks = 0;

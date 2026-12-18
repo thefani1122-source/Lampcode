@@ -308,7 +308,7 @@ ok("formatDeadCode tells the model to confirm first", report.includes("read_file
 // to a dead-code report is deleting code, which is the most expensive thing to
 // be wrong about." Everything below is that sentence turned into assertions.
 {
-  const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+  const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
   const cutAt = build.indexOf("Cut what the edits left behind");
   const syncAt = build.indexOf("Sync project files to Supabase Storage");
   const block = build.slice(cutAt, syncAt);

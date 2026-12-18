@@ -331,7 +331,7 @@ console.log("\n— the durable status line —");
 
 console.log("\n— the wiring —");
 {
-  const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+  const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
 
   ok("the repair runs AFTER the audit it acts on",
     build.indexOf("formatAuditForUser(completionAudit)") < build.indexOf("planAuditRepair(completionAudit)"));

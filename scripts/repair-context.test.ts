@@ -65,7 +65,7 @@ const stripComments = (src: string): string =>
     })
     .join('\n')
 
-const buildSrc = readFileSync(new URL('../src/server/routes/build.ts', import.meta.url), 'utf8')
+const buildSrc = readFileSync(new URL('../src/build/run-fast-build.ts', import.meta.url), 'utf8')
 const buildCode = stripComments(buildSrc)
 const wsSrc = stripComments(
   readFileSync(new URL('../src/websocket/server.ts', import.meta.url), 'utf8'),

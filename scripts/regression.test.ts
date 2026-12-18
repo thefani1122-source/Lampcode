@@ -168,7 +168,7 @@ const was = (id: string, status: RowSnapshot["status"]): RowSnapshot => ({ id, s
   ok("the outcome can carry this build's rows for the next build to compare",
      /checkRows\?: Array<\{ id: string; status: "pass" \| "fail" \| "warn" \| "skip" \}>;/.test(schema));
 
-  const build = readFileSync("src/server/routes/build.ts", "utf8");
+  const build = readFileSync("src/build/run-fast-build.ts", "utf8");
   ok("the card is built once, before the outcome is written",
      /const checksCard = buildChecksCard\(\{/.test(build));
   ok("and the same object is what the user is sent — not a second computation",

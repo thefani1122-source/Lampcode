@@ -466,7 +466,7 @@ ok("non-frontend agents do not require browser journeys", !shouldRequireCoreJour
   ok("the agentic sweep uses the shared first-run policy", dispatcher.includes("shouldRequireInitialContent({"));
   ok("the agentic sweep carries the separate collection-surface policy", dispatcher.includes("shouldRequireCollectionSurface({"));
   ok("the tool context receives the collection-surface flag", dispatcher.includes("requireCollectionSurface,") && readFileSync(new URL("../src/agents/tools.ts", import.meta.url), "utf8").includes("requireCollectionSurface?: boolean"));
-  const buildRoute = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+  const buildRoute = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
   const start = buildRoute.indexOf("const revalidateStaleGates");
   const end = buildRoute.indexOf("await revalidateStaleGates();", start);
   const block = start >= 0 && end > start ? buildRoute.slice(start, end) : "";

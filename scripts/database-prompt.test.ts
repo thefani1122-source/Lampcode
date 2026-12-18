@@ -104,7 +104,7 @@ check("something off-topic is unclear", interpretDatabaseAnswer("make it blue"),
 // means build without a database and say so. Someone who misses the card used
 // to get ten minutes of silence.
 {
-  const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+  const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
   ok("the database gate has its own timeout", build.includes("const DB_GATE_TIMEOUT_MS = 120_000;"));
   ok("and uses it, not the 10-minute approval timeout", build.includes("timeoutMs: DB_GATE_TIMEOUT_MS") && build.includes("setTimeout(() => done(null), DB_GATE_TIMEOUT_MS)"));
   ok("no answer is said out loud, not decided in silence", build.includes("No answer on the database yet"));
@@ -120,7 +120,7 @@ check("something off-topic is unclear", interpretDatabaseAnswer("make it blue"),
 // finished and empty. And the result reached ONE preview-log line and nothing
 // else, so a failure scrolled past while the closing message said "complete".
 {
-  const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+  const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
 
   ok("the schema apply is awaited, not dropped", build.includes("const applied = await withTimeout(") && !build.includes("void getUserSupabaseMcpAuth(userId)"));
   ok("and bounded, so a slow database cannot hold the build", build.includes("SCHEMA_APPLY_TIMEOUT_MS"));

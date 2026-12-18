@@ -412,7 +412,7 @@ check("the same project on a different day is not a change", () => {
 // placed where it was reasoned about, and is passed the delivered state — the
 // read side was complete for weeks and still returned nothing because the write
 // side was simply absent.
-const buildSource = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+const buildSource = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
 
 check("build.ts calls saveBrainSnapshot with the delivered files and this build's audit", () => {
   assert.match(buildSource, /await saveBrainSnapshot\(\{/, "nothing writes the Brain");

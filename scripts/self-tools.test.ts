@@ -614,7 +614,7 @@ const parsed = (over: Record<string, unknown> = {}): ToolManifest => {
   ok("and a credential is still only ever a NAME in that guidance",
      /NAME of a credential/.test(authorDesc) && !/paste/i.test(authorDesc));
 
-  const build = readFileSync("src/server/routes/build.ts", "utf-8");
+  const build = readFileSync("src/build/run-fast-build.ts", "utf-8");
   ok("the tracker reaches the stored outcome",
      /selfTools: result\.selfTools/.test(build));
   ok("and reaches the card from the same object that was stored",

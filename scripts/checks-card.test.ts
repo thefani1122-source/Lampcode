@@ -167,7 +167,7 @@ eq("products that do not require a journey get no journey row",
   row(base, "journey"), undefined);
 
 {
-  const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+  const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
   ok("an executed failing test suite prevents a success build status",
     build.includes('const testsFailed = outcome.checkTests === "fail";') &&
     /gatesFailed \|\| testsFailed \|\| pageUnverified/.test(build));

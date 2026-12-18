@@ -145,7 +145,7 @@ export async function runCli(argv: readonly string[], io: CliIo = stdio): Promis
         installInterruptHandler,
         identity: localIdentity,
         runBuild: async (sessionId, projectId, prompt, userId) => {
-          const { runFastBuild } = await import("../server/routes/build.js");
+          const { runFastBuild } = await import("../build/run-fast-build.js");
           return runFastBuild(sessionId, projectId, prompt, userId, false, true);
         },
         // Both approval modules are import-safe — plain Maps and timers, no
@@ -386,7 +386,7 @@ async function buildInner(
     // The build loop. Imported here, not at the top, because this module is
     // also what `--help` runs through: a static import would make printing
     // usage pull Drizzle, Redis and the whole route graph (bite #9).
-    const { runFastBuild } = await import("../server/routes/build.js");
+    const { runFastBuild } = await import("../build/run-fast-build.js");
     registerCleanup(ctx, interrupt, identity.projectId, () => identity.sessionId);
 
     await runFastBuild(
@@ -443,7 +443,7 @@ async function session(
   const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
 
   try {
-    const { runFastBuild } = await import("../server/routes/build.js");
+    const { runFastBuild } = await import("../build/run-fast-build.js");
     registerCleanup(ctx, interrupt, base.projectId, () => turn.sessionId);
 
     const { runSession } = await import("./session.js");

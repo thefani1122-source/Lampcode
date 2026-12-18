@@ -567,7 +567,7 @@ ok("business logic and persistence receive focused test guidance",
 ok("broken integrations cannot be hidden behind mock persistence",
   generationChecklist.includes("console.log, fabricated data or localStorage"));
 {
-  const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+  const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
   const awaited = build.indexOf("const extractedCriteria = await criteriaPromise");
   const generator = build.indexOf("const result = await dispatcher.dispatch({", awaited);
   ok("independent criteria are awaited before generation", awaited >= 0 && generator > awaited);

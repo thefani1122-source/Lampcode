@@ -195,7 +195,7 @@ ok(
 )
 
 // ── wiring: it reaches the database and the log ─────────────────────────────
-const buildSrc = readFileSync(new URL('../src/server/routes/build.ts', import.meta.url), 'utf8')
+const buildSrc = readFileSync(new URL('../src/build/run-fast-build.ts', import.meta.url), 'utf8')
 ok(
   'the reason is written into build_outcome',
   buildSrc.includes('{ pageFailure: result.gateResults.pageFailure }'),

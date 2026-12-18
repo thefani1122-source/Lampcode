@@ -168,7 +168,7 @@ const stripComments = (src: string): string =>
     })
     .join('\n')
 
-const buildRaw = readFileSync('src/server/routes/build.ts', 'utf8')
+const buildRaw = readFileSync('src/build/run-fast-build.ts', 'utf8')
 const buildSrc = stripComments(buildRaw)
 const dispatchRaw = readFileSync('src/agents/dispatcher.ts', 'utf8')
 const dispatchSrc = stripComments(dispatchRaw)

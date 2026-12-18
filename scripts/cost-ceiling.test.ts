@@ -25,7 +25,7 @@ function ok(name: string, cond: boolean, detail?: string): void {
   console.log(`✘ ${name}${detail ? `\n    ${detail}` : ""}`);
 }
 
-const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
 const helperRaw = readFileSync(new URL("../src/server/cost-ceiling.ts", import.meta.url), "utf8");
 
 /** Comments stripped before matching. The same trap caught in

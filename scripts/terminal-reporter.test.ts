@@ -211,7 +211,7 @@ ok(
 // it, but a product event rendered as `· build:x {"…"}` is a gap, not a design.
 {
   const files = [
-    "src/server/routes/build.ts", "src/agents/dispatcher.ts", "src/agents/tools.ts",
+    "src/build/run-fast-build.ts", "src/agents/dispatcher.ts", "src/agents/tools.ts",
     "src/agents/tools/ask-user.ts", "src/agents/tools/self-tools.ts", "src/agents/tools/shell.ts",
     "src/websocket/server.ts",
   ];

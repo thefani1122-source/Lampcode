@@ -707,7 +707,7 @@ const only = (files: Record<string, string>, kind: FrameworkKind): FrameworkFind
     files[relative] = readFileSync(new URL(`../${relative}`, import.meta.url), "utf8");
   };
   for (const relative of [
-    "src/server/routes/build.ts",
+    "src/build/run-fast-build.ts",
     "src/agents/dispatcher.ts",
     "src/verify/wiring.ts",
     "src/verify/dead-code.ts",
@@ -740,7 +740,7 @@ const only = (files: Record<string, string>, kind: FrameworkKind): FrameworkFind
   ok("and only appends it when there is something to say",
      /framework\.length > 0/.test(tool));
 
-  const build = read("src/server/routes/build.ts");
+  const build = read("src/build/run-fast-build.ts");
   ok("every build logs the pack, clean or not",
      /\[build\] framework-rules session=/.test(build));
   ok("and the counts reach the build record", /frameworkRules: frameworkTally/.test(build));

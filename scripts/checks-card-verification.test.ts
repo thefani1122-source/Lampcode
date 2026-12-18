@@ -157,7 +157,7 @@ const none = {
      /\n                verification,/.test(dispatcher) &&
      /\n      verification,/.test(dispatcher));
 
-  const build = readFileSync("src/server/routes/build.ts", "utf8");
+  const build = readFileSync("src/build/run-fast-build.ts", "utf8");
   ok("the build records it in its own outcome", /verification: result\.verification,/.test(build));
   ok("and sends it to the card ONLY when there is a backend to verify",
      /backendFileCount > 0 && outcome\.verification/.test(build));

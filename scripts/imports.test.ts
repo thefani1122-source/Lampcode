@@ -298,7 +298,7 @@ const B = (path: string, specifier: string) => ({ path, specifier });
 
 // The build route must not go back to reporting the raw after-count.
 {
-  const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+  const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
   ok("the build route diffs the two sets", build.includes("diffBrokenImports(broken, after)"));
   ok("and uses the shared sentence", build.includes("importRepairSentence(delta)"));
   ok("it no longer calls the after-count 'those'",

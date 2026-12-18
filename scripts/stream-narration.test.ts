@@ -261,7 +261,7 @@ for (const agentType of ["frontend", "backend", "fix"]) {
 // dispatch ever gets its own agentType, this goes red and the gate can be
 // reconsidered rather than silently doing nothing.
 {
-  const build = readFileSync("src/server/routes/build.ts", "utf8");
+  const build = readFileSync("src/build/run-fast-build.ts", "utf8");
   const repairDispatches = build
     .split("\n")
     .filter((line) => /usageCategory: "(?!build")/.test(line)).length;

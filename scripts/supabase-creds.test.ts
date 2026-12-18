@@ -343,7 +343,7 @@ function codeOnly(src: string): string {
     "and the returned shape declares it",
     /problem\?: string/.test(integ),
   );
-  const buildSrc = codeOnly(readFileSync("src/server/routes/build.ts", "utf8"));
+  const buildSrc = codeOnly(readFileSync("src/build/run-fast-build.ts", "utf8"));
   ok(
     "the build path checks it before applying a schema",
     /if \(auth\?\.problem\)/.test(buildSrc),
@@ -432,7 +432,7 @@ function codeOnly(src: string): string {
   // VERDICT tools on 2026-12-09 and nothing took over the RECORDING, so build
   // 88b79822 ran a real type check (and the model ran the suite itself) while
   // the card read "not checked" for both.
-  const build = codeOnly(readFileSync("src/server/routes/build.ts", "utf8"));
+  const build = codeOnly(readFileSync("src/build/run-fast-build.ts", "utf8"));
   ok(
     "the type-check loop records the verdict it already measures",
     /if \(!unavailable\) \{[\s\S]{0,200}?gate: "types"/.test(build),

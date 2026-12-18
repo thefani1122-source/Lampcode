@@ -399,7 +399,7 @@ const only = (files: Record<string, string>, kind: PaymentKind): PaymentFinding[
 {
   const files: Record<string, string> = {};
   for (const relative of [
-    "src/server/routes/build.ts",
+    "src/build/run-fast-build.ts",
     "src/verify/payment-rules.ts",
     "src/verify/security.ts",
     "src/agents/dispatcher.ts",
@@ -423,7 +423,7 @@ const only = (files: Record<string, string>, kind: PaymentKind): PaymentFinding[
      /findPaymentGaps\(files\)/.test(tool) && /formatPaymentGaps/.test(tool));
   ok("and only when a payment path exists at all", /payments\.length > 0/.test(tool));
 
-  const build = read("src/server/routes/build.ts");
+  const build = read("src/build/run-fast-build.ts");
   ok("the build records payment findings alongside the framework ones",
      /tallyPaymentGaps\(paymentGaps\)/.test(build));
   ok("and they are logged as a WARNING, not info — these cost money",

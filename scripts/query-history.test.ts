@@ -152,7 +152,7 @@ ok('a Postgres URL with credentials is redacted too', !secret.text.includes(':pw
 ok('and the redaction is counted, not silent', secret.redacted >= 2)
 
 // ── WIRING ──────────────────────────────────────────────────────────────────
-const buildSrc = readFileSync(new URL('../src/server/routes/build.ts', import.meta.url), 'utf8')
+const buildSrc = readFileSync(new URL('../src/build/run-fast-build.ts', import.meta.url), 'utf8')
 ok(
   'the query path loads it',
   /loadProjectConversation\(projectId, \{ excludeSessionId: sessionId \}\)/.test(buildSrc),

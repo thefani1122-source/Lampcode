@@ -175,7 +175,7 @@ const parserRaw = readFileSync('src/agents/file-parser.ts', 'utf8')
 const parserSrc = stripComments(parserRaw)
 const e2bRaw = readFileSync('src/preview/e2b-service.ts', 'utf8')
 const e2bSrc = stripComments(e2bRaw)
-const buildRaw = readFileSync('src/server/routes/build.ts', 'utf8')
+const buildRaw = readFileSync('src/build/run-fast-build.ts', 'utf8')
 const buildSrc = stripComments(buildRaw)
 
 // The block-comment stripper eats build.ts whole (prompt text carries `/*`
@@ -209,7 +209,7 @@ ok(
   !/DEFAULT_INDEX_TSX/.test(stripComments(
     [
       'src/agents/file-parser.ts',
-      'src/server/routes/build.ts',
+      'src/build/run-fast-build.ts',
       'src/preview/e2b-service.ts',
     ].map((f) => readFileSync(f, 'utf8')).join('\n'),
   )),

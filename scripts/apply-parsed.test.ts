@@ -216,7 +216,7 @@ ok("an empty parse writes nothing", applyParsedFiles({}, [], { allowNew: true })
 
 console.log("\n— the shape that caused it is banned —");
 {
-  const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+  const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
 
   ok("Object.entries is never applied to the parser's result directly",
     !/Object\.entries\(\s*parseFilesFromContent/.test(build));

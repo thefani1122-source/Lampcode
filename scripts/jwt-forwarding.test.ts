@@ -33,7 +33,7 @@ function ok(name: string, cond: boolean): void {
 }
 
 const prompt = readFileSync(new URL("../src/agents/prompt-builder.ts", import.meta.url), "utf8");
-const buildRoute = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+const buildRoute = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
 
 // ── the service key is gone from every instruction ───────────────────────────
 

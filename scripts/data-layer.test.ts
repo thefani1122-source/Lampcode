@@ -172,7 +172,7 @@ check(
 );
 
 {
-  const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+  const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
   ok("an unattempted migration is not misreported as a Supabase rejection",
     build.includes("schemaApply?.ran === true && schemaApply.ok === false && schemaApply.error"));
 }
@@ -312,7 +312,7 @@ ok(
 // someone: the storage sync, the backendReady emit, the preview sandbox. A
 // removal that lands after those is a removal the user never sees.
 {
-  const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+  const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
   const fakeAt = build.indexOf("Take the fake out before anyone sees it");
   const wiringAt = build.indexOf("Wire up what renders but does nothing");
   const syncAt = build.indexOf("server?.backendReady(");
@@ -412,7 +412,7 @@ ok("no schema file is said plainly, not faked", schemaRepairInstruction(
 
 console.log("\n— how the repair is wired into the build —");
 {
-  const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+  const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
   ok("the repair runs in the build", build.includes("schemaRepairInstruction(missing, allFiles)"));
 
   // Order matters: the RLS checks have to see the tables this added, or a new

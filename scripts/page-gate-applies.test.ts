@@ -155,7 +155,7 @@ const neverRow = buildChecksCard({
 ok('"never" still reads as not checked, not as inapplicable', neverRow?.detail === 'not checked')
 
 // ── WIRING: the state has to reach the row, and only the page ───────────────
-const buildSrc = readFileSync(new URL('../src/server/routes/build.ts', import.meta.url), 'utf8')
+const buildSrc = readFileSync(new URL('../src/build/run-fast-build.ts', import.meta.url), 'utf8')
 ok(
   'not-applicable is excluded from pageUnverified',
   /const pageUnverified = outcome\.checkPage === "never" \|\| outcome\.checkPage === "unavailable";/

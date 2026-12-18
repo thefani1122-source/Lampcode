@@ -630,7 +630,7 @@ ok(
 // to the model. The REST deploy needs an account token; the MCP server wants
 // OAuth. Two endpoints, two credentials.
 {
-  const build = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
+  const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
   const integrations = readFileSync(new URL("../src/server/routes/integrations.ts", import.meta.url), "utf8");
 
   ok("the deploy token is read as its own credential", build.includes("getUserVercelDeployToken(userId)"));
