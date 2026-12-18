@@ -10310,10 +10310,156 @@ They have also never run. `template-nextjs.ts` is imported by **nothing**;
 `build-ubuntu.ts` — compile clean. So the files that rotted are exactly the ones
 nobody builds, which is what an unchecked directory does.
 
-**NOT FIXED, named so it is not lost.** Bringing `e2b-template/` under
-`npm run typecheck` needs its own tsconfig (its `dotenv` and `vite` devDeps are
-not installed at the root, so a naive include adds four noise errors of its own)
-and a decision this session should not make alone: whether those two files are
-deleted as dead, or repaired because tanstack is still wanted — and bite 21
-records that the tanstack gap is *deliberately* not guessed at. That is a scope
-decision for the owner, not a tail-end edit.
+**FIXED the same day, in the next section.** This paragraph used to say the
+work was not done and name it as a gap: the directory needed its own tsconfig,
+and the two rotted files needed a decision between deletion and repair that this
+session should not make alone. The owner asked for it, so it was done — repair,
+not deletion, because bite 21 records the tanstack gap as deliberately not
+guessed at. One correction to the estimate above: the naive include produces
+**seven** noise errors, not four — five for `dotenv/config` and two for `vite`
+— and the `dotenv` half turned out not to be noise at all.
+
+
+## 2026-12-18 — the sandbox template directory was never typechecked, and its scripts could not run
+
+Task #53, asked for by name. The previous addendum found that `e2b-template/`
+is compiled by nothing and that two files in it had not compiled for weeks. This
+is the fix, and looking for the tsconfig noise turned up something worse than
+the thing being fixed.
+
+### What the directory is
+
+`e2b-template/` holds the scripts that build and verify the E2B sandbox image
+— the substrate every preview in this product runs on. `build.ts` →
+`template.ts` is the Vite image, `build-ubuntu.ts` → `template.ts` +
+`template-nextjs-ubuntu.ts` is the Ubuntu pair, `verify-template.ts` is the
+check bite 6 says to run after every template build. It is not optional code,
+and it is not a scratch directory.
+
+### The API repair
+
+`template-nextjs.ts` and `template-tanstack.ts` each did this:
+
+```ts
+  .setStartCmd('npm run dev')
+  .setReadyCmd('until curl -sf http://localhost:3000/ > /dev/null; do sleep 1; done')
+```
+
+The ready command is the **second argument** to `setStartCmd`. Read out of the
+installed SDK's own declarations:
+
+```ts
+setStartCmd(startCommand: string, readyCommand: string | ReadyCmd): TemplateFinal;
+setReadyCmd(readyCommand: string | ReadyCmd): TemplateFinal;
+interface TemplateFinal {}
+```
+
+`TemplateFinal` is **empty**. Either call ends the chain, so a `.setReadyCmd()`
+after a `.setStartCmd()` is two errors — TS2554 for the arity and TS2339 for
+the method — and both signatures are byte-identical in 2.55.0, so this never
+worked. Folded into the two-argument form in both files. Neither is deleted:
+the owner's call, and bite 21 records the tanstack gap as deliberately not
+guessed at, so throwing the groundwork away would be the wrong default.
+
+The two live templates do not use either method — they end on `setWorkdir`
+— which is exactly why nobody noticed.
+
+### The thing that was worse: `dotenv` resolved to nothing
+
+The TS2882 noise that the earlier estimate waved at as "devDeps not installed at
+the root" was not noise. Five files in that directory open with
+`import 'dotenv/config'`. `dotenv` is declared in `e2b-template/package.json`
+and **was not declared at the root at all**, and `e2b-template/.gitignore`
+ignores `package-lock.json` with nothing installing in that directory, so it
+resolved to nothing anywhere. Measured:
+
+```
+$ cd e2b-template && npx tsx verify-template.ts
+Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'dotenv' imported from
+  /home/user/thefani1122-source/lampcode/e2b-template/verify-template.ts
+```
+
+That is the command CLAUDE.md bite 6 instructs you to run **after every template
+build**, and it died on line 1 naming neither the key it wanted nor a remedy.
+Compare what it does now, with `dotenv` a root devDependency at the version the
+template declares:
+
+```
+Template verification crashed: Error: E2B_API_KEY missing. Use the gitignored
+  e2b-template/.env file.
+```
+
+Same exit code, completely different thing: the script's own guard, naming the
+cause and the remedy. Both audit commands stay at **0 vulnerabilities** after
+the install (`npm audit --omit=dev` and `npm audit`).
+
+Note which way the resolution goes, because it decided the fix. `e2b` resolves
+UP to the root install — `require.resolve('e2b', {paths:['e2b-template']})`
+answers `node_modules/e2b` at the repo root — while `dotenv` answered
+`MODULE_NOT_FOUND`. The directory presents as its own package, with its own
+`package.json`, `scripts` and `devDependencies`, and in practice runs on the
+root's install through `npx tsx`. **That split manifest is the drift
+generator**: it produced the false security claim in the previous addendum and
+this missing package, in the same week. Both halves are now cross-asserted
+against the root rather than stated independently.
+
+Declaring it at the root rather than adding an ambient `declare module` was the
+whole point. An ambient declaration silences TS2882 and leaves the runtime
+failure exactly where it was — a green typecheck over a directory whose scripts
+cannot start, which is the fake-green disease this file is mostly about.
+
+### The project
+
+`tsconfig.e2b-template.json`, the third `tsc -p` in `npm run typecheck`. It
+extends the root config, sets `rootDir: "."` and `types: ["node"]`, includes
+`e2b-template`, and excludes exactly one file.
+
+**The exclusion is `e2b-template/vite.config.ts`, and it is read by nothing.**
+The vite config the sandbox actually gets is the `VITE_CONFIG` string inside
+`template.ts`, written to `/home/user/app/vite.config.ts` by the scaffold at
+build time — and unlike the file in the repo it carries the `/api` dev-server
+proxy that bite 11 is about, so the committed file is not merely dead, it paints
+a false picture of the image. Checking it would mean installing `vite` and
+`@vitejs/plugin-react` at the root for a file no code path reads. It is kept
+rather than deleted, for consistency with `e2b.Dockerfile`, which bite 1 records
+as legacy and read by nothing and which was also kept — deleting either is a
+product decision, and the two should go together if they go.
+
+**The exclusion cannot hide a dependency, and canary 8 proved it.** Adding
+`import './vite.config.js'` to `build.ts` pulled the file back into the program
+and the typecheck reported the two missing packages at once, because TypeScript
+`exclude` does not apply to a file something imports. So the exclusion only
+holds while the file stays dead — which is the property the case below asserts
+directly.
+
+### Six cases, eight canaries
+
+`scripts/e2b-template.test.ts` gained: the root declares `dotenv`; the two
+manifests agree on its version; the project covers the directory; the exclude
+list is **exactly** that one file; nothing in `src`, `scripts` or
+`e2b-template` reads it; and `npm run typecheck` really runs the project.
+
+Two shapes worth keeping from writing them. The exclude list is pinned and the
+include is not, because the risk is asymmetric: a project that includes a
+directory picks up a new file automatically, so the only way one can escape is
+by being added to the exclude list, and that case makes growing it a decision
+rather than an accident. And the dead-file scan needed **two** guards of its own
+— `grep` exits 1 when it finds nothing, which is the passing case here while
+`execFileSync` throws on any non-zero exit, so exit 1 is read as "no hits" and
+anything above it stays an error; and a second case asserts the same search can
+find a string that IS in that directory, or the first passes because the search
+is broken rather than because the file is dead. The suite also had to exclude
+ITSELF from the scan, since it names the path in its own message.
+
+The comment stripper over the tsconfig is line-by-line (bite 27) and its
+anti-vacuity case asserts the four keys it reads survived the strip — **not** a
+size ratio, which was the first draft and failed immediately: that file is
+deliberately more comment than JSON, so a ratio measures documentation density,
+not whether the body is still there.
+
+**Canaries: eight, eight red.** Each call site back to the two-call form →
+`tsc` 2 errors each, naming both the arity and the method. Root stops declaring
+`dotenv` → 1 red. The two manifests drift on `dotenv` → 1 red. The script stops
+running the project → 1 red. A second file slips into the exclude list → 1 red.
+`include` narrowed to a single file → 1 red. Something mentions the excluded
+file → 1 red, plus `tsc` 2 errors from the file joining the program.

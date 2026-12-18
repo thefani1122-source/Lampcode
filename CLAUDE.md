@@ -426,6 +426,12 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
    builds the BACKEND image for the container host — that one is real. `/e2b.Dockerfile` and
    `/e2b-template/e2b.Dockerfile` are legacy and read by nothing: the sandbox template is built
    from `e2b-template/template.ts` via `Template.build()`, so editing either has no effect.
+   **`e2b-template/vite.config.ts` is the same class** (found 2026-12-18): read by nothing, while
+   the config the sandbox gets is the `VITE_CONFIG` string in `template.ts` — which, unlike the
+   committed file, carries the `/api` proxy of bite 11. All three are KEPT rather than deleted;
+   deleting them is a product decision and they should go together. `vite.config.ts` is the one
+   exclusion from the typecheck project over that directory, and `e2b-template.test.ts` fails if
+   anything starts reading it.
 2. **Never generate `src/styles.css`, `vite.config.ts`, `tsconfig.json`, `index.html`,
    `package.json`, `vitest.config.ts`, `vitest.setup.ts`** — the template owns them
    (`BAKED_FILES`). A `dependencies` object in a generated `package.json` IS read and installed;
@@ -441,7 +447,14 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
    not remove it.
 6. **After ANY template build, run `cd e2b-template && npx tsx verify-template.ts`.** A green
    "Template built" has proved nothing twice; a failed build silently leaves the last good image
-   serving, which is how `check_page` stayed broken for three weeks.
+   serving, which is how `check_page` stayed broken for three weeks. **That command was itself
+   broken until 2026-12-18**, which is its own small lesson: it died on
+   `ERR_MODULE_NOT_FOUND: Cannot find package 'dotenv'` at line 1, naming neither the key it
+   wanted nor a remedy. That directory declares its own `package.json` but runs on the ROOT
+   install through `npx tsx` — its lockfile is gitignored and nothing installs there — so
+   anything it imports must be declared at the root. `e2b` was; `dotenv` was not. Both are
+   cross-asserted against the root's manifest now, because that split manifest produced two
+   separate defects in one week.
 7. **Node resolves a bare specifier relative to the IMPORTING FILE.** Sandbox-side scripts must
    live in `/home/user/.lampcode-tools`, and a scratch script outside the repo must import
    `undici` by absolute path.
@@ -1466,7 +1479,7 @@ states stops being true.
 ```bash
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
-npm run typecheck    # tsc --noEmit, src/ and scripts/
+npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
 npm test             # ~6,446 cases across 156 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
