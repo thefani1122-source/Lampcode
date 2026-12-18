@@ -81,7 +81,12 @@ async function run() {
       keys === JSON.stringify(["chooseProject", "describe", "onEvent", "openPreview", "send", "start", "stop"]),
       String(keys));
 
-    // If any of these is reachable, contextIsolation/sandbox is not doing its job.
+    // If any of these is reachable the page is not isolated. Canaried: with
+    // `contextIsolation: true` this still passes even if `sandbox` is off and
+    // `nodeIntegration` is on, and goes red the moment isolation goes off — so
+    // isolation is the flag this particular check measures. The other two are
+    // guarded by a source assertion in `scripts/desktop-engine.test.ts`,
+    // because nothing inside the page can see them.
     const reach = await win.webContents.executeJavaScript(
       "JSON.stringify({ require: typeof window.require, process: typeof window.process, module: typeof window.module })",
     );

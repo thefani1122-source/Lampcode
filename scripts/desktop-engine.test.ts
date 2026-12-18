@@ -556,9 +556,17 @@ function started(opts: { driver?: string } = {}): {
   ok("the page's script is a classic script, not a module",
     html.includes('<script src="./renderer.js"></script>') && !/<script[^>]*type="module"/.test(html));
 
+  // MEASURED, not assumed. `desktop/smoke.mjs` asks the live page for
+  // `typeof window.require`, and canarying the three flags one at a time showed
+  // which one that answer actually depends on: with `contextIsolation: true`
+  // the page cannot see node EVEN WITH `sandbox: false` and
+  // `nodeIntegration: true`, and it is only when isolation goes off that the
+  // smoke turns red. So isolation is the flag the behavioural check pins, and
+  // the other two are not observable from inside the page at all — this source
+  // assertion is the only guard they have, which is exactly why it stays.
   ok("the renderer is isolated from node", main.includes("contextIsolation: true") &&
     main.includes("nodeIntegration: false") && main.includes("sandbox: true"),
-    "all three, since any one of them alone is not enough");
+    "contextIsolation is what the smoke proves; the other two are guarded only here");
   ok("the window cannot be navigated away", main.includes('setWindowOpenHandler') &&
     main.includes('action: "deny"') && main.includes('"will-navigate"'));
 
