@@ -370,6 +370,16 @@ async function main(): Promise<void> {
 
   // ── 7. a throwing build is reported and the host STAYS UP ─────────────────
   {
+    // A host that does NOT catch the build's rejection kills this process with
+    // an unhandled rejection rather than failing a case — and a crash with no
+    // case name attached is worse than a red (bite #27). So the escape is
+    // caught for the length of this case and REPORTED as the failure it is.
+    const escaped: string[] = [];
+    const onEscape = (err: unknown): void => {
+      escaped.push(err instanceof Error ? err.message : String(err));
+    };
+    process.on("unhandledRejection", onEscape);
+
     const build = heldBuild();
     const f = feeder();
     const h = harness({ lines: f.lines, runBuild: build.run });
@@ -394,7 +404,14 @@ async function main(): Promise<void> {
     for (let i = 0; i < 200 && h.calls.approve.length === 0; i++) await new Promise((r) => setImmediate(r));
     ok("the host is still listening after a build throws", h.calls.approve.length === 1);
     f.end();
-    ok("and it exits 0, not with the build's failure", (await done) === 0);
+    let code: number | string = "it threw instead of returning";
+    try { code = await done; } catch (err) { code = `threw: ${err instanceof Error ? err.message : String(err)}`; }
+    ok("and it exits 0, not with the build's failure", code === 0, String(code));
+
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    process.off("unhandledRejection", onEscape);
+    ok("the build's failure does not escape the host as an unhandled rejection",
+      escaped.length === 0, escaped.join(" | "));
   }
 
   // ── 8. a resolve that takes nothing is REPORTED ───────────────────────────
