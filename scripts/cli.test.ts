@@ -183,8 +183,12 @@ async function main(): Promise<void> {
       const m = checkNodeFloor("v20.18.1").message;
       return m.includes("20.18.1") && m.includes(NODE_FLOOR) && /Nothing has been started/.test(m);
     })(), checkNodeFloor("v20.18.1").message);
-  ok("20.19.0 passes", checkNodeFloor("v20.19.0").ok === true);
-  ok("22.23.5 passes", checkNodeFloor("v22.23.5").ok === true);
+  // The floor itself and a version above it, both derived from NODE_FLOOR: a
+  // literal here goes red on every floor move and gets edited to match, which
+  // is how a case stops testing anything (bite 35).
+  ok("the floor itself passes", checkNodeFloor(`v${NODE_FLOOR}`).ok === true);
+  ok("a major above the floor passes",
+    checkNodeFloor(`v${Number.parseInt(NODE_FLOOR, 10) + 1}.0.0`).ok === true);
   ok("20.9.0 is refused, which a string comparison would not do",
     checkNodeFloor("20.9.0").ok === false);
   ok("a version that cannot be read is NOT refused, and says so",
@@ -193,7 +197,7 @@ async function main(): Promise<void> {
       return v.ok === true && /has not been checked/.test(v.message);
     })(), checkNodeFloor("something-odd").message);
   ok("a passing version produces no message at all",
-    checkNodeFloor("v22.0.0").message === "");
+    checkNodeFloor(`v${Number.parseInt(NODE_FLOOR, 10) + 1}.0.0`).message === "");
 
   // bin.ts: the property that makes the check run first.
   {

@@ -10121,3 +10121,74 @@ the anti-vacuity case and from the stale-verdict case beside it. And renaming
 one `GATE_CITATIONS` value → **144 green, 0 red**, which is the point: the
 rename carried the prompt label and the allow-list together, which is exactly
 what the derivation exists to guarantee.
+
+## 2026-12-18 — eight npm advisories cleared, and the Node floor moved to 22.19.0
+
+CI's `audit` job had been red on `main` for weeks with 8 advisories (1 critical,
+6 high, 1 moderate). All eight are gone, and the fix turned out to carry a
+consequence worth more attention than the advisories themselves.
+
+**What the eight were.** `cross-spawn` (critical, command injection on Windows),
+`engine.io` and `socket.io-adapter` (DoS), `ws` (memory-exhaustion DoS),
+`minimatch` (quadratic compile), and — the big one — `tar` with **22 separate
+advisories**, most of them symlink-containment escapes, plus `glob`. The tar and
+glob ones sat inside e2b's dependency tree, and `ws` is a direct dependency.
+
+**The `glob` override was holding the vulnerable version in place.**
+`package.json` carried `overrides: { e2b: { glob: "14.0.3", undici8:
+"npm:undici@8.12.3" } }`, undocumented in HISTORY. `14.0.3` is *exactly* the
+version the advisory names: someone pinned it to clear an older glob advisory on
+e2b's `^13.0.6`, and the pin then outlived the fix. `e2b@2.68.0` wants
+`glob: ^14.0.8` and `tar: ^8.1.4` natively — both already fixed — and has **no
+`undici8` optional dependency at all**, so both overrides were dead weight and
+one was actively harmful. Dropping them and bumping e2b took the count from 8 to
+4; `npm audit fix` within semver cleared the rest (ws 8.21.0 → 8.23.3, engine.io
+6.6.11 → 6.6.13, cross-spawn 7.0.6 → 7.1.2, minimatch 11.0.3 → 11.0.17). No
+`--force`, no major bump, exactly as in the 2026-10 pass.
+
+**And then the engines field.** `e2b@2.68.0` declares
+`engines: { node: ">=22.19.0" }`, while this repo declared `>=20.19.0` and CI
+pinned **20.19.0** in three workflow jobs. Checked version by version: `2.55.0`
+declares `>=20.18.1 <21 || >=22`, and **every release from 2.56.0 onward declares
+>=22.19.0** — e2b dropped Node 20 at 2.56.0. So the bump introduces the mismatch;
+it is not pre-existing.
+
+**It was measured before it was decided.** Node 20.19.0 was fetched and the whole
+chain run against it: `import("e2b")` resolves and `Sandbox` is a function,
+`tar@8.1.9` and `glob@14.0.9` both import, and `node dist/index.js` boots and
+answers `/health` **200**. So nothing is broken on Node 20 *today* — npm only
+warns on an engines mismatch, it does not fail. The floor was raised anyway, for
+three reasons: the supplier has formally dropped the version, so any future e2b
+patch may use a Node 22 API without warning; Node 20 is past end of life and
+receives no security updates, which makes a Node-20 floor the liability rather
+than the safeguard; and both container hosts **already install Node 22** —
+`Dockerfile` is `FROM node:22-slim` and `render.yaml` sets `NODE_VERSION: "22"`
+— so only the declarations were out of step with what actually runs. That last
+fact is also what de-risks the deploy: if Railpack were to ignore `engines` and
+serve Node 20, the measurement above says the app still boots.
+
+Seven sites, kept in step because two cases force it: `package.json` engines,
+`NODE_FLOOR` in `toolchain.ts`, the literal `FLOOR = [22, 19, 0]` inlined in
+`bin.ts` (which imports nothing, by design), both `ci.yml` jobs, `mcp-ci.yml`,
+and the `Dockerfile` / `render.yaml` comments. `toolchain.test.ts` asserts
+`NODE_FLOOR` matches `package.json`, and `cli.test.ts` asserts `bin.ts`'s literal
+matches `NODE_FLOOR` — canaried, and reverting the literal alone goes red.
+
+**Four cases were pinned to the old number and had to be rewritten, not
+re-pinned.** `"20.19.0 meets the floor exactly"`, `"22.23.5 is above it"`, the
+prerelease case and `cli.test.ts`'s `"20.19.0 passes"` all held the floor as a
+literal, so they go red on every floor move and get edited to match — which is
+bite 35 for the sixth time this month. They are derived from `NODE_FLOOR` now
+(`floorStep(-1)` and `floorStep(+1)` walk one patch down and one major up), so
+the next move needs no edit at all. The cases that still name `20.9.0` and
+`20.19.0` are left alone on purpose: those are about the LEXICOGRAPHIC trap
+(`"20.9.0" > "20.19.0"` is true as strings) and are fixtures, not the floor.
+
+**What this does NOT prove.** e2b 2.68.0 is verified only by the type checker
+against `wrapE2bSandbox`'s surface — `Sandbox.create`, `Sandbox.connect`,
+`commands.run`, `files.{write,read,remove,exists}`, `getHost`, `setTimeout`,
+`pause`, `kill`, `updateNetwork` — plus a successful import on both Node
+versions. **No sandbox has been created against the real E2B API on 2.68.0**,
+because that spends the owner's money, so the first real build on this branch is
+where that gets confirmed. The type surface being unchanged across a minor bump
+is good evidence and is not the same thing.

@@ -12,10 +12,11 @@ This README documents the terminal surface. It is the one you install.
 
 ## Requirements
 
-**Node ≥ 20.19.0.** This is a hard floor, not a recommendation: a dependency in
-the preview path is CommonJS and `require()`s an ESM-only package, and
-`require()` of ESM was only unflagged in 20.19.0. On 20.18.1 the process exits
-before it can print anything useful. `lampcode doctor` checks it.
+**Node ≥ 22.19.0.** This is a hard floor, not a recommendation. The E2B client
+in the preview path declares it, and Node 20 is past end of life. Below 20.19.0
+it cannot even start: that client is CommonJS and `require()`s an ESM-only
+package, and `require()` of ESM was only unflagged in 20.19.0, so on 20.18.1 the
+process exits before it can print anything useful. `lampcode doctor` checks it.
 
 ## Install
 

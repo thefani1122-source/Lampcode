@@ -25,10 +25,12 @@
  *    the reason (the unknown-vs-none doctrine, applied to a PATH lookup).
  *
  * 2. **A version is compared numerically, never as a string.** The Node floor
- *    is 20.19.0 for a measured reason (bite #13: `e2b@2.55.0` is CJS and
- *    requires ESM-only `chalk`, which only 20.19.0 unflagged, so 20.18.1 dies
- *    at boot). And `"20.9.0" > "20.19.0"` is TRUE lexicographically — a string
- *    comparison passes the exact version that is known to be fatal.
+ *    is 22.19.0 because the E2B client declares it from 2.56.0 onward and Node
+ *    20 is past end of life; below 20.19.0 it would die at boot anyway (bite
+ *    #13: the client is CJS and requires ESM-only `chalk`, which only 20.19.0
+ *    unflagged, so 20.18.1 exits before it can listen). And `"20.9.0" >
+ *    "20.19.0"` is TRUE lexicographically — a string comparison passes the
+ *    exact version that is known to be fatal.
  *
  * 3. **A tool the PROJECT owns is not a tool the MACHINE is missing.** `vite`,
  *    `vitest`, `tsx` and `typescript` live in the project's `node_modules`,
@@ -60,13 +62,15 @@ import { join } from "node:path";
  * the duplication cannot drift silently — which is the only safe form of
  * duplication this codebase allows (bite #4).
  */
-export const NODE_FLOOR = "20.19.0";
+export const NODE_FLOOR = "22.19.0";
 
 /** Why the Node floor is where it is, in the words a user needs. */
 export const NODE_FLOOR_REASON =
-  `Node ${NODE_FLOOR} or newer is required. The E2B client is CommonJS and requires an ESM-only ` +
-  `dependency, which Node only allowed from 20.19.0 — on 20.18.1 the process exits before it can ` +
-  `do anything, and the error names neither package.`;
+  `Node ${NODE_FLOOR} or newer is required. The E2B client declares it: every release from ` +
+  `e2b@2.56.0 onward asks for Node 22.19.0 or newer, and Node 20 is past end of life. Below ` +
+  `that the client is also CommonJS and requires an ESM-only dependency, which Node only ` +
+  `allowed from 20.19.0 — on 20.18.1 the process exits before it can do anything, and the ` +
+  `error names neither package.`;
 
 export type ProbeState = "found" | "missing" | "unavailable";
 

@@ -20,7 +20,7 @@ live preview. Competitors: Lovable, Bolt, Replit. This repo is the **backend**; 
 
 | Layer | Reality |
 |---|---|
-| Runtime | **Node ≥20.19.0** — NOT Bun. The floor is a hard one, see bite #13 |
+| Runtime | **Node ≥22.19.0** — NOT Bun. The floor is a hard one, see bite #13 |
 | Framework | Hono (`src/server/index.ts`) |
 | Build | tsup → `dist/` |
 | Deploy | **Railway** again (new account, $5 credit), Railpack from `main`; `Dockerfile` and `render.yaml` are portable fallbacks |
@@ -486,7 +486,22 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     If you add prompt text, run `npm test`: `scripts/prompt-ceiling.test.ts` fails when the
     contract is cut OR when an ordinary build starts shedding its reference section.
 
-13. **Node must be ≥20.19.0, and 20.18.1 specifically is fatal.** `e2b@2.55.0` is CommonJS and
+13. **Node must be ≥22.19.0 as of 2026-12-18, and below 20.19.0 it does not boot at all.**
+    The floor moved when `e2b` was bumped from 2.55.0 to 2.68.0 to clear eight npm advisories:
+    2.55.0 declared `engines: ">=20.18.1 <21 || >=22"`, and **every release from 2.56.0 onward
+    declares `>=22.19.0`** — e2b dropped Node 20. Node 20 is also past end of life. Measured
+    first: 2.68.0 imports fine on 20.19.0, `tar@8`/`glob@14` import, and the server still
+    answers `/health` 200 there, so nothing breaks today — the floor was raised because the
+    supplier has formally dropped the version, not because something failed. Both container
+    hosts already install Node 22 (`FROM node:22-slim`, `NODE_VERSION: "22"`), so only the
+    declarations were out of step. Seven sites, two of them cross-guarded by cases:
+    `package.json` engines, `NODE_FLOOR`, `bin.ts`'s inlined `[22, 19, 0]`, both `ci.yml` jobs,
+    `mcp-ci.yml`, and the two host comments. **Not yet proven: no sandbox has been created
+    against the real E2B API on 2.68.0** — the type checker covers the surface, a live build
+    covers the rest.
+
+    The original reason still holds underneath, which is why the floor can never go back below
+    20.19.0: `e2b` is CommonJS and
     does `require("chalk")`; `chalk@5.6.2` is ESM-only (`"type": "module"`). `require()` of ESM
     was only unflagged in **20.19.0** and **22.12.0**, so on anything older the process dies at
     boot with `ERR_REQUIRE_ESM` before it can listen, and the host reports a *healthcheck*
@@ -1266,7 +1281,8 @@ product does not have (bite 25).
 has **zero static imports** — on purpose. The Node floor is bite 13: below
 20.19.0 the process dies at boot with `ERR_REQUIRE_ESM` before it can print
 anything, so the floor check must run before any import that could trigger it.
-The floor is therefore inlined as a literal `[20, 19, 0]`, with a case
+The floor is therefore inlined as a literal `[22, 19, 0]` (22.19.0 since
+2026-12-18, see bite 13), with a case
 asserting it equals `NODE_FLOOR` and that `process.exit(1)` both exists and
 precedes the dynamic import.
 

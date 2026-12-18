@@ -47,17 +47,39 @@ function ok(name: string, condition: boolean, detail = ""): void {
 }
 
 async function main(): Promise<void> {
+/**
+ * A version one patch BELOW the floor (`step` -1) or one major ABOVE it (+1),
+ * computed from NODE_FLOOR so the cases using it survive a floor move. The
+ * floor's patch is never 0 in practice; if it ever is, this drops to the minor
+ * below rather than producing a negative segment.
+ */
+function floorStep(step: -1 | 1): string {
+  const [major, minor, patch] = NODE_FLOOR.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  if (step === 1) return `${(major ?? 0) + 1}.0.0`;
+  if ((patch ?? 0) > 0) return `${major}.${minor}.${(patch ?? 0) - 1}`;
+  if ((minor ?? 0) > 0) return `${major}.${(minor ?? 0) - 1}.0`;
+  return `${(major ?? 0) - 1}.0.0`;
+}
+
   // ── 1. the comparison that a string would get wrong ──────────────────────
   ok("20.9.0 is older than 20.19.0 (a string comparison says the opposite)",
     compareVersions("20.9.0", "20.19.0") < 0);
   ok("20.18.1 — the version measured to die at boot — is below the floor",
     compareVersions("20.18.1", NODE_FLOOR) < 0);
-  ok("20.19.0 meets the floor exactly", compareVersions("20.19.0", NODE_FLOOR) === 0);
-  ok("22.23.5 is above it", compareVersions("22.23.5", NODE_FLOOR) > 0);
+  // Derived from NODE_FLOOR rather than written out, because these three cases
+  // are about the COMPARISON, not about today's number. Pinned to a literal
+  // they go red on every floor move and get edited to match, which is how a
+  // case stops testing anything (bite 35). `floorStep` walks one patch down and
+  // one major up from whatever the floor currently is.
+  ok("the floor meets itself exactly", compareVersions(NODE_FLOOR, NODE_FLOOR) === 0);
+  ok("one patch below the floor is below it",
+    compareVersions(floorStep(-1), NODE_FLOOR) < 0, `${floorStep(-1)} vs ${NODE_FLOOR}`);
+  ok("a major above the floor is above it",
+    compareVersions(floorStep(+1), NODE_FLOOR) > 0, `${floorStep(+1)} vs ${NODE_FLOOR}`);
   ok("a leading v is accepted", compareVersions("v22.0.0", "22.0.0") === 0);
   ok("a short version is padded, not misread", compareVersions("21", "20.19.0") > 0);
   ok("a prerelease of the floor counts as the floor",
-    compareVersions("20.19.0-rc.1", NODE_FLOOR) === 0,
+    compareVersions(`${NODE_FLOOR}-rc.1`, NODE_FLOOR) === 0,
     "erring towards letting a build start beats refusing a version that works");
   ok("a non-numeric segment does not throw or sort high",
     compareVersions("20.x.0", "20.19.0") < 0);

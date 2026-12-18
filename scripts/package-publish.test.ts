@@ -34,6 +34,8 @@ import { execFile } from "node:child_process";
 import { access, readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 
+import { compareVersions, NODE_FLOOR } from "../src/cli/toolchain.js";
+
 const run = promisify(execFile);
 
 let failures = 0;
@@ -165,8 +167,14 @@ async function main(): Promise<void> {
   );
   ok(
     "the Node floor is declared for whoever installs it (bite #13)",
-    (pkg.engines?.["node"] ?? "").includes("20.19"),
-    `engines.node: ${pkg.engines?.["node"]}`,
+    (pkg.engines?.["node"] ?? "").includes(NODE_FLOOR),
+    `engines.node: ${pkg.engines?.["node"]}, NODE_FLOOR: ${NODE_FLOOR}`,
+  );
+  ok(
+    "and it is never below the version that can boot at all (bite #13)",
+    compareVersions(NODE_FLOOR, "20.19.0") >= 0,
+    `NODE_FLOOR is ${NODE_FLOOR}; below 20.19.0 require(esm) is flagged and the process `
+      + `exits before it can listen, so no floor under that one is installable`,
   );
 
   // ── The packer, driven ────────────────────────────────────────────────────

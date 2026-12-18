@@ -14,6 +14,11 @@
  * do anything — and the host reported it as a HEALTHCHECK failure, which reads
  * like a network problem and sent the investigation the wrong way for hours.
  *
+ * The floor moved to 22.19.0 on 2026-12-18, when e2b was bumped to clear eight
+ * npm advisories: every e2b from 2.56.0 onward declares `engines: node
+ * >=22.19.0` and Node 20 is past end of life. The 20.19.0 reason above still
+ * holds underneath it, which is why the floor can never go back below that.
+ *
  * So: the comparison is inlined here with no imports at all, and only once it
  * has passed is anything else loaded. `src/cli/node-floor.ts` holds the same
  * decision in a testable form and `scripts/cli.test.ts` asserts the two floors
@@ -29,7 +34,7 @@
 // nothing, which is the property that matters here.
 export {};
 
-const FLOOR = [20, 19, 0];
+const FLOOR = [22, 19, 0];
 
 function tooOld(version: string): boolean {
   const parts = version.replace(/^v/, "").split(/[-+]/)[0]!.split(".");

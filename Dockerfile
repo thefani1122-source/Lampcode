@@ -9,7 +9,13 @@
 # for a different reason, not being tied to one host's build system is worth
 # more than a few megabytes.
 
-# Node 22, not 20.18.1. e2b@2.55.0 is CommonJS and does `require("chalk")`,
+# Node 22, and as of 2026-12-18 that is the FLOOR, not merely a choice. Every
+# e2b release from 2.56.0 onward declares `engines: node >=22.19.0` (2.55.0
+# allowed 20.18.1), and Node 20 is past end of life, so `engines` in
+# package.json now says >=22.19.0 and this base image is what satisfies it.
+#
+# The older reason still holds underneath and is why the floor can never go
+# below 20.19.0 either: the e2b client is CommonJS and does `require("chalk")`,
 # while chalk@5 is ESM-only, so the process dies at boot with ERR_REQUIRE_ESM on
 # any Node below 20.19.0 / 22.12.0 — the releases where require(esm) was
 # unflagged. Measured 2026-11-28: 20.18.1 exits 1, 20.19.0 and 22 answer
