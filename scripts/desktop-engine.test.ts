@@ -22,8 +22,10 @@ import { join } from "node:path";
 import {
   FrameReader,
   MAX_LINE_BYTES,
+  PROMPT_MAX_CHARS,
   WINDOW_PROTOCOL_VERSION,
   resolveEnginePath,
+  sanitiseCommand,
   startEngine,
 } from "../desktop/engine.mjs";
 
@@ -427,6 +429,177 @@ function started(opts: { driver?: string } = {}): {
   ok("the suite can write a scratch directory", existsSync(dir));
   execFileSync("rm", ["-rf", dir]);
   ok("and it cleans it up", !existsSync(dir));
+}
+
+// ── 10. what the renderer may ask for ──────────────────────────────────────
+// The renderer displays text a language model wrote, so it is the part of this
+// app that could one day be made to ask for something nobody clicked. The main
+// process forwards a WHITELIST of fields, never the object it was handed.
+{
+  const good = sanitiseCommand({ command: "build", prompt: "make a todo app" });
+  ok("a build command passes", "command" in good && good.command["prompt"] === "make a todo app",
+    JSON.stringify(good));
+
+  const extra = sanitiseCommand({
+    command: "build", prompt: "p", sessionId: "someone-elses", v: 99, approved: true, __proto__: { x: 1 },
+  });
+  ok("fields the window did not ask for are dropped, not forwarded",
+    "command" in extra && JSON.stringify(Object.keys(extra.command).sort()) === JSON.stringify(["command", "prompt"]),
+    JSON.stringify(extra));
+
+  for (const [label, prompt] of [["empty", ""], ["whitespace", "   "]] as const) {
+    const refused = sanitiseCommand({ command: "build", prompt });
+    ok(`a ${label} prompt is refused rather than paid for`,
+      "problem" in refused && refused.problem.includes("money"), JSON.stringify(refused));
+  }
+  const tooLong = sanitiseCommand({ command: "build", prompt: "x".repeat(PROMPT_MAX_CHARS + 1) });
+  ok("an over-long prompt is refused with both numbers",
+    "problem" in tooLong && tooLong.problem.includes(String(PROMPT_MAX_CHARS)) &&
+    tooLong.problem.includes(String(PROMPT_MAX_CHARS + 1)), JSON.stringify(tooLong));
+  ok("a prompt exactly at the limit is allowed",
+    "command" in sanitiseCommand({ command: "build", prompt: "x".repeat(PROMPT_MAX_CHARS) }));
+
+  // The security-shaped one, the same property `parseShellCommand` has: an
+  // absent decision is not a grant.
+  for (const approved of [undefined, null, "true", 1, "yes", {}]) {
+    const refused = sanitiseCommand({ command: "approve", toolCallId: "c", sessionId: "s", approved });
+    ok(`approved: ${JSON.stringify(approved)} is refused`,
+      "problem" in refused && refused.problem.includes("not a grant"), JSON.stringify(refused));
+  }
+  const denial = sanitiseCommand({ command: "approve", toolCallId: "c", sessionId: "s", approved: false });
+  ok("a denial passes through as a denial",
+    "command" in denial && denial.command["approved"] === false, JSON.stringify(denial));
+  for (const missing of [{ sessionId: "s", approved: true }, { toolCallId: "c", approved: true }]) {
+    ok(`approve without ${Object.keys(missing).join("+")} is refused`,
+      "problem" in sanitiseCommand({ command: "approve", ...missing }));
+  }
+
+  ok("an empty answer is allowed, because that is what no answer means",
+    "command" in sanitiseCommand({ command: "answer", toolCallId: "c", sessionId: "s", answer: "" }));
+  ok("a non-string answer is refused",
+    "problem" in sanitiseCommand({ command: "answer", toolCallId: "c", sessionId: "s", answer: 7 }));
+  ok("cancel needs nothing", "command" in sanitiseCommand({ command: "cancel" }));
+
+  for (const [label, raw] of [
+    ["a string", "build"], ["an array", ["build"]], ["null", null], ["a number", 3],
+    ["an unknown command", { command: "deploy" }], ["no command at all", { prompt: "hi" }],
+  ] as const) {
+    const refused = sanitiseCommand(raw);
+    ok(`${label} is refused with a sentence`,
+      "problem" in refused && refused.problem.length > 15, JSON.stringify(refused));
+  }
+  ok("the refusal of an unknown command lists the known ones",
+    (() => { const r = sanitiseCommand({ command: "deploy" }); return "problem" in r && r.problem.includes("build, approve, answer, cancel"); })());
+}
+
+// ── 11. the window's own rules ─────────────────────────────────────────────
+// Electron's security model cannot be exercised without launching Electron, so
+// these are source assertions — named as such, and each one is a property whose
+// absence has a known cost rather than a style preference.
+{
+  // Comments are stripped FIRST, and that is not tidiness: the first run of
+  // this section had two greens that were really the files' own prose — the
+  // page's header saying it never assigns `innerHTML`, and the markup's comment
+  // saying `unsafe-inline` is not needed. Bite #27, in both directions at once.
+  const stripJs = (src: string): string =>
+    src.split("\n").filter((l) => {
+      const t = l.trim();
+      return !(t.startsWith("//") || t.startsWith("/*") || t.startsWith("*"));
+    }).join("\n");
+  // HTML comments cannot nest and nothing in this document contains `-->`
+  // inside a string, so a non-greedy match is safe here in a way it is not in
+  // TypeScript — and the size check below is what would catch it if it were not.
+  const stripHtml = (src: string): string => src.replace(/<!--[\s\S]*?-->/g, "");
+
+  const read = (f: string): string => execFileSync("cat", [f], { encoding: "utf8" });
+  const rawMain = read("desktop/main.mjs");
+  const rawRenderer = read("desktop/renderer.js");
+  const rawHtml = read("desktop/renderer.html");
+  const main = stripJs(rawMain);
+  const preload = stripJs(read("desktop/preload.cjs"));
+  const renderer = stripJs(rawRenderer);
+  const html = stripHtml(rawHtml);
+
+  ok("stripping leaves the page's code behind",
+    renderer.includes("addEventListener") && renderer.length > rawRenderer.length * 0.4,
+    `${renderer.length} of ${rawRenderer.length}`);
+  ok("stripping leaves the markup behind",
+    html.includes("<body>") && html.length > rawHtml.length * 0.5,
+    `${html.length} of ${rawHtml.length}`);
+  ok("stripping leaves the main process behind",
+    main.includes("BrowserWindow") && main.length > rawMain.length * 0.3,
+    `${main.length} of ${rawMain.length}`);
+  // Anti-vacuity: the stripper must actually remove the prose that fooled the
+  // first run, or these checks are green for the wrong reason.
+  ok("and it really did remove the prose that passed before",
+    rawRenderer.includes("innerHTML") && !renderer.includes("innerHTML") &&
+    rawHtml.includes("unsafe-inline") && !html.includes("unsafe-inline"),
+    "if this goes red, the two checks below are measuring comments again");
+
+  // The page renders text a language model wrote. Rendering it as markup would
+  // be an injection into the one window that can approve a write.
+  for (const sink of ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write(", "eval("]) {
+    ok(`the page never uses ${sink}`, !renderer.includes(sink),
+      "every value goes in through textContent");
+  }
+  ok("the page does set textContent", renderer.includes("textContent"));
+
+  // Second line of defence, not the first.
+  ok("the page declares a Content-Security-Policy", html.includes("Content-Security-Policy"));
+  ok("it loads nothing from anywhere by default", html.includes("default-src 'none'"));
+  ok("styles come from a file, so 'unsafe-inline' is not needed",
+    !html.includes("unsafe-inline") && html.includes("renderer.css"));
+  ok("no inline <style> block", !/<style[\s>]/.test(html));
+
+  // A `file://` document cannot load an ES module — Chromium refuses it as
+  // cross-origin — so `type="module"` here leaves the window blank.
+  ok("the page's script is a classic script, not a module",
+    html.includes('<script src="./renderer.js"></script>') && !/<script[^>]*type="module"/.test(html));
+
+  ok("the renderer is isolated from node", main.includes("contextIsolation: true") &&
+    main.includes("nodeIntegration: false") && main.includes("sandbox: true"),
+    "all three, since any one of them alone is not enough");
+  ok("the window cannot be navigated away", main.includes('setWindowOpenHandler') &&
+    main.includes('action: "deny"') && main.includes('"will-navigate"'));
+
+  // The page cannot name a URL to open: the main process opens the one the
+  // ENGINE reported, which is the only URL here that came from the product.
+  const opens = main.split("openExternal(").length - 1;
+  ok("the app opens exactly one URL, and the page does not choose it",
+    opens === 1 && main.includes("shell.openExternal(previewUrl)"), String(opens));
+  ok("and that URL is checked to be http(s)", /\^https\?:/.test(main));
+
+  // The preload is the whole security boundary: a closed list of functions.
+  const exposed = [...preload.matchAll(/^\s{2}(\w+):/gm)].map((m) => m[1]).sort();
+  ok("the preload exposes exactly the seven functions the page needs",
+    JSON.stringify(exposed) === JSON.stringify(
+      ["chooseProject", "describe", "onEvent", "openPreview", "send", "start", "stop"]),
+    JSON.stringify(exposed));
+  ok("it does not hand the page ipcRenderer itself",
+    !/exposeInMainWorld\([^)]*ipcRenderer\s*[,)]/.test(preload) &&
+    !preload.includes("ipcRenderer,"), "that would give the page every channel");
+  ok("onEvent hands over the message, never the Electron event",
+    preload.includes("(_event, message) => handler(message)"),
+    "the event's `sender` would reach back into the window");
+  ok("the preload is CommonJS, as a sandboxed preload must be",
+    preload.includes("require(\"electron\")") && !/^\s*import\s/m.test(preload));
+
+  // A typo in an id gives a null and a window that half works, with no error
+  // anyone sees. Every id the page looks up must exist in the markup.
+  const wanted = [...renderer.matchAll(/getElementById\("([^"]+)"\)/g)].map((m) => m[1]);
+  ok("the page looks up some ids", wanted.length >= 10, String(wanted.length));
+  const missing = wanted.filter((id) => !html.includes(`id="${id}"`));
+  ok("every id the page looks up exists in the markup", missing.length === 0, missing.join(", "));
+  const selectors = [...renderer.matchAll(/querySelector\("\.([a-z-]+)"\)/g)].map((m) => m[1]);
+  const missingClasses = selectors.filter((c) => !html.includes(`class="${c}"`) && !html.includes(`${c}"`));
+  ok("every class the page selects exists in the markup", missingClasses.length === 0,
+    missingClasses.join(", "));
+
+  // The window must not reinvent the engine's own checks in a weaker form.
+  ok("the window does not spawn anything itself",
+    !renderer.includes("spawn") && !preload.includes("spawn"));
+  ok("the main process re-checks every command before it travels",
+    main.includes("sanitiseCommand(raw)"), "the renderer is the less trusted side");
 }
 
 console.log(failures === 0 ? "\nAll desktop-engine cases passed" : `\n${failures} failure(s)`);

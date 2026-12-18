@@ -304,10 +304,98 @@ export function startEngine(opts) {
         /* the pipe was already gone; `exit` will follow */
       }
     },
-    /** Last resort, for a window that is closing and cannot wait. */
-    kill() {
-      if (alive) child.kill("SIGTERM");
+    /**
+     * Signals the engine. SIGTERM by default, which `src/cli/interrupt.ts`
+     * HANDLES — it runs the cleanup steps, and the first of those stops the
+     * sandbox. That matters more than it looks: an E2B sandbox left running
+     * bills until its own 30-minute idle timeout, so closing the window with
+     * SIGKILL would quietly cost the user money.
+     *
+     * @param {string} [signal]
+     */
+    kill(signal) {
+      if (alive) child.kill(signal ?? "SIGTERM");
     },
     child,
   };
+}
+
+/**
+ * The two events that need an ANSWER, and the field each one is keyed by.
+ *
+ * Named here rather than in the renderer because the main process is what
+ * decides whether a command may be sent, and these are the only two events a
+ * command can be an answer TO. A build does not stop for anything else.
+ */
+export const APPROVAL_EVENT = "build:write_action_approval_required";
+export const QUESTION_EVENT = "build:question_asked";
+
+/** A prompt longer than this is refused rather than sent. See `sanitiseCommand`. */
+export const PROMPT_MAX_CHARS = 20_000;
+
+/**
+ * Turns whatever the renderer sent into a command, or says why it did not.
+ *
+ * The renderer is the LESS trusted side here: it displays text written by a
+ * language model, so it is the part of this app that could one day be made to
+ * ask for something nobody clicked. So the main process forwards a WHITELIST of
+ * fields rather than the object it was handed — an extra field cannot reach the
+ * engine, whatever the renderer puts on it.
+ *
+ * `approved` is checked as a boolean and not read off truthiness, for the same
+ * reason `parseShellCommand` does: an absent decision must never read as a
+ * grant. `answer` may be EMPTY, because `ask-user.ts` reads "" as "no answer
+ * came" and that is a real thing a person can mean. A build `prompt` may not:
+ * an empty prompt would start a build that spends real money on nothing.
+ *
+ * @param {unknown} raw
+ * @returns {{ command: Record<string, unknown> } | { problem: string }}
+ */
+export function sanitiseCommand(raw) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return { problem: `a command must be an object, and this was ${Array.isArray(raw) ? "an array" : typeof raw}` };
+  }
+  const obj = /** @type {Record<string, unknown>} */ (raw);
+  const name = obj["command"];
+
+  if (name === "build") {
+    const prompt = obj["prompt"];
+    if (typeof prompt !== "string" || prompt.trim() === "") {
+      return { problem: "a build needs a prompt — an empty one would spend real money on nothing" };
+    }
+    if (prompt.length > PROMPT_MAX_CHARS) {
+      return {
+        problem:
+          `that prompt is ${prompt.length} characters and the limit is ${PROMPT_MAX_CHARS}. ` +
+          `Shorten it, or put the detail in files the build can read.`,
+      };
+    }
+    return { command: { command: "build", prompt } };
+  }
+
+  if (name === "approve") {
+    const toolCallId = obj["toolCallId"];
+    const sessionId = obj["sessionId"];
+    const approved = obj["approved"];
+    if (typeof toolCallId !== "string" || toolCallId === "") return { problem: "approve needs the toolCallId it answers" };
+    if (typeof sessionId !== "string" || sessionId === "") return { problem: "approve needs the session it belongs to" };
+    if (typeof approved !== "boolean") {
+      return { problem: "approve needs approved: true or false — an absent decision is not a grant" };
+    }
+    return { command: { command: "approve", toolCallId, sessionId, approved } };
+  }
+
+  if (name === "answer") {
+    const toolCallId = obj["toolCallId"];
+    const sessionId = obj["sessionId"];
+    const answer = obj["answer"];
+    if (typeof toolCallId !== "string" || toolCallId === "") return { problem: "answer needs the toolCallId it answers" };
+    if (typeof sessionId !== "string" || sessionId === "") return { problem: "answer needs the session it belongs to" };
+    if (typeof answer !== "string") return { problem: "answer needs an answer, as text" };
+    return { command: { command: "answer", toolCallId, sessionId, answer } };
+  }
+
+  if (name === "cancel") return { command: { command: "cancel" } };
+
+  return { problem: `there is no ${JSON.stringify(name)} command. Known commands: build, approve, answer, cancel.` };
 }

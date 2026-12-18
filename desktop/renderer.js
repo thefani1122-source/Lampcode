@@ -1,0 +1,421 @@
+/*
+ * THE PAGE. A classic script on purpose: a `file://` document cannot load an ES
+ * module (Chromium refuses it as a cross-origin request), so `type="module"`
+ * here would leave the window blank with an error only the devtools would show.
+ *
+ * ONE RULE ABOVE ALL OTHERS: nothing here ever assigns `innerHTML`.
+ *
+ * Every string this file renders — a thinking line, a file path, a tool's
+ * arguments, a failure reason — was written by a language model acting on a
+ * prompt. Rendering that as markup would be an injection into the one window
+ * that can approve a write. So every value goes in through `textContent`, and
+ * `renderer.html`'s Content-Security-Policy is `default-src 'none'` as the
+ * second line of defence rather than the first.
+ *
+ * THE ASKS ARE WHY THIS WINDOW EXISTS. `TerminalReporter` renders an approval
+ * request and then cannot answer it — a CLI has no way back, so an approval in
+ * a terminal waits out its timeout and is denied. Here it is a card with two
+ * buttons, and the answer goes back down the same pipe.
+ */
+
+/* global window, document, setInterval, clearInterval */
+
+(function () {
+  "use strict";
+
+  var api = window.lampcode;
+
+  /** Rows kept in the stream. Older ones are dropped, and the drop is SAID. */
+  var MAX_ROWS = 1500;
+  /** Characters of a payload shown before it is clipped, with the clip named. */
+  var MAX_BODY = 4000;
+
+  var el = {
+    rows: document.getElementById("rows"),
+    stream: document.querySelector(".stream"),
+    asks: document.getElementById("asks"),
+    prompt: document.getElementById("prompt"),
+    build: document.getElementById("build"),
+    cancel: document.getElementById("cancel"),
+    preview: document.getElementById("preview"),
+    choose: document.getElementById("choose"),
+    project: document.getElementById("project"),
+    driver: document.getElementById("driver"),
+    status: document.getElementById("status"),
+    dot: document.getElementById("dot"),
+    note: document.getElementById("composeNote"),
+    err: document.getElementById("err"),
+    toggleErr: document.getElementById("toggleErr"),
+  };
+
+  var state = {
+    projectDir: null,
+    running: false,
+    building: false,
+    dropped: 0,
+    approvalEvent: "build:write_action_approval_required",
+    questionEvent: "build:question_asked",
+    asks: Object.create(null),
+  };
+
+  // ── saying things ────────────────────────────────────────────────────────
+
+  function note(text, bad) {
+    el.note.textContent = text;
+    el.note.classList.toggle("bad", bad === true);
+  }
+
+  function setStatus(label, kind) {
+    el.status.textContent = label;
+    el.dot.className = "dot" + (kind ? " " + kind : "");
+  }
+
+  function addRow(what, body, kind) {
+    var row = document.createElement("div");
+    row.className = "row" + (kind ? " " + kind : "");
+
+    var left = document.createElement("div");
+    left.className = "what";
+    left.textContent = what;
+    left.title = what;
+
+    var right = document.createElement("div");
+    right.className = "body";
+    right.textContent = body;
+
+    row.appendChild(left);
+    row.appendChild(right);
+
+    // Was the view already at the bottom? Decided BEFORE appending, or the
+    // answer is always yes and a user reading back gets yanked to the end.
+    var pinned = el.stream.scrollTop + el.stream.clientHeight >= el.stream.scrollHeight - 24;
+    el.rows.appendChild(row);
+
+    while (el.rows.childElementCount > MAX_ROWS) {
+      el.rows.removeChild(el.rows.firstElementChild);
+      state.dropped += 1;
+    }
+    if (state.dropped > 0) {
+      el.rows.firstElementChild.classList.add("notice");
+    }
+    if (pinned) el.stream.scrollTop = el.stream.scrollHeight;
+  }
+
+  function clip(text) {
+    if (text.length <= MAX_BODY) return text;
+    return text.slice(0, MAX_BODY) + "\n… " + (text.length - MAX_BODY) + " more characters not shown";
+  }
+
+  function describe(data) {
+    if (data === null || data === undefined) return "";
+    if (typeof data === "string") return data;
+    try {
+      return clip(JSON.stringify(data, null, 1));
+    } catch (err) {
+      return "(this payload could not be shown: " + String(err && err.message ? err.message : err) + ")";
+    }
+  }
+
+  /**
+   * The one-line summary for an event, where there is an obvious one. Falls back
+   * to the whole payload rather than to nothing: an event the window does not
+   * know is still evidence, and hiding it is how a surface goes quietly stale
+   * when the engine gains an event.
+   */
+  function summarise(event, data) {
+    if (!data || typeof data !== "object") return describe(data);
+    if (typeof data.text === "string" && event === "build:thinking") return data.text;
+    if (typeof data.path === "string") {
+      return data.path + (data.isBackend ? "  (backend)" : "");
+    }
+    if (typeof data.message === "string") return data.message;
+    if (typeof data.reason === "string") return data.reason;
+    if (typeof data.url === "string") return data.url;
+    if (typeof data.contentsOmitted === "boolean" && typeof data.count === "number") {
+      return data.count + " files, " + (data.bytes || 0) + " bytes\n" + describe(data.paths);
+    }
+    return describe(data);
+  }
+
+  // ── the asks ─────────────────────────────────────────────────────────────
+
+  function remaining(card, until) {
+    var left = Math.max(0, Math.round((until - Date.now()) / 1000));
+    if (left === 0) {
+      spend(card, "it ran out of time, so the engine denied it. Ask again if you still want it.");
+      return;
+    }
+    card.clock.textContent = left + "s left to answer";
+  }
+
+  function spend(card, why) {
+    if (card.spent) return;
+    card.spent = true;
+    clearInterval(card.timer);
+    card.node.classList.add("spent");
+    card.clock.textContent = why;
+    for (var i = 0; i < card.buttons.length; i++) card.buttons[i].disabled = true;
+    if (card.input) card.input.disabled = true;
+  }
+
+  function newAsk(title, detail, timeoutMs) {
+    var node = document.createElement("div");
+    node.className = "ask";
+
+    var head = document.createElement("h3");
+    head.textContent = title;
+    node.appendChild(head);
+
+    var body = document.createElement("p");
+    body.className = "detail";
+    body.textContent = detail;
+    node.appendChild(body);
+
+    var clock = document.createElement("div");
+    clock.className = "clock";
+    node.appendChild(clock);
+
+    var buttons = document.createElement("div");
+    buttons.className = "buttons";
+    node.appendChild(buttons);
+
+    el.asks.appendChild(node);
+    el.asks.scrollTop = el.asks.scrollHeight;
+
+    var card = { node: node, clock: clock, row: buttons, buttons: [], input: null, spent: false, timer: 0 };
+    if (typeof timeoutMs === "number" && isFinite(timeoutMs) && timeoutMs > 0) {
+      var until = Date.now() + timeoutMs;
+      remaining(card, until);
+      card.timer = setInterval(function () { remaining(card, until); }, 1000);
+    } else {
+      // Unknown, and said so. A countdown invented here would be a promise the
+      // window cannot keep.
+      clock.textContent = "the engine did not say how long this waits";
+    }
+    return card;
+  }
+
+  function button(card, label, extraClass, onClick) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    if (extraClass) b.className = extraClass;
+    b.addEventListener("click", function () { onClick(b); });
+    card.row.appendChild(b);
+    card.buttons.push(b);
+    return b;
+  }
+
+  async function answerWith(card, command, said) {
+    var result = await api.send(command);
+    if (result && result.ok) {
+      spend(card, said);
+    } else {
+      // Not spent: a refused answer is one the user may still need to give.
+      card.clock.textContent = "that did not go through: " + ((result && result.problem) || "unknown reason");
+    }
+  }
+
+  function askApproval(data) {
+    var what = [
+      data.toolName ? "tool: " + data.toolName : null,
+      data.serverSlug ? "server: " + data.serverSlug : null,
+      data.tierNote ? String(data.tierNote) : null,
+      data.toolInput !== undefined ? "input:\n" + describe(data.toolInput) : null,
+    ].filter(Boolean).join("\n");
+
+    var card = newAsk("Approve this write?", what || "(the engine sent no detail)", data.timeoutMs);
+    var base = { toolCallId: data.toolCallId, sessionId: data.sessionId };
+
+    button(card, "Approve", "primary", function () {
+      void answerWith(card, { command: "approve", toolCallId: base.toolCallId, sessionId: base.sessionId, approved: true }, "you approved it.");
+    });
+    button(card, "Deny", "deny", function () {
+      void answerWith(card, { command: "approve", toolCallId: base.toolCallId, sessionId: base.sessionId, approved: false }, "you denied it.");
+    });
+    return card;
+  }
+
+  function askQuestion(data) {
+    var card = newAsk("The build has a question", String(data.question || "(no question text)"), data.timeoutMs);
+    var base = { toolCallId: data.toolCallId, sessionId: data.sessionId };
+
+    var options = Array.isArray(data.options) ? data.options : [];
+    for (var i = 0; i < options.length; i++) {
+      (function (option) {
+        button(card, String(option), null, function () {
+          void answerWith(card, { command: "answer", toolCallId: base.toolCallId, sessionId: base.sessionId, answer: String(option) }, "you answered: " + String(option));
+        });
+      })(options[i]);
+    }
+
+    var input = document.createElement("textarea");
+    input.rows = 2;
+    input.placeholder = options.length > 0 ? "…or write your own answer" : "your answer";
+    card.node.appendChild(input);
+    card.input = input;
+
+    button(card, "Send answer", "primary", function () {
+      var text = input.value.trim();
+      if (text === "") {
+        card.clock.textContent = "write an answer first, or pick one of the options.";
+        return;
+      }
+      void answerWith(card, { command: "answer", toolCallId: base.toolCallId, sessionId: base.sessionId, answer: text }, "you answered: " + text);
+    });
+    return card;
+  }
+
+  // ── frames ───────────────────────────────────────────────────────────────
+
+  function onFrame(frame) {
+    if (frame.kind === "status") {
+      var detail = frame.detail ? " — " + frame.detail : "";
+      setStatus(frame.status + detail, frame.status);
+      state.building = frame.status === "building";
+      el.cancel.classList.toggle("hidden", !state.building);
+      el.build.disabled = state.building;
+      addRow(frame.status, frame.detail || "", "status");
+      return;
+    }
+    if (frame.kind === "problem") {
+      addRow(frame.scope === undefined ? "problem" : "problem: " + frame.scope, frame.message || "", "problem");
+      return;
+    }
+
+    var event = String(frame.event || "event");
+    var data = frame.data || {};
+
+    if (event === state.approvalEvent) {
+      askApproval(data);
+      addRow(event, "waiting on you — see the panel", "status");
+      return;
+    }
+    if (event === state.questionEvent) {
+      askQuestion(data);
+      addRow(event, "waiting on you — see the panel", "status");
+      return;
+    }
+    if (event === "build:preview_url" && typeof data.url === "string") {
+      el.preview.classList.remove("hidden");
+    }
+    addRow(event, summarise(event, data));
+  }
+
+  function onMessage(message) {
+    if (!message || typeof message !== "object") return;
+    if (message.type === "frame") return onFrame(message.frame || {});
+    if (message.type === "problem") return addRow("window", String(message.message), "problem");
+    if (message.type === "stderr") {
+      el.err.textContent += String(message.text);
+      return;
+    }
+    if (message.type === "exit") {
+      state.running = false;
+      state.building = false;
+      el.build.disabled = false;
+      el.cancel.classList.add("hidden");
+      var how = message.signal ? "signal " + message.signal : "exit code " + message.code;
+      setStatus("engine stopped (" + how + ")", "gone");
+      addRow("engine", "the engine stopped with " + how, "problem");
+      // Any ask still open can no longer be answered — saying so beats a card
+      // whose buttons quietly do nothing.
+      var cards = el.asks.querySelectorAll(".ask:not(.spent)");
+      for (var i = 0; i < cards.length; i++) cards[i].classList.add("spent");
+      return;
+    }
+  }
+
+  // ── buttons ──────────────────────────────────────────────────────────────
+
+  el.choose.addEventListener("click", async function () {
+    var picked = await api.chooseProject();
+    if (picked && picked.ok) {
+      state.projectDir = picked.projectDir;
+      el.project.textContent = picked.projectDir;
+      el.project.title = picked.projectDir;
+      note("");
+    } else if (picked && picked.cancelled) {
+      note("");
+    } else {
+      note((picked && picked.problem) || "could not choose a folder", true);
+    }
+  });
+
+  el.build.addEventListener("click", async function () {
+    var prompt = el.prompt.value.trim();
+    if (prompt === "") {
+      note("write what it should build first. A build spends real money, so an empty one is refused.", true);
+      return;
+    }
+    el.build.disabled = true;
+    try {
+      if (!state.running) {
+        var started = await api.start({ projectDir: state.projectDir, driver: el.driver.value });
+        if (!started || !started.ok) {
+          note((started && started.problem) || "the engine would not start", true);
+          if (started && started.tried) addRow("window", "looked for the engine at:\n" + started.tried.join("\n"), "problem");
+          el.build.disabled = false;
+          return;
+        }
+        state.running = true;
+        state.projectDir = started.projectDir;
+        el.project.textContent = started.projectDir;
+        addRow("engine", "started " + started.engine + "  (" + started.how + ")", "status");
+      }
+      var sent = await api.send({ command: "build", prompt: prompt });
+      if (!sent || !sent.ok) {
+        note((sent && sent.problem) || "that build was not sent", true);
+        el.build.disabled = false;
+        return;
+      }
+      addRow("you", prompt, "status");
+      el.prompt.value = "";
+      note("");
+    } catch (err) {
+      note("something went wrong sending that: " + String(err && err.message ? err.message : err), true);
+      el.build.disabled = false;
+    }
+  });
+
+  el.cancel.addEventListener("click", async function () {
+    var result = await api.send({ command: "cancel" });
+    if (!result || !result.ok) note((result && result.problem) || "cancel was not sent", true);
+  });
+
+  el.preview.addEventListener("click", async function () {
+    var opened = await api.openPreview();
+    if (!opened || !opened.ok) note((opened && opened.problem) || "there is no preview to open", true);
+  });
+
+  el.toggleErr.addEventListener("click", function () {
+    el.err.classList.toggle("hidden");
+  });
+
+  // Ctrl/Cmd+Enter builds, because a prompt box people type paragraphs into
+  // should not send on Enter.
+  el.prompt.addEventListener("keydown", function (event) {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") el.build.click();
+  });
+
+  // ── start ────────────────────────────────────────────────────────────────
+
+  api.onEvent(onMessage);
+
+  void api.describe().then(function (info) {
+    if (!info || !info.ok) return;
+    if (info.approvalEvent) state.approvalEvent = info.approvalEvent;
+    if (info.questionEvent) state.questionEvent = info.questionEvent;
+    if (info.projectDir) {
+      state.projectDir = info.projectDir;
+      el.project.textContent = info.projectDir;
+    }
+    addRow(
+      "window",
+      "Electron " + info.versions.electron + ", Node " + info.versions.node +
+        ". The engine runs as a separate process on this same Node, so no Node of your own is needed.",
+      "status",
+    );
+    setStatus("ready to start", "");
+  });
+})();

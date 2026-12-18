@@ -32,11 +32,21 @@ export declare function resolveEnginePath(opts: {
   readonly resourcesDir?: string;
 }): EnginePath;
 
+export declare const APPROVAL_EVENT: "build:write_action_approval_required";
+export declare const QUESTION_EVENT: "build:question_asked";
+export declare const PROMPT_MAX_CHARS: number;
+
+export type SanitisedCommand =
+  | { readonly command: Record<string, unknown> }
+  | { readonly problem: string };
+
+export declare function sanitiseCommand(raw: unknown): SanitisedCommand;
+
 export interface EngineHandle {
   send(command: Record<string, unknown>): boolean;
   alive(): boolean;
   close(): void;
-  kill(): void;
+  kill(signal?: string): void;
   readonly child: unknown;
 }
 
