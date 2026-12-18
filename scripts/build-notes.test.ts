@@ -20,6 +20,7 @@
  * lie told to the model in a tool description.
  */
 
+import { REGISTRY } from "../src/agents/tools/registry.js";
 import { readFileSync } from "node:fs";
 import {
   BuildNotes,
@@ -180,8 +181,14 @@ function ok(name: string, got: unknown, want: unknown): void {
 {
   const offered = AGENTIC_BUILD_TOOLS.some((t) => t.name === "note_finding");
   ok("note_finding is offered on agentic builds", offered, true);
-  const registry = readFileSync("src/agents/tools/registry.ts", "utf8");
-  ok("and it has a handler behind it", registry.includes('["note_finding", noteFindingHandler]'), true);
+  // Asked of the map itself, not of the file's text. The old form matched the
+  // literal `["note_finding", noteFindingHandler]`, which a COMMENT holding
+  // that string would also have satisfied (bite 27) and which went red the day
+  // the registry's values became loaders without anything about note_finding
+  // changing (bite 35). `has` cannot be satisfied by prose, and it does not
+  // import the handler — which matters, because several handlers reach for
+  // e2b-service and importing that outside the server process hangs (bite 9).
+  ok("and it has a handler behind it", REGISTRY.has("note_finding"), true);
 }
 
 // ── 6. The placement IS the mechanism ──────────────────────────────────────

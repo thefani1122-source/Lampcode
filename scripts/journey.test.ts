@@ -13,6 +13,7 @@
  * are validated before a browser is ever started.
  */
 
+import { REGISTRY } from "../src/agents/tools/registry.js";
 import { readFileSync } from "node:fs";
 import {
   MAX_JOURNEY_STEPS,
@@ -321,8 +322,9 @@ console.log("\n— the driver —");
   ok("its description says what the page sweep cannot do", defs.includes("The page sweep asks whether a page"));
   ok("and that state carries between steps", defs.includes("still there in step 5"));
 
-  const registry = readFileSync(new URL("../src/agents/tools/registry.ts", import.meta.url), "utf8");
-  ok("the registry can execute it", registry.includes('["browser_interact", browserInteractHandler]'));
+  // The map, not its text: see the note in build-notes.test.ts. `has` proves
+  // registration without importing the handler.
+  ok("the registry can execute it", REGISTRY.has("browser_interact"));
 }
 
 console.log(`\n${checks} journey checks, ${failures} failed`);

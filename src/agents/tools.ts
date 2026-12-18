@@ -10,7 +10,7 @@ import { buildReporter, requireReporter } from "../websocket/build-reporter.js";
 import type { WriteProxyRegistry } from "./mcp-tool-classifier.js";
 import { callMcpTool } from "../mcp/call-tool.js";
 import { callApprovedMcpTool } from "../mcp/approved-call.js";
-import { DEFERRED_STATIC_HANDLERS, REGISTRY } from "./tools/registry.js";
+import { DEFERRED_STATIC_HANDLERS, REGISTRY, loadToolHandler } from "./tools/registry.js";
 import type { Checkpoint } from "../verify/checkpoints.js";
 import type { RenderReport } from "../verify/render.js";
 import type { JourneyReport, JourneyStep } from "../verify/journey.js";
@@ -1656,11 +1656,18 @@ export async function executeTool(
     return "Error: could not parse tool arguments as JSON.";
   }
 
-  const handler = REGISTRY.get(name);
-  if (handler && !DEFERRED_STATIC_HANDLERS.has(name)) {
+  // Registration is checked BEFORE the handler's module is imported, and the
+  // two early exits are taken before it too. `ask_user` is dispatched further
+  // down and a sandbox-less call to a sandbox tool is refused outright, so
+  // neither has any business paying for an import it will not use.
+  if (REGISTRY.has(name) && !DEFERRED_STATIC_HANDLERS.has(name)) {
     if (SANDBOX_REQUIRED.has(name) && !ctx.projectId) {
       return "Error: no project sandbox is attached to this build.";
     }
+    const handler = await loadToolHandler(name);
+    // `REGISTRY.has` was true, so this cannot be undefined; the loader throws
+    // rather than returning a non-function. Narrowed, not assumed.
+    if (!handler) return `Error: tool "${name}" is registered but could not be loaded.`;
     return handler(args, ctx);
   }
 
@@ -1763,8 +1770,13 @@ if (ctx.writeMcpRegistry?.has(name)) {
     return callApprovedMcpTool(meta, args, true);
   }
 
-  // Preserve the existing write-proxy precedence for ask_user, then allow other static handlers.
-  if (handler) return handler(args, ctx);
+  // Preserve the existing write-proxy precedence for ask_user, then allow other
+  // static handlers. Loaded HERE rather than at the top of the function: a
+  // deferred handler must not pre-empt a write proxy of the same name, so it is
+  // only wanted once every proxy path above has declined, and importing it
+  // earlier would pay for a module most calls never reach.
+  const deferred = REGISTRY.has(name) ? await loadToolHandler(name) : undefined;
+  if (deferred) return deferred(args, ctx);
 
   // Read-only MCP tools remain runtime dispatch, separate from static handlers.
 if (ctx.readMcpRegistry?.has(name)) {

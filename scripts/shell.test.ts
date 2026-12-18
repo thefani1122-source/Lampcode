@@ -15,6 +15,7 @@
  * the chat?" is not a question with a safe answer.
  */
 
+import { REGISTRY } from "../src/agents/tools/registry.js";
 import { readFileSync } from "node:fs";
 import { classifyShellCommand, redactShellOutput, shellSegments } from "../src/verify/shell-policy.js";
 
@@ -246,8 +247,8 @@ console.log("\n— the handler —");
      /read_logs/.test(shellDef));
   ok("and warns that approval pauses the build", defs.includes("PAUSE THE BUILD"));
 
-  const registry = readFileSync(new URL("../src/agents/tools/registry.ts", import.meta.url), "utf8");
-  ok("the registry can execute it", registry.includes('["shell", shellHandler]'));
+  // The map, not its text: see the note in build-notes.test.ts.
+  ok("the registry can execute it", REGISTRY.has("shell"));
 }
 
 // ── LOOPBACK: asking the app it just built whether it answers ───────────────
