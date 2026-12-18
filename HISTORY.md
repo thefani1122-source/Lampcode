@@ -10680,3 +10680,149 @@ Measured counts for `CLAUDE.md`, which claimed "~6,446 cases across 156 suites":
 gate of the day read **6,737 ✔ / 0 ✘ across 156 suites**, and the chain was 153 suites before
 today's three reporters/host/engine additions — so the "156" in that line was never a reading of
 the chain it described.
+
+## 2026-12-18 — the installer: 161 MB of engine staged beside a 7-file asar, and a version that read `unknown`
+
+The window from this morning ran from a checkout with `npm start`. This is what it took to make it
+an app someone can be handed, and the one real defect that only the packaged artifact could show.
+
+### What has to travel, and why neither half is optional
+
+`desktop/` has **no runtime dependencies** — that was deliberate this morning, so Electron's ~290 MB
+never lands on the backend host. The packaged app therefore carries the engine as a RESOURCE, and
+two separate facts decide what that means.
+
+**`dist/bin.js` is 1,023 bytes and dynamically imports a HASHED sibling** (`./main-YOMA3IH5.js` as
+built today). So `extraResources` copies the whole of `dist/`, not the entry: a config naming
+`bin.js` alone packages a loader with nothing to load, and it fails at the first command rather
+than at build time.
+
+**tsup externalises `dependencies`**, so the bundle still imports `@anthropic-ai/sdk`, `hono`,
+`drizzle-orm`, `e2b` and the rest by bare specifier. Checked rather than assumed: a grep of the
+real bundle for those specifiers finds them. A real `node_modules` has to sit beside it.
+
+That tree is **installed, not copied**. `desktop/scripts/stage-engine.mjs` runs
+`npm ci --omit=dev --ignore-scripts` into `desktop/engine-runtime/` from the ROOT lockfile:
+**176 packages, 161 MB, 0 vulnerabilities**. The root's own `node_modules` carries the entire test
+toolchain (typescript 24 MB, vitest, playwright's wrapper, drizzle-kit) and copying it would ship
+all of that. `--ignore-scripts` is not caution theatre: a postinstall hook has no business running
+during a packaging step, and the staged manifest **drops `scripts` entirely** so nothing in a
+user's installed app can run `npm test` or a lifecycle hook. The lockfile is deleted from the stage
+afterwards for the same reason.
+
+### `build.files` is an allow-list, for bite 34's reason with a bigger blast radius
+
+electron-builder's default is "everything in the app directory except a few known patterns". That
+directory holds `engine-runtime/` (161 MB), `release/` (the output, recursively), `smoke.mjs` and
+`scripts/`. A deny-list makes all of that shipped-by-default and correct only until someone adds a
+directory; an allow-list makes a new file absent until someone names it. The failure flips from
+"161 MB of development tree in a user's app" to "a file I added is missing", which is the one you
+notice immediately.
+
+The measured result: `resources/app.asar` holds **exactly seven files** — `main.mjs`,
+`preload.cjs`, `engine.mjs`, `renderer.html`, `renderer.css`, `renderer.js`, `package.json`.
+
+`scripts/desktop-packaging.test.ts` (47 checks) does not hard-code that list. It DERIVES the
+required set by reading `main.mjs` for its `join(APP_DIR, "…")` calls and local `from "./…"`
+imports, plus `renderer.html` for its `src=`/`href="./…"` references, and asserts every one of them
+is named in `files` — so adding a renderer module and forgetting the allow-list goes red. The
+negative cases pin the four directories that must NOT be in it. Section 3 reads the expected
+resource directory out of `engine.mjs` itself, via the regex over its
+`join(opts.resourcesDir, "…", "…")`, rather than repeating the string: the test and the code cannot
+drift apart because there is only one source for the value.
+
+### The defect the package found and no unit case could
+
+`ELECTRON_RUN_AS_NODE=1 ./lampcode-desktop resources/engine/bin.js --version` printed **`unknown`**.
+
+`readVersion` in `src/cli/main.ts` walks UP from the module looking for a `package.json` whose
+**name is `lampcode`**. That guard is deliberate and correct — without it the CLI reports whatever
+version it finds on whatever manifest it happens to land on, which in a packaged app could be
+Electron's. The staged manifest was named `lampcode-engine`. The guard was right; the name was
+wrong, and the fix is one line in the stage script with the reason written beside it.
+
+Worth noting how it was caught: not by reading the code, but by running the packaged binary. A unit
+case cannot see this, because in a checkout `readVersion` walks up and finds the real root manifest.
+It only breaks once the engine lives somewhere the root is not an ancestor — which is exactly what
+packaging does.
+
+Proved twice: first by patching the already-built package (`--version` → `1.0.0`), then by a clean
+re-stage and repackage with the committed script, where the staged manifest reads
+`lampcode 1.0.0 module` and `--version` answers `1.0.0` with **no manual patch**.
+
+### What the packaged app was actually measured doing
+
+| check | reading |
+|---|---|
+| `npm run package:dir` | **exit 0** |
+| unpacked size | 440 MB (165 MB of it the engine, 172 packages) |
+| `resources/app.asar` | 7 files, exactly the allow-list |
+| `resources/engine/bin.js` | present, 32 files in `dist/` |
+| `process.resourcesPath` | `…/release/linux-unpacked/resources`, and `$resourcesPath/engine/bin.js` **exists** |
+| `process.versions.node` | **24.24.0** (Electron 45.8.2) |
+| `lampcode --version` | `1.0.0` |
+| `lampcode doctor --dir <tmp> --driver local` | ran the WHOLE chain — toolchain, identity `local-3152b9b1fbed74e015afe6ad`, driver, record limitations, configuration, preflight — and refused: exit 1, *"This build cannot start… ✗ LLM_ENDPOINT_URL ✗ LLM_API_KEY ✗ LLM_MODEL_NAME… Nothing has been started and nothing has been spent."* |
+
+The `doctor` run is the one that matters. It is not a smoke test of the packaging — it is the proof
+that a 161 MB dependency graph RESOLVES inside the package, because `doctor` reaches config,
+identity, the driver registry and preflight, and every one of those imports real modules. And it
+refused honestly for want of a model credential, which is the designed behaviour, on a surface it
+had never run on before.
+
+### One tree per OS, enforced as a refusal
+
+The only platform-specific thing in that 176-package tree is **esbuild's prebuilt binary**
+(`@esbuild/linux-x64` here). Checked rather than assumed: no `.node` native addon appears anywhere
+in the staged tree. npm resolves that optional dependency by the machine running the install, so a
+tree staged on Linux carries a Linux binary whatever target electron-builder is asked for.
+
+`--expect-platform <os>` therefore makes a cross-platform stage a **refusal**, and `package:mac` /
+`package:win` pass it. The alternative — a stage that quietly succeeds and produces a macOS app
+containing a Linux esbuild — fails much later, on a user's machine, with an error about an
+executable format.
+
+### The packager's own advisories, and the one left alone
+
+`electron-builder@26.0.12` brought **21 advisories, 1 critical**. Moving to **26.18.1** (pinned
+exact) took it to 13 / 0 critical / 1 high. `overrides` for `tar@^8.0.2` and `minimatch@^11.0.8`
+took it to **11 moderate, 0 high, 0 critical** — verified in the lockfile as tar 8.1.9 and
+minimatch 11.0.18 in force, and then verified again by **re-packaging**, because an override that
+breaks the packager is worse than the advisory. `PACKAGE_WITH_TAR8=0`, engine present, asar still
+seven files.
+
+`glob` is deliberately NOT overridden: the patched line is 14.x, `@electron/asar` uses the glob@7
+API, and `npm audit fix`'s only offered remedy was a DOWNGRADE to electron-builder 24.13.3 — a
+two-year-old packager to clear a moderate advisory in a build-time dependency whose output does not
+contain it. Section 6b of the packaging suite reads the overrides **from the lockfile, not from the
+declaration**, because a declaration that npm did not apply is the failure being guarded against.
+
+### The registration guard earned its place within hours
+
+`scripts/test-registration.test.ts` shipped earlier today, after `vercel-write.test.ts` was found to
+have passed twelve checks since 2026-11-04 while being named by nothing. Run before
+`desktop-packaging.test.ts` was added to the chain, it printed **one red: "not run:
+scripts/desktop-packaging.test.ts"**. That is a live catch, not a canary — the same mistake, same
+day, caught by the guard rather than by someone counting files.
+
+### Canaries
+
+Six reverts against the packaging suite, six reds: node_modules not copied (1 red); only `bin.js`
+copied (1); `files` turned into a deny-list (3); the staged manifest renamed back to
+`lampcode-engine` (1); `package:mac` dropping `--expect-platform` (1); `package:dir` skipping the
+stage (1). The staged-name canary is the one worth keeping in mind — it was run AFTER the fix was
+committed, because `git checkout -- <file>` reverts to HEAD and would otherwise have discarded the
+fix along with the canary (bite 27's procedural rule, which has now been paid for three times).
+
+### Gate
+
+Fourth full run of the day: **6,799 `✔` + 382 `ok` = 7,181 checks, 0 failures, TEST_EXIT=0**, across
+**159 suites**. `npx tsc -p tsconfig.scripts.json --noEmit` exit 0.
+
+### What packaging does NOT have
+
+**macOS and Windows have never been built.** This is a Linux container with no such machine, so
+their configuration is asserted by cases and their artifacts do not exist. **There is no code
+signing and no notarisation** — an unsigned `.dmg` is refused by Gatekeeper and an unsigned `.exe`
+warns through SmartScreen, and fixing that needs an Apple Developer ID and a Windows certificate,
+neither of which a container can supply. Neither is a thing to discover on a release day, so both
+are named here and in `desktop/README.md` rather than left to be found.

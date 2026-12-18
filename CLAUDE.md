@@ -1497,9 +1497,49 @@ free.
 than failing it, which looks exactly like a broken install. The remedy is
 `node node_modules/electron/install.js`, and `desktop/README.md` says so.
 
-**What the window does NOT have: an installer.** There is no electron-builder
-configuration and no packaged artifact, so today it runs from a checkout with
-`npm start`. That is the next step, and it is not taken.
+**It has an installer, and the paragraph here used to say it did not** — that
+stopped being true on 2026-12-18. `desktop/scripts/stage-engine.mjs` plus the
+`build` field of `desktop/package.json` make `npm run package:dir|linux|mac|win`,
+and a Linux directory build was actually produced in this container rather than
+reasoned about: **exit 0, 440 MB unpacked**, `resources/app.asar` holding exactly
+the seven files the allow-list names, and `process.resourcesPath` resolving to a
+directory that really contains `engine/bin.js`.
+
+**Two things travel beside the app, and leaving either out produces an app that
+starts and then cannot build.** `dist/bin.js` dynamically imports a HASHED
+sibling, so the whole of `dist/` is copied to `resources/engine/`; and tsup
+externalises `dependencies`, so the bundle still imports `hono`, `drizzle-orm`,
+`e2b` and the rest by bare specifier and needs a real `node_modules` beside it —
+**176 packages, 161 MB, 0 advisories**, installed by the stage with
+`npm ci --omit=dev --ignore-scripts` rather than copied from the root, whose tree
+carries the whole test toolchain. `build.files` is an ALLOW-LIST for the same
+reason it is one in bite 34, with a 161 MB blast radius instead of a prose leak.
+
+**`lampcode --version` printed `unknown` inside the first package**, because
+`readVersion` walks up for a `package.json` whose name is `lampcode` — on purpose,
+so it cannot report a version read off whatever manifest it landed on — and the
+staged one was named `lampcode-engine`. The guard was right; the name was wrong.
+The packaged engine answers `1.0.0` now, and a packaged `lampcode doctor` runs its
+whole chain on Electron's own Node 24.24.0 and refuses honestly for want of a
+model credential — which is the proof that the engine's dependency graph resolves
+inside the package.
+
+**The only platform-specific thing in the engine's tree is esbuild's prebuilt
+binary**, which npm resolves by the machine running the install, so each target OS
+stages its own tree and `--expect-platform` makes a cross-platform stage a
+REFUSAL rather than a Linux binary inside a macOS app.
+
+**What packaging still does NOT have.** The **macOS and Windows targets have never
+been built** — this is a Linux container with no such machine, so their
+configuration is asserted and their artifacts do not exist. There is **no code
+signing and no notarisation**, so an unsigned `.dmg` is refused by Gatekeeper and
+an unsigned `.exe` warns through SmartScreen; a real release needs an Apple
+Developer ID and a Windows certificate, neither of which a container can supply.
+And the packager's own tree carries **11 moderate advisories** (0 high, 0 critical
+after overriding `tar` to 8.x and `minimatch` to 11.x, both verified by
+re-packaging) — none of it shipped, because `node_modules` is not in the
+allow-list; `glob` is deliberately left alone, since the patched line is 14.x and
+`@electron/asar` uses the glob@7 API.
 
 ## What makes this product different — and why it is currently invisible
 
@@ -1558,7 +1598,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 7,130 cases across 158 suites, costs nothing, needs no credentials
+npm test             # 7,181 cases across 159 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json
@@ -1569,7 +1609,7 @@ npm run audit-probe  # completion-audit probe set, ~$0.02, no builds
 
 **Counting it needs both output styles.** Most suites print `✔`/`✘`, a handful print `ok`/`FAIL`,
 and a count of one style alone undercounts by several hundred — which is how that line read
-"~6,446" while the measured total was 7,130. The suite count is the number of
+"~6,446" while the measured total was over seven thousand. The suite count is the number of
 `tsx scripts/*.test.ts` entries in the chain, not the number of files in `scripts/`: those two
 disagreed for six weeks, see below.
 

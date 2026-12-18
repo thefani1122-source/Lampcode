@@ -276,6 +276,55 @@ for (const [name, platform] of [
 }
 
 // ---------------------------------------------------------------------------
+// 6b. The packager's own dependency tree, pinned where it was patched.
+//
+// electron-builder 26.18.1 pulls in 13 npm advisories of its own — all in BUILD
+// tooling, none of it shipped: `build.files` is an allow-list that excludes
+// node_modules, and the engine's own production tree has **0** advisories
+// (measured 2026-12-18 on the 176-package staged install). `npm audit fix`
+// changes nothing there and the only fix npm offers is a DOWNGRADE to
+// electron-builder 24.13.3.
+//
+// Two overrides take it to 11 moderate, 0 high, 0 critical, and packaging was
+// re-run and still works with them. `glob` is deliberately NOT overridden: the
+// patched line is 14.x and @electron/asar uses the glob@7 API, so forcing it
+// would break the packager to silence an advisory in a tool that never ships.
+//
+// The lockfile is read, not the declaration — an `overrides` block that npm has
+// not applied yet is a statement of intent, not a resolved version.
+// ---------------------------------------------------------------------------
+const overrides = (desktopPkg as { overrides?: Record<string, string> }).overrides ?? {};
+const lock = JSON.parse(readFileSync(join(DESKTOP, "package-lock.json"), "utf8")) as {
+  packages: Record<string, { version?: string }>;
+};
+function lockedVersion(name: string): string | undefined {
+  const exact = lock.packages[`node_modules/${name}`];
+  return exact?.version;
+}
+function atLeast(version: string | undefined, floor: readonly number[]): boolean {
+  if (version === undefined) return false;
+  const parts = version.split(/[-+]/)[0]?.split(".").map((n) => Number.parseInt(n, 10)) ?? [];
+  for (let i = 0; i < floor.length; i += 1) {
+    const have = Number.isFinite(parts[i] as number) ? (parts[i] as number) : 0;
+    if (have !== floor[i]) return have > (floor[i] as number);
+  }
+  return true;
+}
+for (const [name, floor] of [
+  ["tar", [8, 0, 2]],
+  ["minimatch", [11, 0, 8]],
+] as const) {
+  ok(`${name} is overridden away from the advisory`, typeof overrides[name] === "string", JSON.stringify(overrides));
+  ok(
+    `and the lockfile really resolves ${name} to ${floor.join(".")} or newer`,
+    atLeast(lockedVersion(name), floor),
+    `locked: ${lockedVersion(name) ?? "absent"}`,
+  );
+}
+// Not an oversight: see the header of this section.
+ok("glob is left alone, because the patched line breaks the packager", overrides["glob"] === undefined);
+
+// ---------------------------------------------------------------------------
 // 7. The generated directories are ignored. 161 MB of staged dependencies and a
 //    whole packaged app are both easy to commit by accident.
 // ---------------------------------------------------------------------------

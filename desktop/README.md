@@ -85,3 +85,85 @@ backend's own `npm test` drives it there — 135 cases, no Chromium, no display.
 * Closing the window sends SIGTERM rather than killing, because the engine
   handles it and its first cleanup step stops the sandbox. An E2B sandbox left
   running bills until its own 30-minute idle timeout.
+
+## Packaging it
+
+```bash
+npm run package:dir      # a runnable directory in release/linux-unpacked — the quickest proof
+npm run package:linux    # AppImage + deb
+npm run package:mac      # dmg   — stage on a Mac, see "One tree per OS" below
+npm run package:win      # nsis  — stage on Windows
+```
+
+Each script **stages the engine first**. `desktop/scripts/stage-engine.mjs` writes
+`desktop/engine-runtime/`: the backend's locked production dependency tree, installed with
+`npm ci --omit=dev --ignore-scripts` — **176 packages, 161 MB, 0 advisories**. electron-builder
+then copies it, and the whole of `../dist`, to `resources/engine/`, which is where
+`resolveEnginePath` looks inside a packaged app.
+
+Both of those have to travel, and both were measured rather than assumed:
+
+* **`dist/` goes whole.** `dist/bin.js` dynamically imports a hashed sibling
+  (`./main-XXXXXXXX.js`). Copy one file and you get an app that starts and then cannot build.
+* **`node_modules` goes too.** tsup externalises `dependencies`, so the bundle still imports
+  `hono`, `drizzle-orm`, `e2b` and the rest by bare specifier. The tree is *installed* here
+  rather than copied from the repository root, because the root's `node_modules` holds the whole
+  test toolchain.
+
+`npm run build` has to have been run in the directory above this one. If it has not,
+the stage **refuses** rather than producing an empty `engine/`, because electron-builder would
+otherwise succeed and the app would fail the moment a user asked it to build something.
+
+### One tree per OS
+
+The only platform-specific thing in the engine's tree is **esbuild's prebuilt binary**, and npm
+resolves `@esbuild/<os>-<cpu>` by the machine running the install. A tree staged on Linux
+therefore carries a Linux binary, and a macOS app built from it would ship that. So each target
+OS stages its own tree, and `--expect-platform` turns getting this wrong into a refusal:
+
+```
+stage-engine: --expect-platform darwin says darwin and this is linux.
+The staged tree would carry the wrong esbuild binary. Stage on the target OS.
+```
+
+### What was measured here, 2026-12-18
+
+`npm run package:dir` in this container: **exit 0**. `release/linux-unpacked` is **440 MB**
+(Electron ~275 MB, `resources/engine` 165 MB with 172 installed packages). `resources/app.asar`
+holds **exactly** the seven files `build.files` names — no `smoke.mjs`, no `scripts/`, no
+`engine-runtime/`, no `release/`. `process.resourcesPath` inside the packaged binary resolves to
+a directory that really contains `engine/bin.js`, which is the candidate `resolveEnginePath`
+tries first. And the packaged engine runs on the packaged Node:
+
+```
+$ ELECTRON_RUN_AS_NODE=1 ./lampcode-desktop resources/engine/bin.js --version
+1.0.0
+$ ELECTRON_RUN_AS_NODE=1 ./lampcode-desktop resources/engine/bin.js doctor --dir /tmp/x --driver local
+… toolchain, identity, driver, records, configuration, preflight …
+This build cannot start. What is missing:  ✗ LLM_ENDPOINT_URL  ✗ LLM_API_KEY  ✗ LLM_MODEL_NAME
+```
+
+That exit 1 is the right answer — no model credential is set — and it is the proof that matters:
+the whole engine dependency graph resolves inside the package, on Electron's own Node 24.24.0.
+
+**`--version` printed `unknown` the first time.** `readVersion` walks up for a `package.json`
+whose name is `lampcode`, deliberately, so that it cannot report a version read off whatever
+manifest it happened to land on; the staged one was named `lampcode-engine`. The guard was right
+and the name was wrong. `scripts/desktop-packaging.test.ts` now pins both halves, so renaming
+either one goes red.
+
+### What is still untested here
+
+**macOS and Windows targets have never been built**, because this is a Linux container with no
+such machine. The configuration for them exists and is asserted; the artifacts are not.
+
+The packager's own tree carries **11 moderate npm advisories** (0 high, 0 critical after
+overriding `tar` to 8.x and `minimatch` to 11.x — both verified by re-running the package).
+None of it ships: `build.files` is an allow-list that excludes `node_modules`, and the engine's
+production tree is clean. `glob` is deliberately left alone — the patched line is 14.x and
+`@electron/asar` uses the glob@7 API, so forcing it would break the packager to silence an
+advisory in a tool that never reaches a user.
+
+**There is no code signing and no notarisation.** An unsigned `.dmg` is refused by Gatekeeper and
+an unsigned `.exe` warns through SmartScreen, so a real release needs an Apple Developer ID and a
+Windows certificate. Neither exists, and neither is a thing a container can supply.
