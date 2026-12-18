@@ -18,3 +18,10 @@ eval-results/
 # Probe-set run output — changes every run; the FIXTURE beside it is the
 # committed part, and must stay fixed or runs stop being comparable.
 scripts/audit-probe/fixture/probe-results.json
+
+# The desktop window's build outputs. `engine-runtime/` is the staged
+# production dependency tree (161 MB, installed by desktop/scripts/stage-engine.mjs)
+# and `release/` is what electron-builder writes. Both are generated; neither is
+# reproducible from a commit without running the stage, which is the point.
+desktop/engine-runtime/
+desktop/release/

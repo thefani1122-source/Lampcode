@@ -1,0 +1,291 @@
+/**
+ * THE WINDOW CAN BE PACKAGED, AND WHAT IT PACKAGES IS RIGHT. Run by `npm test`.
+ * Costs nothing, needs no Electron, no display and no electron-builder.
+ *
+ * What a packaged Electron app gets wrong is not what a launch from a checkout
+ * shows. From a checkout `resolveEnginePath` finds `../dist/bin.js` and every
+ * file sits where the source expects it; packaged, the app is an asar whose
+ * contents are whatever `build.files` named, beside a `resources/` directory
+ * whose contents are whatever `extraResources` named. A file left out of either
+ * list is absent only in the shipped app.
+ *
+ * Three things were measured on the real package on 2026-12-18 and are pinned
+ * here as properties rather than as the literals that happened to be true:
+ *
+ *  1. `dist/` has to travel WHOLE. `dist/bin.js` dynamically imports a hashed
+ *     sibling (`./main-XXXXXXXX.js`), so copying one file produces an app that
+ *     starts and then cannot build.
+ *  2. The production `node_modules` has to travel too. tsup externalises
+ *     `dependencies`, so the bundle still carries bare imports of `hono`,
+ *     `drizzle-orm`, `e2b` and the rest. Case 4 derives that from the manifest
+ *     and the bundle rather than asserting it from memory.
+ *  3. The staged manifest must be named `lampcode`. It was `lampcode-engine`
+ *     first, and `lampcode --version` printed `unknown` inside the packaged app,
+ *     because `readVersion` walks up for that exact name on purpose.
+ *
+ * What this suite cannot do is run electron-builder — it needs a ~290 MB
+ * Electron download and a 161 MB staged tree. The real packaging run is
+ * `npm run package:dir` in `desktop/`, and 2026-12-18's result is in HISTORY.
+ */
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const DESKTOP = join(ROOT, "desktop");
+
+let failures = 0;
+function ok(name: string, value: boolean, detail?: string): void {
+  if (value) {
+    console.log(`✔ ${name}`);
+  } else {
+    failures++;
+    console.log(`✘ ${name}${detail === undefined ? "" : ` — ${detail}`}`);
+  }
+}
+function skip(name: string, why: string): void {
+  console.log(`· ${name} — NOT CHECKED: ${why}`);
+}
+
+/**
+ * Drops comment lines. LINE BY LINE, because a block-comment regex eats
+ * everything between a `/*` inside a string literal and the next `*\/`
+ * thousands of lines away (bite 27).
+ */
+function stripComments(src: string): string {
+  return src
+    .split("\n")
+    .filter((line) => {
+      const t = line.trim();
+      return !(t.startsWith("//") || t.startsWith("/*") || t.startsWith("*"));
+    })
+    .join("\n");
+}
+
+const desktopPkg = JSON.parse(readFileSync(join(DESKTOP, "package.json"), "utf8")) as {
+  private?: boolean;
+  author?: string;
+  scripts: Record<string, string>;
+  devDependencies: Record<string, string>;
+  build?: {
+    appId?: string;
+    productName?: string;
+    asar?: boolean;
+    files?: string[];
+    extraResources?: Array<{ from: string; to?: string }>;
+    publish?: unknown;
+    linux?: { target?: string[] };
+    mac?: { target?: string[] };
+    win?: { target?: string[] };
+  };
+};
+const build = desktopPkg.build;
+
+// ---------------------------------------------------------------------------
+// 1. The configuration exists at all, and the packager is pinned.
+// ---------------------------------------------------------------------------
+ok("the desktop package carries an electron-builder configuration", build !== undefined);
+ok(
+  "electron-builder is a devDependency pinned to an exact version",
+  /^\d+\.\d+\.\d+$/.test(desktopPkg.devDependencies["electron-builder"] ?? ""),
+  desktopPkg.devDependencies["electron-builder"],
+);
+ok("the app has an appId", typeof build?.appId === "string" && build.appId.includes("."));
+ok(
+  "the app has an author, which the deb and AppImage targets require",
+  typeof desktopPkg.author === "string" && desktopPkg.author.trim() !== "",
+);
+// `publish: null` rather than absent: electron-builder's default is to infer a
+// publisher from the repository, and a release is a deliberate act.
+ok("nothing publishes as a side effect of packaging", build?.publish === null);
+ok("the package is still private", desktopPkg.private === true);
+
+// ---------------------------------------------------------------------------
+// 2. `files` is an ALLOW-LIST, and it holds everything the window loads.
+//
+// Derived from the sources rather than compared with a list: a literal list is
+// bite 35, and it would pass on the day someone adds a file the window needs.
+// ---------------------------------------------------------------------------
+const files = build?.files ?? [];
+ok("files is an allow-list, not a set of exclusions", files.length > 0 && !files.some((f) => f.startsWith("!")));
+
+const mainSrc = readFileSync(join(DESKTOP, "main.mjs"), "utf8");
+const rendererHtml = readFileSync(join(DESKTOP, "renderer.html"), "utf8");
+// Everything main.mjs joins onto APP_DIR, plus everything it imports locally,
+// plus everything the page's own markup asks the browser to fetch.
+const needed = new Set<string>();
+for (const m of mainSrc.matchAll(/APP_DIR,\s*"([^"]+)"/g)) needed.add(m[1] as string);
+for (const m of mainSrc.matchAll(/from\s+"\.\/([^"]+)"/g)) needed.add(m[1] as string);
+for (const m of rendererHtml.matchAll(/(?:src|href)="\.\/([^"]+)"/g)) needed.add(m[1] as string);
+ok("the window's own file references were found", needed.size >= 4, `${needed.size} found`);
+const missing = [...needed].filter((f) => !files.includes(f));
+ok(
+  "every file the window loads is in the packaged allow-list",
+  missing.length === 0,
+  `would be absent from the app: ${missing.join(", ")}`,
+);
+ok("package.json itself ships, so Electron can read `main`", files.includes("package.json"));
+
+// Things that must NOT ship. The staged tree is 161 MB and the release output
+// contains a whole previous build of the app.
+for (const unwanted of ["engine-runtime", "release", "smoke.mjs", "scripts", "node_modules"]) {
+  ok(
+    `the app does not ship ${unwanted}`,
+    !files.some((f) => f === unwanted || f.startsWith(`${unwanted}/`)),
+  );
+}
+// With `asar: false` the `files` list still decides what is copied, but the app
+// directory becomes browsable; the real reason to pin it is that the smoke and
+// the source assertions above all describe an asar-packed app.
+ok("the app is packed into an asar", build?.asar === true);
+
+// ---------------------------------------------------------------------------
+// 3. extraResources puts the engine exactly where resolveEnginePath looks.
+//
+// The expected directory is read out of engine.mjs rather than written here, so
+// moving one without the other goes red.
+// ---------------------------------------------------------------------------
+const engineSrc = readFileSync(join(DESKTOP, "engine.mjs"), "utf8");
+const candidate = /join\(opts\.resourcesDir,\s*"([^"]+)",\s*"([^"]+)"\)/.exec(engineSrc);
+ok("resolveEnginePath's packaged candidate was read from engine.mjs", candidate !== null);
+const engineDir = candidate?.[1] ?? "";
+const engineEntry = candidate?.[2] ?? "";
+const resources = build?.extraResources ?? [];
+const distEntry = resources.find((r) => r.to === engineDir && /dist/.test(r.from));
+ok(
+  `the backend's dist/ is copied to resources/${engineDir}, where resolveEnginePath looks`,
+  distEntry !== undefined,
+  `extraResources: ${JSON.stringify(resources)}`,
+);
+// Whole directory, not one file: bin.js imports a hashed sibling.
+ok(
+  "the whole of dist/ travels, not a single file",
+  distEntry !== undefined && !distEntry.from.endsWith(engineEntry),
+  distEntry?.from,
+);
+const modsEntry = resources.find((r) => r.to === `${engineDir}/node_modules`);
+ok(
+  `the staged production node_modules is copied to resources/${engineDir}/node_modules`,
+  modsEntry !== undefined,
+);
+ok(
+  `a package.json is copied to resources/${engineDir}, so dist/*.js loads as ESM`,
+  resources.some((r) => r.to === `${engineDir}/package.json`),
+);
+
+// ---------------------------------------------------------------------------
+// 4. WHY node_modules has to travel — derived, not remembered.
+//
+// If tsup ever starts bundling dependencies this case stops being the reason,
+// and whoever reads it should find that out from the measurement rather than
+// from a sentence written in December.
+// ---------------------------------------------------------------------------
+const distDir = join(ROOT, "dist");
+if (!existsSync(join(distDir, "bin.js"))) {
+  skip("the bundle still imports its dependencies by bare specifier", "dist/ is absent; CI builds after it tests");
+  skip("dist/bin.js imports a hashed sibling, so one file is not enough", "dist/ is absent");
+} else {
+  const deps = Object.keys(
+    (JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { dependencies?: Record<string, string> })
+      .dependencies ?? {},
+  );
+  const bundle = readdirSync(distDir)
+    .filter((f) => f.endsWith(".js"))
+    .map((f) => readFileSync(join(distDir, f), "utf8"))
+    .join("\n");
+  const external = deps.filter((d) => bundle.includes(`"${d}"`) || bundle.includes(`from"${d}"`));
+  ok(
+    "the bundle still imports its dependencies by bare specifier, so node_modules must ship",
+    external.length > 0,
+    `externalised: ${external.slice(0, 5).join(", ")}`,
+  );
+  const binSrc = readFileSync(join(distDir, "bin.js"), "utf8");
+  const sibling = /import\("\.\/([A-Za-z0-9._-]+\.js)"\)/.exec(binSrc);
+  ok(
+    "dist/bin.js imports a hashed sibling, so one file is not enough",
+    sibling !== null && existsSync(join(distDir, sibling[1] as string)),
+    sibling?.[1],
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 5. The staging script's two load-bearing refusals and its one name.
+// ---------------------------------------------------------------------------
+const stageRaw = readFileSync(join(DESKTOP, "scripts", "stage-engine.mjs"), "utf8");
+const stage = stripComments(stageRaw);
+ok(
+  "stripping comments left the staging script roughly intact",
+  stage.length > stageRaw.length * 0.3,
+  `${stageRaw.length} → ${stage.length}`,
+);
+// Named `lampcode` because readVersion walks up for that name; under any other
+// name the packaged app reports its version as `unknown`.
+ok(
+  'the staged manifest is named "lampcode", so --version works in the packaged app',
+  /name:\s*"lampcode"/.test(stage),
+);
+ok(
+  "and readVersion is still the thing that requires it",
+  /pkg\.name === "lampcode"/.test(stripComments(readFileSync(join(ROOT, "src", "cli", "main.ts"), "utf8"))),
+);
+ok('the staged manifest declares "type": "module"', /type:\s*"module"/.test(stage));
+ok(
+  "a missing dist/bin.js is a refusal, not an empty engine directory",
+  /existsSync\(distBin\)/.test(stage) && /!existsSync\(distBin\)/.test(stage),
+);
+ok(
+  "--expect-platform refuses a mismatch rather than warning",
+  /--expect-platform/.test(stage) && /expect !== process\.platform/.test(stage),
+);
+ok("the install omits devDependencies", /"--omit=dev"/.test(stage));
+ok("the install runs no package scripts", /"--ignore-scripts"/.test(stage));
+ok(
+  "npm ci reporting success with no node_modules is still a refusal",
+  /node_modules/.test(stage) && stage.includes("Nothing has been staged"),
+);
+ok("the lockfile does not stay inside the app", /rmSync\(join\(STAGE, "package-lock\.json"\)/.test(stage));
+
+// ---------------------------------------------------------------------------
+// 6. Every packaging script stages FIRST. A packaged app built on a stale or
+//    absent engine-runtime is the failure this ordering exists to prevent.
+// ---------------------------------------------------------------------------
+const packageScripts = Object.entries(desktopPkg.scripts).filter(([name]) => name.startsWith("package:"));
+ok("there are packaging scripts", packageScripts.length >= 1, `${packageScripts.length} found`);
+for (const [name, body] of packageScripts) {
+  const stageAt = body.indexOf("stage:engine");
+  const builderAt = body.indexOf("electron-builder");
+  ok(
+    `${name} stages the engine before it packages`,
+    stageAt !== -1 && builderAt !== -1 && stageAt < builderAt,
+    body,
+  );
+}
+// The two cross-platform scripts must assert the platform they are for: npm
+// resolves esbuild's prebuilt binary by the machine running the install, so a
+// tree staged on Linux carries a Linux binary whatever the target says.
+for (const [name, platform] of [
+  ["package:mac", "darwin"],
+  ["package:win", "win32"],
+] as const) {
+  const body = desktopPkg.scripts[name];
+  ok(
+    `${name} refuses to stage on the wrong platform`,
+    body !== undefined && body.includes(`--expect-platform ${platform}`),
+    body,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 7. The generated directories are ignored. 161 MB of staged dependencies and a
+//    whole packaged app are both easy to commit by accident.
+// ---------------------------------------------------------------------------
+const ignore = readFileSync(join(ROOT, ".gitignore"), "utf8");
+for (const dir of ["desktop/engine-runtime/", "desktop/release/"]) {
+  ok(`${dir} is gitignored`, ignore.split("\n").some((l) => l.trim() === dir));
+}
+
+if (failures > 0) {
+  console.log(`\n${failures} desktop-packaging checks FAILED`);
+  process.exit(1);
+}
+console.log("\nAll desktop-packaging checks passed.");
