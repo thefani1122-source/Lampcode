@@ -166,11 +166,28 @@ ok(
   const handler = await loadToolHandler("note_finding");
   ok("note_finding loads to a function", typeof handler === "function", typeof handler);
 
-  // Memoised: the same object comes back, so a 40-round build pays the import
-  // once. Identity, not equality — a loader re-invoked per call would return a
-  // fresh binding on a module that exports a closure.
-  const again = await loadToolHandler("note_finding");
-  ok("and a second call returns the same function object", handler === again);
+  // Memoised. Asserted by COUNTING loader invocations, not by comparing the two
+  // results: `await import()` is served from Node's own module cache, so the
+  // same function object comes back whether or not anything here memoises.
+  // Deleting the cache was canaried and produced ZERO reds against the identity
+  // form — the fifth or sixth time in this repository that a case pinned a
+  // property the runtime guarantees anyway (bite 27).
+  const probe = "__lazy_registry_memo_probe__";
+  let loads = 0;
+  const loaded: ToolHandler = () => "probe";
+  REGISTRY.set(probe, async () => { loads++; return loaded; });
+  try {
+    const first = await loadToolHandler(probe);
+    const second = await loadToolHandler(probe);
+    ok("the loader runs once across two calls", loads === 1, `ran ${loads} times`);
+    ok("and both calls return the handler it loaded", first === loaded && second === loaded);
+  } finally {
+    REGISTRY.delete(probe);
+    // The resolved cache is private, so the probe's entry outlives this block.
+    // Harmless: the name is not a tool, nothing dispatches it, and a later
+    // `REGISTRY.has(probe)` is false.
+  }
+  ok("the memo probe is removed from the map", !REGISTRY.has(probe));
 }
 
 // ── 7. a name this map does not hold returns undefined, not a throw ───────
