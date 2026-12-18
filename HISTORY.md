@@ -10005,3 +10005,67 @@ template-owned `package.json` never is.
 the `package.json` claim back → **4 reds**. Demand a default export from
 TanStack routes too → 1 red. Drop the entry-point assertion entirely → **2
 reds**.
+
+### Addendum, same day — the boot banner asked for the wrong credential
+
+`REQUIRED_VARS` in `src/server/config.ts` was a fixed list of six, with
+`ANTHROPIC_API_KEY` on it. Two faults, opposite in direction, one cause.
+
+**It named a variable this deployment does not use.** Production runs
+`LLM_PROVIDER_MODE=openai`, where `build.ts` chooses the provider before the key
+is ever consulted. The codebase already says so in its own words —
+`dispatcher.ts:502`: *"ANTHROPIC_API_KEY is not set on the service, every build
+runs provider=modal"*. So every production boot printed **MISSING REQUIRED
+ENVIRONMENT VARIABLES** listing a credential nothing reads. That is how a banner
+stops being read, which is the same disease as the `[e2b] could not hide the
+Vite error overlay` line that fired on the normal path (bite 21).
+
+**And it was silent about the three that are required.** `LLM_ENDPOINT_URL`,
+`LLM_API_KEY` and `LLM_MODEL_NAME` are all `z…optional()` (lines 123-125) and
+were on no list anywhere, so a deployment with no model credential booted
+**green** and failed at the first dispatch — several seconds and several log
+lines into a build the user was already waiting for. CLAUDE.md's own line
+applies: *a green deploy is not evidence the app is configured*, and this banner
+was the only thing that was ever going to say otherwise.
+
+A fixed list cannot be right for both routes, because **which credential is
+required is a function of `LLM_PROVIDER_MODE`**. So it is now ASKED FOR rather
+than listed, through `buildPreflight` — the module that already states the rule
+for the CLI, imports nothing at all, and whose own docstring explains why it
+must never import `config.ts` back. A second provider-aware list in `config.ts`
+would be the duplication bite 4 is about. Its per-variable `matters` sentence
+reaches the banner too, so a production boot now says *which* credential and
+*what it is for* rather than just a name.
+
+Two decisions inside it. The driver decides only whether `E2B_API_KEY` is also
+required, and an unparsable `SANDBOX_DRIVER` **degrades to the default here**:
+`selectSandboxDriver` throws by design, and a warning must never be the thing
+that kills a boot (bite 30, where exactly that killed the product). And
+`ModelGateway`'s `apiKey` is now `string | undefined`, which is what the value
+has always been — the `REQUIRED_VARS` cast was the only thing claiming
+otherwise. It does not refuse: that constructor runs on the FIRST dispatch of
+any kind, the OpenAI-route ones included, so throwing would take every
+production build down for want of a credential it does not use. The refusal
+belongs to the Anthropic path, where `build.ts:6720` already guards.
+
+One shape is deliberately **not** warned about and is written down instead:
+`LLM_PROVIDER_MODE=auto` with a PAID plan routes to Anthropic and does need that
+key, but `auto` also serves free plans through the gateway, so the honest
+requirement there is "one of the two routes must be configured". This deployment
+is `openai` and there are no paying users while `WAITLIST_MODE` is on.
+
+`scripts/required-vars.test.ts` is behavioural — a real child process with a
+doctored environment, read by exit code and output, for the reason
+`env-empty.test.ts` gives: what a boot PRINTS cannot be shown by reading source.
+Every "does NOT ask for X" case also asserts the banner **printed**, because
+otherwise it passes on any machine whose environment is complete enough that no
+banner appears — and `DATABASE_URL` is unset in every boot in the suite so that
+holds on any machine, rather than relying on this container happening to have no
+infrastructure variables (it has none today; that is an accident, not a
+guarantee).
+
+**Canaries, 5 run, all red.** `ANTHROPIC_API_KEY` back on the fixed list → 2
+reds. Drop the preflight loop → **7 reds**. Print the name without the reason →
+1 red. Let the bad-driver throw escape → 1 red. Turn the warning into a throw →
+**5 reds**, which is the half that matters: the cheap way to pass "it names the
+right variable" is to make the banner fatal.

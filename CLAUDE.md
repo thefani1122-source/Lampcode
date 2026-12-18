@@ -317,7 +317,12 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
 - **`MODEL_PRICING` is an exact lookup on `LLM_MODEL_NAME`.** A miss falls to `DEFAULT_PRICING`
   with only a warning, mispricing every build and the cost guard with it.
 - **`LLM_PROVIDER_MODE=openai` forces every build to this gateway.** Without it the provider is
-  chosen PER PLAN, so an admin or paid account silently gets Anthropic.
+  chosen PER PLAN, so an admin or paid account silently gets Anthropic. **It also decides which
+  credential the boot banner asks for** (2026-12-17): `REQUIRED_VARS` is now the infrastructure
+  five, and the model credential comes from `buildPreflight` — `openai`/`auto` wants the three
+  `LLM_*` variables, `anthropic` wants `ANTHROPIC_API_KEY`, and the driver decides whether
+  `E2B_API_KEY` joins them. Before that the list was fixed, so production was told it was
+  missing a key it never reads while nothing checked the three it does.
 - **`build_outcome.promptCache` is where prompt caching gets observed.** Added 2026-12-06. The
   gateway always read `prompt_tokens_details.cached_tokens` and `MODEL_PRICING` always priced it
   at a tenth, but nothing reported it, so the one lever that makes a 40-round build affordable
@@ -1437,7 +1442,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # tsc --noEmit, src/ and scripts/
-npm test             # ~6,391 cases across 155 suites, costs nothing, needs no credentials
+npm test             # ~6,416 cases across 156 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json
