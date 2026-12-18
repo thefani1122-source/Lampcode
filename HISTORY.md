@@ -10638,3 +10638,45 @@ not one of them: no selector code to write, with `resolved_target` and `precondi
 evidence it did not guess; ambiguity as an answerable STATE rather than a thrown error; and an
 evidence layer where a criterion can only be UPDATED, never declared, after the session starts —
 which is bite 23's *"decide before the evidence exists"* implemented as code.
+
+## 2026-12-18 — a suite that existed, passed, and had never once run
+
+Counting suites to correct `CLAUDE.md`'s `npm test` line turned up a 157th file in
+`scripts/` against 156 names in the chain. The extra one is
+`scripts/vercel-write.test.ts`, committed `655e62c` on **2026-11-04** and referenced by
+**nothing**: not `package.json`, not `.github/workflows/ci.yml`, not another suite. Six weeks.
+
+Run standalone it passes all twelve checks, so nothing was broken — and that is the part worth
+sitting with. Twelve guarantees about the write-approval gate on a tool that can **roll back a
+user's deployment** (the gate is reachable only through approval, the registry is empty without a
+token, `delete_project` is not offered at all, validation speaks before any network call) were
+being counted as covered while no machine had ever evaluated them. A suite that does not run
+reads exactly like a suite that passes. Same disease as a vitest collection failure reporting
+`none`, three days ago, and as a verdict recorded without its evidence (bite 25): the signal and
+its absence are indistinguishable at the place anyone reads them.
+
+Registering the one file would have left the next one to the same single line somebody has to
+remember, so `scripts/test-registration.test.ts` is now the thing that remembers. It asserts
+every `scripts/*.test.ts(x)` is named in the chain, every name in the chain exists on disk,
+nothing is named twice (a duplicate costs its runtime twice and reads as two gates), and the
+chain is still `&&`-joined rather than `;`-joined — that last one because a `;` lets a red suite
+be followed by a green one and the run exits 0, which is the failure mode the suites' own joining
+exists to prevent. Two cases are floors rather than exact counts: **finding nothing at all is the
+cheap way to pass the other four**, and pinning the count would pin HOW and go red on every suite
+added (bite 35, for the tenth time).
+
+**The guard cannot close its own hole**, and the file says so where someone will read it rather
+than claiming more than it has: deleting its own line from the chain would silence it there. So
+CI runs it as a step of its own (`Every suite is registered`) as well as inside `npm test`. The
+workflow's header, while open, said *"`npm test` is 440-odd cases"* — false for months, and now
+it says thousands rather than a number that will rot again.
+
+Four canaries, four reds, each naming the right case: un-register `vercel-write` (1 red, the
+original defect restored and caught), point the chain at a file that does not exist (2 reds — the
+real suite goes unregistered AND the dangling name is reported), name a suite twice (1 red), put a
+`;` at one seam (1 red).
+
+Measured counts for `CLAUDE.md`, which claimed "~6,446 cases across 156 suites": the second full
+gate of the day read **6,737 ✔ / 0 ✘ across 156 suites**, and the chain was 153 suites before
+today's three reporters/host/engine additions — so the "156" in that line was never a reading of
+the chain it described.

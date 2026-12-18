@@ -1248,7 +1248,7 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     reason. Bite 27, fifth or sixth time: when a case will not go red under a canary, suspect the
     case.
 
-## The second surface — Lampcode in a terminal (2026-12-17)
+## The second and third surfaces — a terminal (2026-12-17) and a window (2026-12-18)
 
 The product was a browser-only surface whose build loop reached straight for a
 WebSocket, a Postgres and E2B. It now runs from a terminal on the user's own
@@ -1263,7 +1263,7 @@ callers use. Nothing imports a concrete implementation across a seam.
 | Seam | Interface | Browser implementation | Terminal implementation |
 |---|---|---|---|
 | `src/preview/sandbox-driver.ts` | `SandboxHandle`, 14 members | E2B v2 | `local-driver.ts` |
-| `src/websocket/build-reporter.ts` | `BuildReporter` | `WebSocketServer` | `TerminalReporter` |
+| `src/websocket/build-reporter.ts` | `BuildReporter` | `WebSocketServer` | `TerminalReporter`, and `src/desktop/desktop-reporter.ts` for the window |
 | `src/server/build-store.ts` | `BuildStore`, 17 operations | Drizzle + Postgres | `src/cli/local-build-store.ts` |
 
 **`BuildStore` is the one that mattered most, and the reason is the absent
@@ -1326,7 +1326,9 @@ script passes its entry on the command line, which **overrides**
 Commands today: `lampcode doctor` (toolchain, identity, driver, records,
 configuration, preflight — and it deliberately does **not** create the record
 directory), `lampcode build "<prompt>"`, `lampcode config` (what was resolved
-and from where) and `lampcode session` (the interactive loop). **Bare
+and from where), `lampcode session` (the interactive loop) and `lampcode host`
+(one build at a time over stdin/stdout as JSON lines — what the desktop window
+talks to, not meant to be typed). **Bare
 `lampcode` is `session`, not `help`** — a coding agent you have to pass a
 prompt to on every turn is a different product from one you talk to, and
 `--help`/`-h` still wins over everything. Value flags `--dir`,
@@ -1415,13 +1417,89 @@ out-of-loop accesses — measured 2026-12-17: importing that module costs
 dynamic import and pays that once. Extracting the loop out of the route file
 is the next structural step and has not been taken.
 
-Three more, named so nobody reports the surface as finished: **there is no
-desktop app at all** — no Electron, no Tauri, no installer, so "runs on the
-desktop" today means "runs in a terminal on the desktop". The package has
-**never been published to npm**, and `README.md` is 10 bytes, which is exactly
-what an npm package page would show. And **one real end-to-end terminal build
-has never been run** — it spends the owner's money, so it waits to be asked
-for.
+Two more, named so nobody reports the surface as finished. The package has
+**never been published to npm**, and the root `README.md` is 10 bytes, which is
+exactly what an npm package page would show. And **one real end-to-end build has
+never been run on either new surface** — it spends the owner's money, so it
+waits to be asked for.
+
+**This paragraph used to say "there is no desktop app at all — no Electron, no
+Tauri, no installer". That stopped being true on 2026-12-18**, which is the
+next section.
+
+### The window (2026-12-18)
+
+`desktop/` is an Electron app: its OWN private package, with a committed
+lockfile, no runtime dependencies, no workspace entry and no place in the
+backend's published `files` — because the host runs `npm ci && npm run build`
+and Electron is a ~290 MB download that would land on every deploy. Four cases
+in `scripts/desktop-engine.test.ts` assert exactly that separation.
+
+**The engine runs as a separate PROCESS, and `ELECTRON_RUN_AS_NODE` is why the
+user installs one thing.** Electron ships its own Node — 24.24.0, over the
+22.19.0 floor of bite 13 — so with that variable set `process.execPath` behaves
+as `node` and the window starts `lampcode host` on a runtime it already
+shipped. A desktop app that says "please install Node 22 first" is a terminal
+with extra steps. Three measured reasons for the separate process, all in
+`src/desktop/event-protocol.ts`: Electron pins its own V8 ABI, a crashed build
+must not take down the window that explains the crash, and the contract can be
+driven by `npm test` with no Electron and no display.
+
+**The split is `engine.mjs` versus `main.mjs`, and it is what makes this
+testable at all.** Everything that can be wrong in a way a launch would not show
+— assembling frames across chunk boundaries, resynchronising after an
+unreadable line, refusing a protocol version, finding or honestly failing to
+find the engine — lives in `desktop/engine.mjs`, which imports NOTHING and which
+the backend's own suite drives directly. `main.mjs` is window plumbing.
+
+**The chunk boundary is the defect class here.** `child.stdout` hands over
+whatever arrived, which splits a frame in the middle and joins several into one,
+so a reader that calls `JSON.parse` per `data` event works perfectly until the
+first build whose output fills a pipe buffer — and it cannot be seen by watching
+a running window, because small frames arrive whole.
+
+**The renderer is the LESS trusted side**, because it displays text a language
+model wrote. `contextIsolation` on, `nodeIntegration` off, `sandbox` on, a
+preload exposing a closed list of seven functions, and **nothing in the page ever
+assigns `innerHTML`** — every value goes in through `textContent`, with
+`default-src 'none'` as the second line of defence rather than the first. Every
+command is re-checked in the main process by `sanitiseCommand`, which forwards a
+WHITELIST of fields, and `approved` must be a boolean there as it is in
+`parseShellCommand`: an absent decision is not a grant. `openPreview` takes **no
+argument** — the page cannot name a URL, the main process opens the http(s) one
+the ENGINE reported.
+
+Which of the three `webPreferences` flags actually keeps node out of the page
+was MEASURED, by canarying them one at a time: with `contextIsolation: true` the
+page cannot see `require` even with `sandbox: false` and `nodeIntegration: true`.
+So isolation is what the behavioural smoke pins; the other two cannot be
+observed from inside the page, and the source assertion is the only guard they
+have.
+
+**Closing the window signals rather than kills.** `src/cli/interrupt.ts` handles
+SIGTERM and its first cleanup step stops the sandbox; an E2B sandbox left running
+bills until its own 30-minute idle timeout, so SIGKILL on close would quietly
+cost the user money. A force-kill follows only after a grace period.
+
+**`desktop/smoke.mjs` proves the whole chain in both directions, and spends
+nothing.** It imports the REAL `main.mjs`, so the window, the preload, the IPC
+handlers and the engine spawn are the ones that ship — deliberately no test-only
+hook was added to the app, because an env var in `main.mjs` that auto-starts a
+build would be a backdoor wearing a test's clothes. Measured under Xvfb,
+2026-12-18: **18 of 18 checks, exit 0**, including a `ready` frame from
+`lampcode host` arriving in the page's DOM and an approval travelling down the
+pipe with its answer coming back. No `build` command is ever sent; the return
+channel is proved with an `approve` for a tool call that does not exist, whose
+honest answer — "no approval is waiting for that" — travels the entire path for
+free.
+
+**`npm install` in `desktop/` sometimes skips Electron's download step** rather
+than failing it, which looks exactly like a broken install. The remedy is
+`node node_modules/electron/install.js`, and `desktop/README.md` says so.
+
+**What the window does NOT have: an installer.** There is no electron-builder
+configuration and no packaged artifact, so today it runs from a checkout with
+`npm start`. That is the next step, and it is not taken.
 
 ## What makes this product different — and why it is currently invisible
 
@@ -1480,7 +1558,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # ~6,446 cases across 156 suites, costs nothing, needs no credentials
+npm test             # 7,130 cases across 158 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json
@@ -1488,6 +1566,22 @@ npm run audit-probe  # completion-audit probe set, ~$0.02, no builds
 ```
 
 `npm test` is the free gate and CI runs it on every push along with typecheck and the build.
+
+**Counting it needs both output styles.** Most suites print `✔`/`✘`, a handful print `ok`/`FAIL`,
+and a count of one style alone undercounts by several hundred — which is how that line read
+"~6,446" while the measured total was 7,130. The suite count is the number of
+`tsx scripts/*.test.ts` entries in the chain, not the number of files in `scripts/`: those two
+disagreed for six weeks, see below.
+
+**A new suite in `scripts/` must be ADDED TO THE CHAIN, and `scripts/test-registration.test.ts`
+is what enforces that.** `scripts/vercel-write.test.ts` was written 2026-11-04, passed all twelve
+of its checks, and was named by nothing — not `package.json`, not CI — so twelve guarantees about
+the write-approval gate on a tool that can roll back a user's deployment were carried as evidence
+while never once being measured. **A suite that does not run reads exactly like a suite that
+passes.** The guard asserts every suite file is in the chain, every name in the chain exists,
+nothing is named twice, and the chain is still `&&`-joined. It cannot check its own line, so CI
+runs it as a step of its own as well as inside `npm test`; do not delete one of those two and
+assume the other covers it.
 The eval harness signs itself in from `EVAL_EMAIL` / `EVAL_PASSWORD` /
 `EVAL_SUPABASE_ANON_KEY`; the account must be an admin while `WAITLIST_MODE` is on.
 **Never edit an existing eval task's prompt** — it makes every stored run incomparable.
