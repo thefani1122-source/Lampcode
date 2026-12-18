@@ -20,7 +20,7 @@
  *    something unrelated.
  */
 
-export type Command = "build" | "doctor" | "config" | "session" | "help" | "version";
+export type Command = "build" | "doctor" | "config" | "session" | "host" | "help" | "version";
 
 export interface ParsedArgs {
   readonly command: Command;
@@ -54,6 +54,9 @@ export const USAGE = `lampcode — build an app from a prompt, on this machine o
   lampcode doctor                  check whether this machine can build
   lampcode config                  show which settings are in force, and from where
   lampcode build "<prompt>"        build once from a prompt, then exit
+  lampcode host                    serve one build at a time over stdin/stdout as
+                                   JSON lines — what the desktop window talks to,
+                                   not meant to be typed
   lampcode --help                  this text
   lampcode --version               the version
 
@@ -114,7 +117,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
 
     if (
       command === null &&
-      (arg === "build" || arg === "doctor" || arg === "config" || arg === "session")
+      (arg === "build" || arg === "doctor" || arg === "config" || arg === "session" || arg === "host")
     ) {
       command = arg;
       continue;

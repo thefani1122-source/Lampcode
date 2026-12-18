@@ -38,6 +38,7 @@ import { createLocalBuildStore, localStoreLimitations } from "./local-build-stor
 import { TerminalReporter } from "./terminal-reporter.js";
 import { describeToolchain, probeToolchain } from "./toolchain.js";
 import { parseDriverName, UnknownDriverError } from "../preview/driver-selection.js";
+import type { BuildReporter } from "../websocket/build-reporter.js";
 
 export interface CliIo {
   readonly out: (line: string) => void;
@@ -131,6 +132,35 @@ export async function runCli(argv: readonly string[], io: CliIo = stdio): Promis
 
   if (args.command === "doctor") {
     return doctor({ io, projectDir, storeDir, driverName, config });
+  }
+
+  if (args.command === "host") {
+    const { host } = await import("./host.js");
+    return host(
+      { io, projectDir, storeDir, driverName, config },
+      {
+        readyToBuild,
+        installPieces,
+        registerCleanup,
+        installInterruptHandler,
+        identity: localIdentity,
+        runBuild: async (sessionId, projectId, prompt, userId) => {
+          const { runFastBuild } = await import("../server/routes/build.js");
+          return runFastBuild(sessionId, projectId, prompt, userId, false, true);
+        },
+        // Both approval modules are import-safe — plain Maps and timers, no
+        // config and no transport — but they are reached the same dynamic way
+        // as everything else here, so that printing `--help` pulls nothing.
+        resolveApproval: async (toolCallId, sessionId, approved) => {
+          const { resolveApproval } = await import("../agents/pending-approvals.js");
+          return resolveApproval(toolCallId, sessionId, approved);
+        },
+        resolveAnswer: async (toolCallId, sessionId, answer) => {
+          const { resolveAnswer } = await import("../agents/pending-answers.js");
+          return resolveAnswer(toolCallId, sessionId, answer);
+        },
+      },
+    );
   }
 
   if (args.command === "session") {
@@ -236,14 +266,14 @@ async function readyToBuild(ctx: CommandContext): Promise<number | null> {
  * between turns would mean a window in which the process points at a store
  * that has gone away.
  */
-async function installPieces(
-  ctx: CommandContext & { readonly color: boolean },
-): Promise<{ readonly reporter: TerminalReporter; readonly restore: () => void }> {
+async function installPieces<R extends BuildReporter>(
+  ctx: CommandContext,
+  reporter: R,
+): Promise<{ readonly reporter: R; readonly restore: () => void }> {
   const { installSandboxDriver } = await import("../preview/driver-selection.js");
   const { setBuildStore } = await import("../server/build-store.js");
   const { setBuildReporter } = await import("../websocket/build-reporter.js");
 
-  const reporter = new TerminalReporter({ write: ctx.io.out, color: ctx.color });
   const restoreReporter = setBuildReporter(reporter);
   const restoreStore = setBuildStore(createLocalBuildStore({ root: ctx.storeDir }));
   const installed = await installSandboxDriver(ctx.driverName, "--driver", {
@@ -347,7 +377,7 @@ async function buildInner(
   if (notReady !== null) return notReady;
 
   const identity = localIdentity(ctx.projectDir);
-  const pieces = await installPieces(ctx);
+  const pieces = await installPieces(ctx, new TerminalReporter({ write: ctx.io.out, color: ctx.color }));
 
   try {
     for (const line of describeIdentity(identity)) io.out(line);
@@ -403,7 +433,7 @@ async function session(
   if (notReady !== null) return notReady;
 
   const interrupt = installInterruptHandler({ io, exit: (code) => process.exit(code) });
-  const pieces = await installPieces(ctx);
+  const pieces = await installPieces(ctx, new TerminalReporter({ write: ctx.io.out, color: ctx.color }));
 
   // One identity for the project; one fresh session id per turn.
   const base = localIdentity(ctx.projectDir);
