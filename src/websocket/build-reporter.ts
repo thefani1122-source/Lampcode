@@ -100,6 +100,50 @@ export interface BuildReporter {
   emitPreviewError(sessionId: string, data: { sessionId: string; message: string }): void;
 }
 
+/**
+ * THE EVENT NAME EACH REPORTER METHOD PUTS ON THE WIRE — declared ONCE.
+ *
+ * WHY THIS EXISTS. The names were written out by hand in the socket
+ * implementation and again in `TerminalReporter`, and this file's own header
+ * records what two renderers for one event already cost: the socket side
+ * emitting `build_failed` and `build:error` with different text in them. A
+ * THIRD surface was about to make a third copy, so the strings moved here
+ * before that happened rather than after.
+ *
+ * `Record<NamedReporterMethod, string>` is the point. It is not documentation:
+ * add a method to `BuildReporter` and this object stops compiling until the
+ * method has a name, so the mapping cannot fall behind the interface. A test
+ * cannot give that guarantee — it only runs after someone remembers to write
+ * it.
+ *
+ * `emitToRoom` is deliberately absent and is the one member with no entry: its
+ * event name is an ARGUMENT, chosen by the six callers that use it directly
+ * (`dispatcher.ts`, `tools.ts`, `tools/ask-user.ts`, `tools/self-tools.ts`,
+ * `tools/shell.ts`), so there is no single name to record. `Exclude` says that
+ * in the type rather than leaving a reader to notice the gap.
+ *
+ * These are the names the FRONTEND listens for, so they are a published
+ * contract, not an internal label. Renaming one is a change to the other
+ * repository too.
+ */
+export type NamedReporterMethod = Exclude<keyof BuildReporter, "emitToRoom">;
+
+export const REPORTER_EVENT_NAMES = {
+  thinking: "build:thinking",
+  fileWrite: "build:file_write",
+  fileUpdate: "file_update",
+  agentStart: "agent_start",
+  progress: "progress",
+  phaseComplete: "phase_complete",
+  backendReady: "build:backend_ready",
+  buildComplete: "build:complete",
+  buildFailed: "build_failed",
+  buildCancelled: "build:cancelled",
+  emitPreviewLoading: "build:preview_loading",
+  emitPreviewUrl: "build:preview_url",
+  emitPreviewError: "build:preview_error",
+} as const satisfies Record<NamedReporterMethod, string>;
+
 let activeReporter: BuildReporter | null = null;
 
 /**

@@ -33,6 +33,7 @@
  * from a CLI that has no server, no Redis and no socket.io (bite #9).
  */
 
+import { REPORTER_EVENT_NAMES } from "../websocket/build-reporter.js";
 import type { BuildReporter } from "../websocket/build-reporter.js";
 import type {
   AgentStartEvent,
@@ -336,34 +337,34 @@ export class TerminalReporter implements BuildReporter {
   }
 
   thinking(_sessionId: string, data: { text: string; sessionId: string; internal?: boolean }): void {
-    this.renderEvent("build:thinking", { ...data });
+    this.renderEvent(REPORTER_EVENT_NAMES.thinking, { ...data });
   }
 
   fileWrite(_sessionId: string, data: { path: string; isBackend: boolean; sessionId: string }): void {
-    this.renderEvent("build:file_write", { ...data });
+    this.renderEvent(REPORTER_EVENT_NAMES.fileWrite, { ...data });
   }
 
   fileUpdate(_sessionId: string, event: FileUpdateEvent): void {
-    this.renderEvent("file_update", { ...event });
+    this.renderEvent(REPORTER_EVENT_NAMES.fileUpdate, { ...event });
   }
 
   agentStart(_sessionId: string, event: AgentStartEvent): void {
-    this.renderEvent("agent_start", { ...event });
+    this.renderEvent(REPORTER_EVENT_NAMES.agentStart, { ...event });
   }
 
   progress(_sessionId: string, event: ProgressEvent): void {
-    this.renderEvent("progress", { ...event });
+    this.renderEvent(REPORTER_EVENT_NAMES.progress, { ...event });
   }
 
   phaseComplete(_sessionId: string, event: PhaseCompleteEvent): void {
-    this.renderEvent("phase_complete", { ...event });
+    this.renderEvent(REPORTER_EVENT_NAMES.phaseComplete, { ...event });
   }
 
   backendReady(
     _sessionId: string,
     data: { sessionId: string; files: Record<string, string>; backendFileCount: number; note: string },
   ): void {
-    this.renderEvent("build:backend_ready", { ...data });
+    this.renderEvent(REPORTER_EVENT_NAMES.backendReady, { ...data });
   }
 
   buildComplete(
@@ -379,26 +380,26 @@ export class TerminalReporter implements BuildReporter {
       hint?: string;
     },
   ): void {
-    this.renderEvent("build:complete", { ...data });
+    this.renderEvent(REPORTER_EVENT_NAMES.buildComplete, { ...data });
   }
 
   buildFailed(_sessionId: string, event: BuildFailedEvent): void {
-    this.renderEvent("build_failed", { ...event });
+    this.renderEvent(REPORTER_EVENT_NAMES.buildFailed, { ...event });
   }
 
   buildCancelled(sessionId: string): void {
-    this.renderEvent("build:cancelled", { sessionId });
+    this.renderEvent(REPORTER_EVENT_NAMES.buildCancelled, { sessionId });
   }
 
   emitPreviewLoading(_sessionId: string, data: { sessionId: string; timeoutMs?: number }): void {
-    this.renderEvent("build:preview_loading", { ...data });
+    this.renderEvent(REPORTER_EVENT_NAMES.emitPreviewLoading, { ...data });
   }
 
   emitPreviewUrl(_sessionId: string, data: { sessionId: string; url: string }): void {
-    this.renderEvent("build:preview_url", { ...data });
+    this.renderEvent(REPORTER_EVENT_NAMES.emitPreviewUrl, { ...data });
   }
 
   emitPreviewError(_sessionId: string, data: { sessionId: string; message: string }): void {
-    this.renderEvent("build:preview_error", { ...data });
+    this.renderEvent(REPORTER_EVENT_NAMES.emitPreviewError, { ...data });
   }
 }

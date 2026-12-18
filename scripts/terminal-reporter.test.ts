@@ -14,7 +14,9 @@
  * and assert nothing, so the second direction is asserted too: a quiet event is
  * only quiet if it is NAMED in DELIBERATELY_QUIET.
  */
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { REPORTER_EVENT_NAMES } from "../src/websocket/build-reporter.js";
 import {
   TerminalReporter,
   DELIBERATELY_QUIET,
@@ -161,25 +163,47 @@ ok(
 // The anti-drift case. If the socket side renames an event and this side does
 // not, the two surfaces describe the same build in different words and a
 // replay of one cannot be read beside the other.
-for (const [method, wire] of [
-  ["thinking", "build:thinking"],
-  ["fileWrite", "build:file_write"],
-  ["backendReady", "build:backend_ready"],
-  ["buildComplete", "build:complete"],
-  ["buildCancelled", "build:cancelled"],
-  ["emitPreviewLoading", "build:preview_loading"],
-  ["emitPreviewUrl", "build:preview_url"],
-  ["emitPreviewError", "build:preview_error"],
+// The names themselves are no longer written out here. They come from
+// REPORTER_EVENT_NAMES, which `BuildReporter` makes the compiler check for
+// completeness, so this loop cannot quietly fall behind the interface the way a
+// fourth hand-written copy did. What is left to guard is the SOCKET side, which
+// still spells the names out, and the fact that the terminal side does not.
+ok(
+  "REPORTER_EVENT_NAMES covers every named member (so the loop below is not vacuous)",
+  Object.keys(REPORTER_EVENT_NAMES).length === 13,
+  `${Object.keys(REPORTER_EVENT_NAMES).length} names`,
+);
+for (const method of [
+  "thinking",
+  "fileWrite",
+  "backendReady",
+  "buildComplete",
+  "buildCancelled",
+  "emitPreviewLoading",
+  "emitPreviewUrl",
+  "emitPreviewError",
 ] as const) {
+  const wire = REPORTER_EVENT_NAMES[method];
   ok(
     `socket's ${method}() still emits "${wire}"`,
     new RegExp(`emitToRoom\\(sessionId, "${wire}"`).test(serverCode),
   );
-  ok(
-    `terminal's ${method}() renders "${wire}"`,
-    new RegExp(`renderEvent\\("${wire}"`).test(reporterCode),
-  );
 }
+// And the copy cannot come back: a delegating call that spells a name out is a
+// second source of truth, so there must be none. Every `renderEvent(` call in
+// the delegating methods passes `REPORTER_EVENT_NAMES.x`; the render TABLE still
+// uses the names as object KEYS, which is a different position and is what the
+// socket's `emitToRoom` names are matched against.
+ok(
+  "no delegating call passes a hand-written event name",
+  !/renderEvent\("/.test(reporterCode),
+  reporterCode.match(/renderEvent\("[a-z_:]+"/g)?.join(" ; ") ?? "",
+);
+ok(
+  "the delegating calls do use the constant (so the check above is not vacuous)",
+  (reporterCode.match(/renderEvent\(REPORTER_EVENT_NAMES\./g) ?? []).length === 13,
+  `${(reporterCode.match(/renderEvent\(REPORTER_EVENT_NAMES\./g) ?? []).length} of 13`,
+);
 
 // ── 8. every event the pipeline emits by literal name has a real renderer ──
 // Read out of the source, so a new `emitToRoom(sid, "build:x", …)` added
@@ -254,12 +278,63 @@ for (const [method, wire] of [
 // This file importing the module at all is half the proof; the other half is
 // that it cannot grow a transport dependency later without failing here.
 {
-  const imports = [...reporterCode.matchAll(/^import\s+(type\s+)?/gm)];
+  // This used to read "every import is `import type`", which was a PROXY for
+  // import safety rather than the property itself. The file now takes one value
+  // import — REPORTER_EVENT_NAMES, which exists so three reporters cannot each
+  // spell the event names out — and that proxy would have forced the fourth
+  // copy back. So the rule is now: value imports are allowed only from modules
+  // that are themselves runtime-free, and the proof is behavioural.
+  const VALUE_IMPORT_ALLOWED = ["../websocket/build-reporter.js"];
+  const imports = [...reporterCode.matchAll(/^import\s+(type\s+)?[^;]*?from\s+"([^"]+)"/gm)];
   ok("terminal-reporter.ts has imports (so the next check is not vacuous)", imports.length > 0);
-  ok("every import is `import type`", imports.every((m) => m[1] !== undefined),
-    reporterCode.split("\n").filter((l) => l.startsWith("import")).join(" ; "));
+  const valueImports = imports.filter((m) => m[1] === undefined).map((m) => m[2]!);
+  ok(
+    "every value import is on the allow-list",
+    valueImports.every((spec) => VALUE_IMPORT_ALLOWED.includes(spec) || spec.startsWith("node:")),
+    valueImports.join(" ; "),
+  );
+  // The allowance is only sound while the allowed module is runtime-free, so
+  // that is checked rather than assumed — otherwise the allow-list is the hole.
+  const seamCode = stripComments(readFileSync("src/websocket/build-reporter.ts", "utf8"));
+  const seamImports = [...seamCode.matchAll(/^import\s+(type\s+)?/gm)];
+  ok("the seam module has imports (so the next check is not vacuous)", seamImports.length > 0);
+  ok(
+    "every import in build-reporter.ts is `import type`, so importing it loads no transport",
+    seamImports.every((m) => m[1] !== undefined),
+    seamCode.split("\n").filter((l) => l.startsWith("import")).join(" ; "),
+  );
   ok("it does not import the socket server", !reporterCode.includes("websocket/server.js"));
   ok("it does not import socket.io", !reporterCode.includes("socket.io"));
+
+  // The behavioural half, and the only one that can see a dependency arriving
+  // through a module this file does not name. Bite #9: importing a module that
+  // reaches config or Redis does not fail — it HANGS, because a connection
+  // retries for ever and holds the event loop open. So a child process imports
+  // the reporter and must exit on its own, under a deadline. A hang here reads
+  // as a failure rather than as a suite that never finishes.
+  {
+    const probe =
+      "import('./src/cli/terminal-reporter.ts').then(() => { console.log('imported'); });";
+    let out = "";
+    let threw = "";
+    try {
+      out = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", probe], {
+        cwd: process.cwd(),
+        encoding: "utf8",
+        timeout: 20_000,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (err) {
+      threw = (err as { signal?: string; message?: string }).signal === "SIGTERM"
+        ? "the import did not exit within 20s — something it loads is holding the event loop open"
+        : String((err as { message?: string }).message).slice(0, 200);
+    }
+    ok(
+      "importing terminal-reporter.ts in a fresh process exits on its own",
+      threw === "" && out.includes("imported"),
+      threw || out.trim(),
+    );
+  }
 }
 
 // ── 13. the receipt: a skip is never rendered as a tick ─────────────────
