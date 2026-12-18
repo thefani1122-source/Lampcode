@@ -157,7 +157,7 @@ ok(
 
 // ── the wiring, asserted against source ──────────────────────────────────────
 // Comments are stripped LINE BY LINE (bite 27): the usual block-comment regex
-// eats most of build.ts, because prompt text in string literals carries `/*`
+// eats most of run-fast-build.ts, because prompt text in string literals carries `/*`
 // inside glob patterns and pairs with a `*/` thousands of lines later.
 const stripComments = (src: string): string =>
   src
@@ -180,9 +180,9 @@ const dispatchSrc = stripComments(dispatchRaw)
 // file survives: the runaway failure eats everything between a `/*` inside a
 // string literal and the next `*/`, which is exactly what this would lose.
 ok(
-  'stripping build.ts removed comments and kept the code at the end of it',
+  'stripping run-fast-build.ts removed comments and kept the code at the end of it',
   buildSrc.length < buildRaw.length
-  && buildSrc.includes('Persistent project memory rule saved')
+  && buildSrc.includes('runningSessions.delete(sessionId)')
   && buildSrc.length > buildRaw.length * 0.4,
 )
 ok(

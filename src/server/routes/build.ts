@@ -13,7 +13,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { and, eq, desc, inArray } from "drizzle-orm";
 import { readFile, rm } from "fs/promises";
-import { join, resolve } from "path";
+import { join } from "path";
 import { db } from "../../db/client.js";
 import { projects, buildSessions, agentTasks } from "../../db/schema.js";
 import { requireAuth } from "../../auth/middleware.js";
