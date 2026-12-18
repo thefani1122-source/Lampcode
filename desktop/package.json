@@ -1,0 +1,16 @@
+{
+  "name": "lampcode-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The Lampcode window. Runs the same build engine as the terminal, over a pipe.",
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "start": "electron .",
+    "start:headless": "xvfb-run -a electron . --no-sandbox",
+    "smoke": "node smoke.mjs"
+  },
+  "devDependencies": {
+    "electron": "45.8.2"
+  }
+}
