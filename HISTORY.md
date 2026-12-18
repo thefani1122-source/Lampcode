@@ -10069,3 +10069,55 @@ reds. Drop the preflight loop → **7 reds**. Print the name without the reason 
 1 red. Let the bad-driver throw escape → 1 red. Turn the warning into a throw →
 **5 reds**, which is the half that matters: the cheap way to pass "it names the
 right variable" is to make the banner fatal.
+
+## Addendum, same day — three places still named tools that were deleted
+
+`check_page`, `check_types` and `run_tests` stopped being tools on 2026-12-09.
+The gates did not stop existing — they run server-side and `build_outcome` is
+unchanged — but three places went on naming the tools, and one of them was a
+correctness hazard rather than a wording one.
+
+**The prompt label and the allow-list were the same three strings, 690 lines
+apart.** `src/verify/completion-audit.ts:768` built the auditor's prompt with
+the literals `check_page:`, `check_types:` and `run_tests:`, and `GATE_EVIDENCE`
+at line 77 — the set deciding whether a criterion that cites a gate counts as
+evidence — matched those same literals. Correct, and correct by accident: the
+day either side is renamed, every gate-cited criterion silently becomes
+`unverified` with the note "which is not in this project", which is a false
+claim about the build. Both now read `GATE_CITATIONS`, a single exported
+constant, and the allow-list is `new Set(Object.values(GATE_CITATIONS))`, so a
+rename carries both sides or neither. The names themselves changed to what the
+gates ASK rather than what the tools were called — `page-render-gate`,
+`type-check-gate`, `test-gate` — because naming a deleted tool in a prompt is
+bite 4 pointed at the model.
+
+**The Brain said something false, not merely stale.**
+`src/brain/snapshot.ts:320-322` showed the three tool names in three labels of a
+document the owner reads, and the paragraph under them read *"`never` above
+means the model did not call that gate at all"*. That is a stated fact about
+three gates the model cannot call. `never` means no verdict was recorded —
+the check produced no reading — which is a different and worse thing than
+reading one and failing, and the sentence now says so, with the date and the
+reason. `src/server/routes/build.ts:~2390`'s comment at the
+`"never"`/`"unavailable"` site carried the same claim and was corrected with it.
+
+**One existing case was pinned to the bug.** `"parseVerdicts: a gate name is
+acceptable evidence"` passed `"run_tests"` and would have gone red the moment
+either side was renamed — the fifth case this month pinning HOW instead of WHAT
+(bite 35). It loops over `Object.values(GATE_CITATIONS)` now, with a second loop
+asserting each deleted name is NOT accepted, so the suite covers both
+directions.
+
+The Brain cases assert the gate lines and their verdicts are PRESENT before
+asserting the deleted names are gone, because the cheap way to pass a negative
+is to delete the section — and a reader who sees no gate section takes the build
+for ungated rather than unmeasured.
+
+**Canaries: six, five red where expected and one green by design.** Putting
+`check_page` back in a Brain label → 2 reds. Restoring the old `never` sentence
+→ 1 red. Hard-coding `run_tests` in the prompt again → 2 reds. Hard-coding the
+allow-list instead of deriving it → 1 red. Deleting a gate line → 2 reds, from
+the anti-vacuity case and from the stale-verdict case beside it. And renaming
+one `GATE_CITATIONS` value → **144 green, 0 red**, which is the point: the
+rename carried the prompt label and the allow-list together, which is exactly
+what the derivation exists to guarantee.
