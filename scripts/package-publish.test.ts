@@ -180,13 +180,15 @@ async function main(): Promise<void> {
   // ── The packer, driven ────────────────────────────────────────────────────
 
   let packed: string[] | null = null;
+  let packedUnpackedBytes: number | null = null;
   try {
     const { stdout } = await run("npm", ["pack", "--dry-run", "--json"], {
       cwd: process.cwd(),
       maxBuffer: 16 * 1024 * 1024,
     });
-    const parsed = JSON.parse(stdout) as Array<{ files?: Array<{ path: string }> }>;
+    const parsed = JSON.parse(stdout) as Array<{ files?: Array<{ path: string }> ; unpackedSize?: number }>;
     packed = (parsed[0]?.files ?? []).map((f) => f.path);
+    packedUnpackedBytes = parsed[0]?.unpackedSize ?? null;
   } catch (err) {
     // Reported, not swallowed. If npm cannot be driven here the exclusions are
     // unverified, and that must be visible rather than look like a pass.
@@ -212,11 +214,29 @@ async function main(): Promise<void> {
       !packed.some((p) => p === ".env" || p.startsWith(".env.")),
       packed.filter((p) => p.startsWith(".env")).join(", "),
     );
+    // SIZE and CONTENTS, not a file count. The count was `< 100` and went red
+    // on 2026-12-18 at 164 files — correctly measuring something that had
+    // changed and wrongly calling it a defect. Making the tool registry lazy
+    // turned 48 static handler imports into 48 dynamic ones, so tsup
+    // code-splits each into its own chunk, and `npm run build` is TWO passes
+    // (server entry, CLI entry) that each emit their own copy: ~96 extra files
+    // for the same code. The packed tarball went 988 kB → 905 kB in the
+    // process, which is the tell that the count was never the thing worth
+    // protecting. Bite 35 again: the count is HOW the bundler split the code,
+    // the download size and what is in it is WHAT this case is for.
     ok(
       "the tarball is a tool-sized download, not a repository",
-      packed.length < 100,
-      `${packed.length} files`,
+      packedUnpackedBytes !== null && packedUnpackedBytes < 12 * 1024 * 1024,
+      `${packedUnpackedBytes === null ? "size not reported" : (packedUnpackedBytes / 1024 / 1024).toFixed(1) + " MB"} unpacked, ${packed.length} files`,
     );
+    // And every one of those files has to be something a tool ships. A count
+    // cannot tell a hashed chunk from a committed fixture; this can.
+    {
+      const stray = packed.filter(
+        (f) => !f.startsWith("dist/") && !["package.json", "README.md", "LICENSE"].includes(f),
+      );
+      ok("and everything in it is dist/, the manifest or the readme", stray.length === 0, stray.slice(0, 6).join(", "));
+    }
 
     // The inclusion half needs a built tree, which CI does not have at this
     // point in its order (typecheck → test → build).
