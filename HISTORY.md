@@ -10959,3 +10959,24 @@ scan.
 
 Final gate: **7,238 checks across 161 suites, 0 failures, exit 0**; three
 typecheck projects clean.
+
+## 2026-12-19 — the npm name is taken, and the install instruction nobody could have run
+
+Checked while answering a question about installers: `npm view lampcode` returns
+**version 1.2.4**, *"A CLI coding assistant powered by OpenRouter API"*,
+maintainer `applelamps`. Our manifest declares `"name": "lampcode"` with
+`"bin": { "lampcode": "dist/bin.js" }`.
+
+So `npm publish` would have been refused. The worse half is that the obvious
+instruction — `npm i -g lampcode` — installs **someone else's CLI** and puts
+their `lampcode` on the user's PATH. `scripts/package-publish.test.ts` proves
+the tarball is correct (20 files, 988 kB, `bin` and `main` under a `files`
+entry), which is exactly the kind of green that reads as "ready to ship": it
+checks what goes IN the package and could never check whether the name is
+free.
+
+Nothing renamed. Which published name to take — a scope such as
+`@lampcode/cli`, needing an npm organization, or a different name such as
+`lampcode-cli` — is the owner's decision, and picking one here would put it in
+a manifest, a binary name, every doc and the desktop stage's
+`name === "lampcode"` lookup before anyone agreed to it.

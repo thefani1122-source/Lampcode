@@ -1445,6 +1445,17 @@ exactly what an npm package page would show. And **one real end-to-end build has
 never been run on either new surface** — it spends the owner's money, so it
 waits to be asked for.
 
+**And the name `lampcode` is ALREADY TAKEN on npm** — checked 2026-12-19:
+version 1.2.4, *"A CLI coding assistant powered by OpenRouter API"*, maintainer
+`applelamps`. Two consequences, and the second is the one that matters.
+`npm publish` from this manifest would be refused outright. But before that:
+anyone told to run `npm i -g lampcode` today installs **a different product**,
+and the `lampcode` binary on their PATH is someone else's CLI. So the install
+instruction cannot be written until the published name is decided — a scope
+(`@lampcode/cli`, which also needs an npm organization) or a different name
+(`lampcode-cli`). That is a naming decision for the owner, not something to
+pick while writing a README. `package.json`'s `name` is unchanged until then.
+
 **This paragraph used to say "there is no desktop app at all — no Electron, no
 Tauri, no installer". That stopped being true on 2026-12-18**, which is the
 next section.
