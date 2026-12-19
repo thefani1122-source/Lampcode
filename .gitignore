@@ -25,3 +25,10 @@ scripts/audit-probe/fixture/probe-results.json
 # reproducible from a commit without running the stage, which is the point.
 desktop/engine-runtime/
 desktop/release/
+
+# Test-run logs. `npm test > gate7.log 2>&1` is the documented way to keep the
+# exit code (a pipe to `tail` returns tail's status), so these get written on
+# every verification pass — but a run's output is evidence for one commit, not
+# source. gate5.log and gate6.log were committed by an `git add -A` and are
+# removed here; the numbers from them live in the commit messages and HISTORY.
+*.log
