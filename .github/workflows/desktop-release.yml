@@ -141,10 +141,10 @@ jobs:
             \( -name '*.AppImage' -o -name '*.deb' -o -name '*.dmg' -o -name '*.exe' \) \
             -exec ls -lh {} + || { echo "no installer file in release/"; exit 1; }
 
-      - run: npm publish
       - uses: actions/upload-artifact@v4
         with:
           name: lampcode-desktop-${{ matrix.key }}
+          if-no-files-found: error
           retention-days: 14
           path: |
             desktop/release/*.AppImage
