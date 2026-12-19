@@ -10826,3 +10826,136 @@ signing and no notarisation** — an unsigned `.dmg` is refused by Gatekeeper an
 warns through SmartScreen, and fixing that needs an Apple Developer ID and a Windows certificate,
 neither of which a container can supply. Neither is a thing to discover on a release day, so both
 are named here and in `desktop/README.md` rather than left to be found.
+
+## 2026-12-18 — the tool registry stopped loading 48 handlers at import, and the build loop stopped being an HTTP route
+
+Two structural changes, one investigation, and a prediction in `CLAUDE.md` that
+turned out to be wrong — which is the part worth keeping.
+
+### The measurement that corrected the task
+
+The task as written said extracting `runFastBuild` out of
+`src/server/routes/build.ts` would take `db` off the CLI's startup path and
+save the **1,646 ms** `CLAUDE.md` attributed to importing that route. Measured
+first, module by module, warm, each in its own `tsx` process:
+
+| module | before |
+|---|---|
+| `server/routes/build.ts` | ~1,540 ms |
+| `agents/dispatcher.ts` | ~1,385 ms |
+| `agents/tools.ts` | ~1,230 ms |
+| `agents/tools/registry.ts` | ~1,150 ms |
+| `agents/unfinished-gates.ts` | 617 ms |
+| `typescript` alone | **637 ms** |
+| `db/client.ts` | ~290 ms |
+| `hono` alone | ~57 ms |
+
+**The premise was false.** `db` is on the loop's own path whatever file the
+loop sits in: `agents/dispatcher.ts:56` reaches `context/engineering-memory.ts`,
+which imports `db`, and seven tool handlers (`load-skill`, `list-skills`,
+`self-tools`, `install-plugin-from-github`, `load-plugin-capability`,
+`list-plugins`, `install-skill-from-github`) import `db/client.js` directly. So
+no amount of moving code between those two files takes it off. Reported before
+touching anything, and the work was approved on the corrected reasoning.
+
+`causalloom` (the owner's code-understanding tool) was run on the second half —
+`impact --symbol REGISTRY --depth 3` — and independently returned the same
+blast radius a grep had: five importers, `src/agents/tools.ts` plus four
+suites.
+
+### The lazy registry
+
+`src/agents/tools/registry.ts` held 48 eager `import { xHandler }` lines, so
+importing the registry imported every handler — `write-files` 1,102 ms,
+`review-code` 1,036 ms, `find-dead-code` 1,011 ms and so on — whether or not a
+build ever called them. It is now a `Map<string, ToolHandlerLoader>` of
+`async () => (await import("./x.js")).xHandler`, with `loadToolHandler`
+memoising the resolved function.
+
+| module | before → after |
+|---|---|
+| `agents/tools/registry.ts` | 1,150 → **~70 ms** (16x) |
+| `agents/tools.ts` | 1,230 → **~370 ms** |
+| `agents/dispatcher.ts` | 1,385 → ~1,400 ms (unchanged — `typescript` via `unfinished-gates`) |
+
+Three details that are not cosmetic. **Registration is checked before the
+module is imported**, so a sandbox-less call to a sandbox tool is still refused
+without paying for an import it will not use. **A loader that returns a
+non-function throws**, naming the tool and `registry.ts`, because the
+alternative is a wiring fault reported to the model as a bad tool call. And the
+`new Map([["name", loader], …])` **literal shape is load-bearing**:
+`scripts/mcp-tools.test.ts` parses this initializer with the TypeScript AST and
+four other suites call `REGISTRY.has()`, so the comment above it says so.
+
+Six suites were moved off text pins onto the map itself
+(`[...REGISTRY.keys()]`, `REGISTRY.has(...)`), because they matched
+`["name", xHandler]` — a spelling the file no longer contains.
+
+### The extraction
+
+`runFastBuild` and its helpers were 5,599 of the route file's 7,259 lines. They
+are now `src/build/run-fast-build.ts`; the route file is 715 lines;
+`src/build/cancel-registry.ts` (26 lines) holds `cancelledSessions` and
+`runningSessions`, which the HTTP cancel route and the loop both need and
+neither owns.
+
+Measured after, median of five warm readings: route **1,293 ms**, loop
+**1,339 ms**, cancel registry ~1 ms. **So this is not a performance fix**, and
+`CLAUDE.md` used to imply it would be one. What it buys is that a terminal no
+longer imports Hono, `requireAuth` and a route's request schemas in order to
+build.
+
+Seven imports rode across and are used by nothing in the loop: `Hono` and `z`,
+whose only occurrences in 6,528 lines are the words "new Hono()" and "Zod
+validation" inside prompt TEXT telling the model to write a router, plus
+`Anthropic`, `ANSWER_TIMEOUT_MS`, `and`, `isNotNull` and `projects`.
+`noUnusedLocals` is not set in `tsconfig.json`, so `tsc` said nothing — and an
+unused ESM import is still LOADED. `tsc --noEmit --noUnusedLocals` is what
+found them; it still reports `codeCutReverted` at run-fast-build.ts:3866, which
+predates the move and was left alone.
+
+### What the gate caught that nothing else would have
+
+**44 suites in `scripts/` read the route file as TEXT.** Repointing them at the
+module that now holds the loop was mechanical; the interesting failures were
+the four cases that had pinned the LOCATION rather than the property, and each
+one is bite 35 again:
+
+* `test-failure.test.ts` and `entry-point-injection.test.ts` proved their
+  comment stripper had not eaten the file by looking for code at the very END
+  of it — and the string they looked for, `"Persistent project memory rule
+  saved"`, stayed with the route. Re-anchored on the loop's own last statement,
+  `runningSessions.delete(sessionId)`.
+* `build-reporter.test.ts` asserted `from "../../websocket/build-reporter.js"`.
+  The relative depth changed the day the file moved out of `src/server/routes/`.
+  It names the module now, not the prefix.
+* `cli-interrupt.test.ts` required every `registerCleanup` call to follow the
+  import that pulls `e2b-service` into the graph (importing it cold hangs, bite
+  9) — and matched that import by its old path. Same fix, and its own comment
+  was already about bite 35, which is the measure of how easy this is to repeat.
+* `lifecycle.test.ts` held one case about the files ENDPOINT among 75 about the
+  loop. The endpoint stayed in the router, so that case reads the router.
+
+`scripts/eval/browser-evidence.test.ts` was deliberately NOT repointed: its
+assertions are about the eval-journey and eval-screenshot endpoints, which
+stayed.
+
+`scripts/test-registration.test.ts` caught the new suite not being in the chain
+— its third live catch in three days.
+
+### Canaries
+
+`scripts/tool-registry-lazy.test.ts` (29 checks) and
+`scripts/build-loop-module.test.ts` (17 checks) were each canaried. Two
+registry canaries produced **zero** reds first time and both were holes in the
+cases, not in the code: one patch emitted invalid TypeScript so the suite
+CRASHED instead of going red while the runner counted only `✘` (the runner now
+reports exit code, red count AND crash markers), and the memoisation case
+asserted `handler === again`, which **Node's own ESM module cache guarantees
+whether or not `loadToolHandler` memoises** — a vacuous case, rewritten to
+count loader invocations against a probe entry. The ten boundary canaries were
+red first time, including one that proved the vacuity floor under the importer
+scan.
+
+Final gate: **7,238 checks across 161 suites, 0 failures, exit 0**; three
+typecheck projects clean.

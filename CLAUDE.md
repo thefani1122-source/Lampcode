@@ -66,7 +66,7 @@ recent one. If history is wanted, that is a table with a migration, not another 
 ## How a build runs
 
 ```
-prompt → build.ts:runFastBuild()      orchestration, gates, repair loops
+prompt → run-fast-build.ts:runFastBuild()   orchestration, gates, repair loops
        → prompt-builder.ts            system prompt + conditional skills
        → dispatcher.ts → modal-gateway.ts   (OpenAI-compatible; name is historical)
                          ├─ /v1/chat/completions   (its own body)
@@ -121,7 +121,7 @@ had no reader left). The planner planned BLIND — before a single file had been
 failed planner made a GOOD build `partial`, because `planningUnverified` was a term in
 `buildIncomplete`. The model plans in its own reasoning inside the loop now, with
 `note_finding` to keep a conclusion that would otherwise be compacted away. The notes at the
-top of `src/agents/build-planner.ts` and inside `src/server/routes/build.ts` hold the full
+top of `src/agents/build-planner.ts` and inside `src/build/run-fast-build.ts` hold the full
 reasoning; `BuildPlan` stays in `schema.ts` and `plan/ready` in `outcome-projection.ts` so
 older rows still read back.
 
@@ -1410,12 +1410,34 @@ version made `lampcode build` exit 1 in exactly the directory the product is
 for, which the built-CLI smoke found and no unit case could, because two cases
 in `cli.test.ts` were themselves pinned to the bug (bite 35, again).
 
-**What is NOT done.** The build loop is still inside
-`src/server/routes/build.ts`, which imports `db` at line 14 for its 18
-out-of-loop accesses — measured 2026-12-17: importing that module costs
-**1,646 ms** and exits cleanly, so the CLI reaches `runFastBuild` through a
-dynamic import and pays that once. Extracting the loop out of the route file
-is the next structural step and has not been taken.
+**The build loop is no longer inside an HTTP route, and this paragraph used to
+say that extracting it "has not been taken".** It was taken on 2026-12-18.
+`runFastBuild` is `src/build/run-fast-build.ts`; `src/server/routes/build.ts`
+went from 7,259 lines to 715 and is a router again; and
+`src/build/cancel-registry.ts` holds `cancelledSessions` and `runningSessions`,
+which the cancel route and the loop both need and neither owns — in either
+file, one of them would have to import the other.
+
+**And the payoff this file predicted was WRONG, which is the more useful half.**
+It claimed the route's `db` import costs the CLI **1,646 ms**. Measured per
+module under `tsx`, 2026-12-18: `db` is on the loop's own path regardless —
+`agents/dispatcher.ts` reaches `context/engineering-memory.ts`, which imports
+it, and seven tool handlers import `db/client.js` directly. Median of five warm
+readings: the route module 1,369 → 1,293 ms, the loop itself 1,339 ms, the
+cancel registry ~1 ms. So the gain is **layering, not milliseconds**: a
+terminal no longer imports Hono, `requireAuth` and a route's request schemas in
+order to build. `scripts/build-loop-module.test.ts` (17 checks) pins the import
+edges, matching dynamic imports too, because a dynamic import is exactly how
+the CLI used to reach the route.
+
+**What is NOT done, measured and named rather than skipped.** `typescript`
+costs **637 ms** and is still on the startup path through
+`agents/unfinished-gates.ts`, which imports `findWiringGaps`/`findDeadCode` at
+lines 361–362 for `deterministicObjection`. Making that async would break four
+synchronous calls in `scripts/analysis-scope.test.ts` and contradict the
+documented "runs synchronously" comment, so the clean form is to split the
+compiler-dependent half into its own module the dispatcher imports
+dynamically — not done.
 
 Two more, named so nobody reports the surface as finished. The package has
 **never been published to npm**, and the root `README.md` is 10 bytes, which is
@@ -1598,7 +1620,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 7,181 cases across 159 suites, costs nothing, needs no credentials
+npm test             # 7,238 cases across 161 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

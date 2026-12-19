@@ -193,9 +193,9 @@ ok(
   && e2bSrc.includes('"[e2b] preview screenshot failed"'),
 )
 ok(
-  'stripping build.ts kept the code at the end of it',
+  'stripping run-fast-build.ts kept the code at the end of it',
   buildSrc.length < buildRaw.length
-  && buildSrc.includes('Persistent project memory rule saved'),
+  && buildSrc.includes('runningSessions.delete(sessionId)'),
 )
 
 // ── source: the injection and its dead template copy are gone ───────────────

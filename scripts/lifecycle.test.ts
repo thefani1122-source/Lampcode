@@ -27,6 +27,9 @@
 import { readFileSync } from "node:fs";
 
 const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
+// The HTTP surface, which stayed behind when the loop was lifted out of it on
+// 2026-12-18. One case below is about an ENDPOINT, so it reads this, not the loop.
+const route = readFileSync(new URL("../src/server/routes/build.ts", import.meta.url), "utf8");
 
 /**
  * The same source with its comments removed, for the assertions that must be
@@ -239,7 +242,7 @@ check(
 );
 check(
   "the files endpoint returns it, which is what the frontend polls for",
-  /return c\.json\(\{[\s\S]{0,600}previewUrl: session\.previewUrl/.test(build),
+  /return c\.json\(\{[\s\S]{0,600}previewUrl: session\.previewUrl/.test(route),
 );
 // The bug in one line: every write to this column set it to null.
 // Thirteenth of the month (bite #35) — `previewUrl: url` left build.ts for the

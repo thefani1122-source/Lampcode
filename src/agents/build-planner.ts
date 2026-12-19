@@ -129,8 +129,9 @@ const PLAN_COST_CEILING_USD = 0.25;
  *
  * The owner's instruction is that the MODEL should plan and that a separate
  * planning system was never asked for. The full reasoning, including the three
- * measured problems with it, is in the long note in `src/server/routes/build.ts`
- * where the pass used to run. The short version: it planned blind, before any
+ * measured problems with it, is in the long note in `src/build/run-fast-build.ts`
+ * where the pass used to run (it was in `src/server/routes/build.ts` until the
+ * loop was lifted out of the HTTP route on 2026-12-18). The short version: it planned blind, before any
  * file had been read; a planner returning unparsable JSON could mark a build
  * that rendered, compiled and passed its tests as incomplete; and the planning
  * that actually helps is the model's own, done with the files in front of it,

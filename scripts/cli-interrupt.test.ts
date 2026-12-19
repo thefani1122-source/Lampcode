@@ -354,8 +354,12 @@ async function main(): Promise<void> {
     // bite #35's "a case that pins HOW instead of WHAT", again.
     //
     // What actually has to hold: in EVERY function that registers cleanup, the
-    // registration happens after the build route has been imported, because
-    // that import is what pulls e2b-service into the graph. Importing it cold
+    // registration happens after the build LOOP has been imported, because
+    // that import is what pulls e2b-service into the graph. (Until 2026-12-18
+    // the loop was inside `src/server/routes/build.js` and this matched that
+    // path; the module moved, so the pattern names the module and not the
+    // relative depth — pinning the prefix is the same bite 35 this comment is
+    // already about.) Importing it cold
     // hangs (bite #9), so a cleanup that imports it first is a cleanup that
     // hangs — worse than none. Checked per call site, so a third one cannot be
     // added in the wrong order.
@@ -373,9 +377,9 @@ async function main(): Promise<void> {
       );
       const before = src.slice(fnStart, at);
       ok(
-        `the registration at ${at} happens after the build route is imported in the same function`,
-        before.includes('import("../server/routes/build.js")'),
-        `no route import between the function start (${fnStart}) and the call`,
+        `the registration at ${at} happens after the build loop is imported in the same function`,
+        /import\("[^"]*build\/run-fast-build\.js"\)/.test(before),
+        `no loop import between the function start (${fnStart}) and the call`,
       );
     }
 

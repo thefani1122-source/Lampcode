@@ -207,9 +207,13 @@ ok(
   /function ws\(\): BuildReporter \| null \{\s*return buildReporter\(\);\s*\}/.test(buildCode),
 );
 ok(
-  "build.ts imports the registry, not the socket server",
-  buildCode.includes('from "../../websocket/build-reporter.js"') &&
-    !buildCode.includes('from "../../websocket/server.js"'),
+  // The MODULE, not the relative depth. `../../websocket/...` became
+  // `../websocket/...` the day the loop moved out of `src/server/routes/`, and
+  // a case pinned to the prefix went red on a change that kept every property
+  // it protects — bite 35, which this project has now paid for a dozen times.
+  "the loop imports the registry, not the socket server",
+  /from "[^"]*websocket\/build-reporter\.js"/.test(buildCode) &&
+    !/from "[^"]*websocket\/server\.js"/.test(buildCode),
 );
 const optionalCalls = (buildCode.match(/server\?\./g) ?? []).length;
 ok(
