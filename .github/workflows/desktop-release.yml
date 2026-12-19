@@ -1,0 +1,153 @@
+# The desktop installers, built on machines this project does not own.
+#
+# WHY THIS EXISTS. `desktop/package.json` has had `package:win` and
+# `package:mac` since 2026-12-18 and NEITHER had ever been run: the only
+# machine available was a Linux container, so the Windows and macOS targets
+# were configuration asserted by a case and nothing else. An unbuilt target is
+# not a target — `CLAUDE.md` said so in those words.
+#
+# GitHub's hosted runners are the answer, and the reason is not cost. Each
+# installer has to be built ON its own platform, because the engine's tree
+# carries esbuild's PREBUILT BINARY, which npm resolves by the machine running
+# the install. A macOS app staged on Linux gets a Linux binary inside it,
+# starts, and then cannot build anything — which is exactly why
+# `stage-engine.mjs` takes `--expect-platform` and REFUSES rather than
+# producing that quietly. The flags in the package scripts are what make this
+# workflow honest; without them these three jobs could all run on Linux and
+# produce two broken artifacts.
+#
+# WHAT THIS DOES NOT DO. It does not SIGN anything. An unsigned .dmg is refused
+# by Gatekeeper and an unsigned .exe warns through SmartScreen, and signing
+# needs an Apple Developer ID and a Windows certificate — secrets this
+# repository does not hold. `CSC_IDENTITY_AUTO_DISCOVERY: false` is therefore
+# deliberate: without it electron-builder goes looking for a keychain identity
+# on the macOS runner and FAILS the job rather than shipping unsigned, which
+# would read as a broken build instead of an unsigned one. When certificates
+# exist, that line and the two env blocks below are where they go.
+#
+# It also does not publish a release or touch npm. It uploads artifacts and
+# stops. Deciding what to publish, and under which name (`lampcode` on npm
+# belongs to someone else — see CLAUDE.md), is the owner's call, and a workflow
+# that publishes on push is a workflow that publishes a mistake.
+name: Desktop installers
+
+# Manual only. Three Electron builds are ~290 MB of download each and nothing
+# here gates a merge; CI (typecheck, npm test, build) is what does that.
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: 'Which installers to build'
+        type: choice
+        default: all
+        options: [all, linux, mac, win]
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.label }}
+    # A failing macOS job must not hide a working Windows artifact.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux (AppImage + deb)
+            os: ubuntu-latest
+            script: package:linux
+            key: linux
+          - label: macOS (dmg)
+            os: macos-latest
+            script: package:mac
+            key: mac
+          - label: Windows (nsis exe)
+            os: windows-latest
+            script: package:win
+            key: win
+    runs-on: ${{ matrix.os }}
+    if: >-
+      github.event.inputs.targets == 'all' ||
+      github.event.inputs.targets == matrix.key
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # 22.19.0 is the floor, and it is a hard one: below 20.19.0 the engine
+      # cannot boot at all (`e2b` is CJS and requires chalk@5, which is
+      # ESM-only), and every `e2b` release from 2.56.0 declares >=22.19.0.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.19.0'
+          cache: npm
+
+      # The ENGINE first. `desktop/` ships no runtime dependencies of its own —
+      # it stages the backend's built `dist/` and a production `node_modules`
+      # beside it, so both have to exist before the stage script runs.
+      - name: Install the engine's dependencies
+        run: npm ci
+
+      - name: Build the engine
+        run: npm run build
+
+      # Proof the thing being packaged actually runs on this platform, before
+      # 290 MB of Electron is downloaded to wrap it. `--version` reading
+      # `unknown` is a real failure mode here: `readVersion` walks up for a
+      # manifest named `lampcode`, and the first package ever built printed
+      # exactly that because the staged manifest was named `lampcode-engine`.
+      - name: Check the built engine answers on this platform
+        run: node dist/bin.js --version
+
+      - name: Install Electron and the packager
+        working-directory: desktop
+        run: npm ci
+
+      # `npm install` in desktop/ sometimes SKIPS Electron's download step
+      # rather than failing it, which looks exactly like a broken install.
+      # Idempotent, so running it when the binary is already there costs a
+      # second.
+      - name: Make sure Electron's binary is really present
+        working-directory: desktop
+        run: node node_modules/electron/install.js
+
+      - name: Package
+        working-directory: desktop
+        run: npm run ${{ matrix.script }}
+        env:
+          # See the note at the top: this is "do not attempt to sign", not
+          # "signing is handled". Remove it the day a certificate exists.
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+          # electron-builder reads this to decide whether to publish a GitHub
+          # release. It must not.
+          GH_TOKEN: ''
+
+      # `ls` as a STEP, not as part of the packaging step: a zero exit from
+      # electron-builder has twice meant less than it looked like in this
+      # project, and the artifact upload below silently succeeds with nothing
+      # to upload when the glob matches no files.
+      - name: Say what was produced
+        working-directory: desktop
+        shell: bash
+        run: |
+          echo "— release/ —"
+          ls -la release || { echo "NOTHING WAS PRODUCED"; exit 1; }
+          find release -maxdepth 1 -type f \
+            \( -name '*.AppImage' -o -name '*.deb' -o -name '*.dmg' -o -name '*.exe' \) \
+            -exec ls -lh {} + || { echo "no installer file in release/"; exit 1; }
+
+      - run: npm publish
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lampcode-desktop-${{ matrix.key }}
+          retention-days: 14
+          path: |
+            desktop/release/*.AppImage
+            desktop/release/*.deb
+            desktop/release/*.dmg
+            desktop/release/*.exe

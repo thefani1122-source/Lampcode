@@ -333,6 +333,56 @@ for (const dir of ["desktop/engine-runtime/", "desktop/release/"]) {
   ok(`${dir} is gitignored`, ignore.split("\n").some((l) => l.trim() === dir));
 }
 
+// ---------------------------------------------------------------------------
+// 8. Each installer is built ON its own platform.
+//
+//    The engine's tree carries esbuild's PREBUILT BINARY, which npm resolves
+//    from the machine running the install — so a macOS app staged on Linux
+//    starts and then cannot build anything. `stage-engine.mjs` refuses that via
+//    `--expect-platform`, and these cases are the other half: that the workflow
+//    actually pairs each target with a runner of its own kind, rather than
+//    quietly running all three on ubuntu where two would then REFUSE.
+//
+//    The Windows and macOS targets had never been built at all until this
+//    workflow existed, and an unbuilt target is not a target.
+// ---------------------------------------------------------------------------
+const releaseWorkflowPath = join(ROOT, ".github/workflows/desktop-release.yml");
+ok("there is a workflow that builds the installers", existsSync(releaseWorkflowPath));
+if (existsSync(releaseWorkflowPath)) {
+  const wf = readFileSync(releaseWorkflowPath, "utf8");
+
+  // Read as PAIRS, from the matrix entries, so a wrong pairing is what fails —
+  // not the mere presence of the words "macos-latest" and "package:mac"
+  // somewhere in a 150-line file, which a comment would satisfy (bite 27).
+  const pairs = [...wf.matchAll(/os:\s*([a-z-]+)\s*\n\s*script:\s*(package:[a-z]+)/g)]
+    .map((m) => `${m[1]}=${m[2]}`);
+  ok("the matrix declares three os/script pairs", pairs.length === 3, pairs.join(" "));
+  for (const expected of ["ubuntu-latest=package:linux", "macos-latest=package:mac", "windows-latest=package:win"]) {
+    const [os, script] = expected.split("=");
+    ok(`the workflow builds ${script} on ${os}`, pairs.includes(expected), pairs.join(" "));
+  }
+
+  // Unsigned is a DECISION here, not an accident, and the flag that records it
+  // is also what stops electron-builder failing the macOS job hunting for a
+  // keychain identity. If it goes, the workflow's header has to say why.
+  ok("signing is explicitly not attempted", wf.includes("CSC_IDENTITY_AUTO_DISCOVERY: false"));
+
+  // An upload that matches nothing must FAIL. Otherwise a packaging change
+  // that produces no installer at all reads as a green release run — which is
+  // the shape of every "green proved nothing" entry in HISTORY.
+  ok("an empty artifact is an error, not a pass", wf.includes("if-no-files-found: error"));
+
+  // Nothing here may publish. The npm name belongs to someone else and the
+  // release decision is the owner's, so a workflow that publishes on a button
+  // press is a workflow that publishes a mistake.
+  ok("the workflow publishes nothing", !/npm publish|action-gh-release|publish: always/.test(wf));
+
+  // Same hard floor as everywhere else (bite 13): below it the engine cannot
+  // boot, so a runner on an older default Node would package an app that dies
+  // at start — and the packaging step would not notice.
+  ok("the runners are pinned to the Node floor", (wf.match(/node-version: '22\.19\.0'/g) ?? []).length >= 1);
+}
+
 if (failures > 0) {
   console.log(`\n${failures} desktop-packaging checks FAILED`);
   process.exit(1);
