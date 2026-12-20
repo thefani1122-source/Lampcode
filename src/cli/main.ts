@@ -77,6 +77,28 @@ export async function readVersion(startDir: string): Promise<string> {
   return "unknown";
 }
 
+/**
+ * The exit code for one build, from what the build REPORTED.
+ *
+ * `runFastBuild` reports a failure through the reporter and returns normally,
+ * so "it did not throw" is not evidence of success — `lampcode build` used to
+ * read it that way and exit 0 after printing "✗ build failed". A build that
+ * reported nothing at all is not a success either: unknown is not none.
+ */
+export function exitCodeForBuild(
+  reporter: { outcomeFor(sessionId: string): "completed" | "failed" | "cancelled" | null },
+  sessionId: string,
+  io: CliIo,
+): number {
+  const outcome = reporter.outcomeFor(sessionId);
+  if (outcome === "completed") return 0;
+  if (outcome === null) {
+    io.err("");
+    io.err("The build ended without reporting whether it finished, so it is not counted as a success.");
+  }
+  return 1;
+}
+
 /** Runs a command. Returns the exit code; never calls `process.exit` itself. */
 export async function runCli(argv: readonly string[], io: CliIo = stdio): Promise<number> {
   let args: ParsedArgs;
@@ -397,7 +419,7 @@ async function buildInner(
       false,
       true,
     );
-    return 0;
+    return exitCodeForBuild(pieces.reporter, identity.sessionId, io);
   } catch (err) {
     io.err("");
     io.err(`The build stopped: ${err instanceof Error ? err.message : String(err)}`);
@@ -486,7 +508,7 @@ async function session(
         rl.pause();
         try {
           await runFastBuild(turn.sessionId, base.projectId, prompt, base.userId, false, true);
-          return 0;
+          return exitCodeForBuild(pieces.reporter, turn.sessionId, io);
         } catch (err) {
           io.err("");
           io.err(`The build stopped: ${err instanceof Error ? err.message : String(err)}`);

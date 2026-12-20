@@ -293,9 +293,32 @@ const RENDERERS: Record<string, (d: Record<string, unknown>) => Line[]> = {
 /** The event names this reporter renders deliberately rather than generically. */
 export const RENDERED_EVENTS: readonly string[] = Object.keys(RENDERERS);
 
+/** How a build ended, as far as the events it reported say. */
+export type ReportedOutcome = "completed" | "failed" | "cancelled";
+
 export class TerminalReporter implements BuildReporter {
   private readonly out: (line: string) => void;
   private readonly colour: boolean;
+
+  /**
+   * The terminal outcome each session reported. The CLI's exit code is read
+   * from here: `lampcode build` used to return 0 unconditionally, so a build
+   * that printed "✗ build failed" still exited 0 and a script or CI job could
+   * not tell (measured 2026-12-20). A failure or cancellation is STICKY — a
+   * later `build:complete` for the same session does not turn it into success.
+   */
+  private readonly outcomes = new Map<string, ReportedOutcome>();
+
+  /** The outcome a session reported, or null if it reported none. */
+  outcomeFor(sessionId: string): ReportedOutcome | null {
+    return this.outcomes.get(sessionId) ?? null;
+  }
+
+  private record(sessionId: string, outcome: ReportedOutcome): void {
+    const held = this.outcomes.get(sessionId);
+    if (held === "failed" || held === "cancelled") return;
+    this.outcomes.set(sessionId, outcome);
+  }
 
   /** Every event seen, in order, whether rendered by name or by fallback. */
   readonly seen: Array<{ event: string; known: boolean }> = [];
@@ -380,14 +403,17 @@ export class TerminalReporter implements BuildReporter {
       hint?: string;
     },
   ): void {
+    this.record(_sessionId, "completed");
     this.renderEvent(REPORTER_EVENT_NAMES.buildComplete, { ...data });
   }
 
   buildFailed(_sessionId: string, event: BuildFailedEvent): void {
+    this.record(_sessionId, "failed");
     this.renderEvent(REPORTER_EVENT_NAMES.buildFailed, { ...event });
   }
 
   buildCancelled(sessionId: string): void {
+    this.record(sessionId, "cancelled");
     this.renderEvent(REPORTER_EVENT_NAMES.buildCancelled, { sessionId });
   }
 
