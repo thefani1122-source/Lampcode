@@ -43,7 +43,7 @@
  * entire home network.
  */
 
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, resolve as resolvePath, dirname, sep } from "node:path";
 
@@ -104,10 +104,52 @@ function containedPath(projectDir: string, path: string): string {
   return abs;
 }
 
+/** Every descendant of `pid`, deepest first, read from `ps` — which Linux
+ *  and macOS both carry with these flags. An unreadable table is no
+ *  descendants: the child itself is still stopped. */
+async function descendantsOf(pid: number): Promise<number[]> {
+  const table = await new Promise<string>((resolveTable) => {
+    execFile("ps", ["-A", "-o", "pid=,ppid="], { timeout: 5_000 }, (err, stdout) => {
+      resolveTable(err ? "" : stdout);
+    });
+  });
+  const kids = new Map<number, number[]>();
+  for (const line of table.split("\n")) {
+    const [a, b] = line.trim().split(/\s+/).map(Number);
+    if (!Number.isInteger(a) || !Number.isInteger(b)) continue;
+    const list = kids.get(b!) ?? [];
+    list.push(a!);
+    kids.set(b!, list);
+  }
+  const out: number[] = [];
+  const walk = (p: number): void => {
+    for (const k of kids.get(p) ?? []) {
+      walk(k);
+      out.push(k);
+    }
+  };
+  walk(pid);
+  return out;
+}
+
+/** Stops a child this driver started, and everything it started. */
+async function killTree(child: ChildProcess): Promise<void> {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  for (const pid of await descendantsOf(child.pid)) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Already gone between the read and the kill — the goal is met.
+    }
+  }
+  child.kill("SIGKILL");
+}
+
 function makeHandle(projectDir: string, sandboxId: string): SandboxHandle {
   const root = resolvePath(projectDir);
-  /** Background children, so `kill()` has something real to do. */
-  const children = new Set<ChildProcess>();
+  /** Background children and the command each was started with, so `kill()`
+   *  and `commands.stop()` act on what THIS driver started and nothing else. */
+  const children = new Map<ChildProcess, string>();
 
   async function run(
     command: string,
@@ -136,7 +178,7 @@ function makeHandle(projectDir: string, sandboxId: string): SandboxHandle {
     });
 
     if (opts.background === true) {
-      children.add(child);
+      children.set(child, command);
       child.once("exit", () => children.delete(child));
       // A background command has not exited, so there is no exit code to
       // report. E2B returns a handle here; this interface does not model one,
@@ -188,7 +230,22 @@ function makeHandle(projectDir: string, sandboxId: string): SandboxHandle {
     sandboxId,
     projectDir: root,
     previewScheme: "http",
-    commands: { run },
+    commands: {
+      run,
+      // NEVER `pkill -f`: this is the user's own machine, and a pattern match
+      // there reaches every process they have. Only children this handle
+      // started, matched on the command it started them with.
+      async stop(pattern: string) {
+        const matching = [...children.entries()].filter(([, cmd]) => cmd.includes(pattern));
+        await Promise.all(matching.map(([child]) => killTree(child)));
+        for (const [child] of matching) children.delete(child);
+      },
+      async running(pattern: string) {
+        return [...children.entries()].some(
+          ([child, cmd]) => cmd.includes(pattern) && child.exitCode === null && child.signalCode === null,
+        );
+      },
+    },
     files: {
       async write(path, content) {
         const abs = containedPath(root, path);
@@ -222,7 +279,9 @@ function makeHandle(projectDir: string, sandboxId: string): SandboxHandle {
     setTimeout: async () => undefined,
     pause: async () => undefined,
     async kill() {
-      for (const child of children) child.kill("SIGKILL");
+      // The whole tree, not just bash: `next dev` forks workers that would
+      // otherwise outlive the build and keep the port.
+      await Promise.all([...children.keys()].map((child) => killTree(child)));
       children.clear();
     },
     // THROWS. See the no-op rule. An approved network limit that cannot be

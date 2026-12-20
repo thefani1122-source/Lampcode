@@ -1,0 +1,98 @@
+/**
+ * A fake OpenAI-compatible model for the terminal's end-to-end run. Free,
+ * offline, deterministic. It speaks `/v1/chat/completions` (streamed and not),
+ * answers the three closed questions a build asks before the loop starts, and
+ * inside the loop writes one file and then says it is done.
+ *
+ * A prompt containing QUESTION is classified as a query, so a second turn
+ * reaches the query path — the one that reads the conversation back.
+ *
+ * Every request is kept in `requests`, so the run can assert on what the
+ * model was actually SENT, which is the only place "the second turn remembers
+ * the first" can be observed.
+ */
+import http from "node:http";
+
+export const BUILD_REPLY = "I wrote app/page.tsx with a counter. Done.";
+export const QUERY_REPLY = "Last time I built a counter page.";
+
+const FILES = [
+  {
+    path: "app/page.tsx",
+    content: "export default function Page() {\n  return <main><h1>Counter</h1><button>+1</button></main>;\n}\n",
+  },
+];
+
+function reply(j, requests) {
+  const msgs = Array.isArray(j.messages) ? j.messages : [];
+  const text = (m) => (typeof m?.content === "string" ? m.content : JSON.stringify(m?.content ?? ""));
+  const all = msgs.map(text).join("\n");
+  const lastUser = text([...msgs].reverse().find((m) => m.role === "user"));
+  const toolNames = Array.isArray(j.tools) ? j.tools.map((t) => t?.function?.name) : [];
+  const toolResults = msgs.filter((m) => m.role === "tool").length;
+  requests.push({ tools: toolNames.length, toolResults, body: all });
+
+  if (lastUser.includes("intent classifier") || all.includes("You are an intent classifier")) {
+    const query = all.includes("QUESTION");
+    return {
+      content: JSON.stringify(
+        query
+          ? { intent: "query", category: "code_question", producesApp: false, reason: "mock decision for test" }
+          : { intent: "build", category: "build", producesApp: true, reason: "mock decision for test" },
+      ),
+    };
+  }
+  if (all.includes("LAMPCode_BUILD_INTENT_DECISION_V1")) {
+    return {
+      content: JSON.stringify({
+        buildType: "frontend", framework: "nextjs", backendRuntime: "none", database: "none",
+        persistence: "none", needsAuth: false, requiredTools: ["filesystem"], reason: "mock decision for test",
+      }),
+    };
+  }
+  if (toolNames.length > 0 && all.includes("QUESTION")) return { content: QUERY_REPLY };
+  if (toolNames.includes("write_files") && toolResults === 0) {
+    return {
+      tool_calls: [{
+        index: 0, id: "call_1", type: "function",
+        function: { name: "write_files", arguments: JSON.stringify({ files: FILES }) },
+      }],
+      finish: "tool_calls",
+    };
+  }
+  if (toolNames.length > 0) return { content: BUILD_REPLY };
+  return { content: "{}" };
+}
+
+/** Starts the mock on a free loopback port. */
+export function startMockModel() {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      let j = {};
+      try { j = JSON.parse(body); } catch { /* an unparsable request still gets an answer */ }
+      const { finish = "stop", ...delta } = reply(j, requests);
+      const usage = { prompt_tokens: 1000, completion_tokens: 100 };
+      if (j.stream === false) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", ...delta }, finish_reason: finish }], usage }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      for (const c of [
+        { choices: [{ index: 0, delta: { role: "assistant", ...delta }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: finish }] },
+        { choices: [], usage },
+      ]) res.write(`data: ${JSON.stringify(c)}\n\n`);
+      res.end("data: [DONE]\n\n");
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      resolve({ url: `http://127.0.0.1:${port}/openai`, requests, close: () => new Promise((r) => server.close(r)) });
+    });
+  });
+}

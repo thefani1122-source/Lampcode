@@ -104,6 +104,23 @@ export interface SandboxHandle {
   readonly previewScheme: "http" | "https";
   readonly commands: {
     run(cmd: string, opts?: SandboxRunOptions): Promise<SandboxCommandResult>;
+    /**
+     * Stops processes whose command line contains `pattern` — WITHIN THIS
+     * SANDBOX. Never throws: a stop that finds nothing has done its job.
+     *
+     * Its own operation since 2026-12-20, because "within this sandbox" means
+     * opposite things on the two substrates. On E2B the VM is the blast
+     * radius, so `pkill -f` is exactly right and is what runs. On the user's
+     * own machine `pkill -f next` kills EVERY process whose command line says
+     * "next" — their other projects' dev servers, an editor's helpers, and,
+     * the day this was found, the shell that launched the CLI. There the
+     * driver may stop only what it started itself.
+     */
+    stop(pattern: string): Promise<void>;
+    /** Whether a process matching `pattern` is alive within this sandbox.
+     *  Diagnostic only — on a user's machine, someone else's process is not
+     *  evidence that ours is up. */
+    running(pattern: string): Promise<boolean>;
   };
   readonly files: {
     /** `ArrayBuffer` is not decoration: an ingested repository arrives as bytes. */
@@ -251,6 +268,16 @@ function wrapE2bSandbox(sbx: E2bSandbox): SandboxHandle {
           cmd,
           opts as Parameters<E2bSandbox["commands"]["run"]>[1],
         ) as Promise<SandboxCommandResult>,
+      // The exact commands the service ran inline before this existed.
+      stop: async (pattern) => {
+        await sbx.commands.run(`pkill -f '${pattern}' || true`, { timeoutMs: 10_000 }).catch(() => {});
+      },
+      running: async (pattern) => {
+        const probe = await sbx.commands.run(`pgrep -f '${pattern}' && echo ALIVE || echo DEAD`, {
+          timeoutMs: 10_000,
+        });
+        return probe.stdout.trim().includes("ALIVE");
+      },
     },
     files: {
       write: (path, content) => sbx.files.write(path, content),

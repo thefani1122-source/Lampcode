@@ -2297,11 +2297,7 @@ async function fetchDevServerDiag(
 ): Promise<string> {
   let processStatus = "UNKNOWN";
   try {
-    const killPat = devKillPattern(framework);
-    const probe = await sandbox.commands.run(`pgrep -f '${killPat}' && echo ALIVE || echo DEAD`, {
-      timeoutMs: 10_000,
-    });
-    processStatus = probe.stdout.trim().includes("ALIVE") ? "ALIVE" : "DEAD";
+    processStatus = (await sandbox.commands.running(devKillPattern(framework))) ? "ALIVE" : "DEAD";
   } catch {
     // probe command failed (sandbox may already be dead) — leave as UNKNOWN
   }
@@ -2379,8 +2375,9 @@ async function ensureDevServer(
   if (!serverUp) {
     log(`Dev server not responding — (re)starting ${framework} dev server...`);
     // Kill any half-dead process first so the restart won't lose a port conflict.
-    const killPat = devKillPattern(framework);
-    await sandbox.commands.run(`pkill -f ${killPat} || true`, { timeoutMs: 10_000 }).catch(() => {});
+    // Scoped by the driver: `pkill -f` inside E2B, only our own children on
+    // the user's machine (sandbox-driver.ts, `commands.stop`).
+    await sandbox.commands.stop(devKillPattern(framework));
     const devLog = makeDevLog(log, sandbox.sandboxId);
     await startDevServer(sandbox, devLog.log, framework);
     const ready = await waitForServerReady(url, framework);
@@ -2436,7 +2433,8 @@ async function ensureBackendServer(sandbox: SandboxHandle, log: PreviewLogCallba
       : "--experimental-websocket";
   }
 
-  await sandbox.commands.run("pkill -f 'src/server/index' || true; pkill -f uvicorn || true", { timeoutMs: 10_000 }).catch(() => {});
+  await sandbox.commands.stop("src/server/index");
+  await sandbox.commands.stop("uvicorn");
   log("Starting " + runtime + " backend server on :3001...");
   const buf: string[] = [];
   backendLogs.set(sandbox.sandboxId, buf);
@@ -3541,11 +3539,11 @@ export async function refreshProjectEnv(
     await writePreviewEnv(sandbox, projectId, log);
     // Same restart shape as ensureDevServer: kill first so the new process
     // cannot lose a race for the port against the old one.
-    const killPat = devKillPattern(framework);
-    await sandbox.commands.run(`pkill -f ${killPat} || true`, { timeoutMs: 10_000 }).catch(() => {});
-    await sandbox.commands
-      .run("pkill -f 'src/server/index' || true; pkill -f uvicorn || true", { timeoutMs: 10_000 })
-      .catch(() => {});
+    // Scoped by the driver: `pkill -f` inside E2B, only our own children on
+    // the user's machine (sandbox-driver.ts, `commands.stop`).
+    await sandbox.commands.stop(devKillPattern(framework));
+    await sandbox.commands.stop("src/server/index");
+    await sandbox.commands.stop("uvicorn");
     const devLog = makeDevLog(log, sandbox.sandboxId);
     await startDevServer(sandbox, devLog.log, framework);
     const ready = await waitForServerReady(previewUrlFor(sandbox, framework), framework);

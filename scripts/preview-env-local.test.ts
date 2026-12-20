@@ -86,7 +86,10 @@ try {
     const seen: Array<Record<string, string> | undefined> = [];
     const recorder: SandboxHandle = {
       ...handle,
-      commands: { async run(_cmd, opts) { seen.push(opts?.envs); return { exitCode: 0, stdout: "", stderr: "" }; } },
+      commands: {
+        ...handle.commands,
+        async run(_cmd, opts) { seen.push(opts?.envs); return { exitCode: 0, stdout: "", stderr: "" }; },
+      },
     };
     await svc.startDevServer(recorder, log, framework);
     ok(
@@ -105,7 +108,11 @@ const fakeHandle: SandboxHandle = {
   sandboxId: "fake-e2b",
   projectDir: "/home/user/app",
   previewScheme: "https",
-  commands: { async run() { return { exitCode: 0, stdout: "", stderr: "" }; } },
+  commands: {
+    async run() { return { exitCode: 0, stdout: "", stderr: "" }; },
+    async stop() { return undefined; },
+    async running() { return false; },
+  },
   files: {
     async write(p, c) { written.set(p, String(c)); return undefined; },
     async read(p) { return written.get(p) ?? ""; },

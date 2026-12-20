@@ -52,6 +52,8 @@ function fakeHandle(id: string): SandboxHandle {
         calls.push(`run:${cmd}`);
         return { exitCode: 0, stdout: "ok", stderr: "" };
       },
+      async stop(pattern) { calls.push(`stop:${pattern}`); },
+      async running(pattern) { calls.push(`running:${pattern}`); return false; },
     },
     files: {
       async write(path) { calls.push(`write:${path}`); return undefined; },
