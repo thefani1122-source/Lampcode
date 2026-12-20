@@ -147,9 +147,39 @@ async function main(): Promise<void> {
     ok("a stop that matches nothing resolves and leaves our backend alone",
       ready.backend.every((p) => alive(p)));
 
+    // A process of ours that ends by itself is not "running" afterwards.
+    await handle.commands.run(`node -e 'setTimeout(() => {}, 200)' vite-short-${tag}`, { background: true, timeoutMs: 0 });
+    ok("a short-lived process of ours is seen while it runs",
+      await (async () => {
+        for (let i = 0; i < 20; i++) {
+          if (await handle.commands.running(`vite-short-${tag}`)) return true;
+          await sleep(10);
+        }
+        return false;
+      })());
+    await sleep(1_000);
+    ok("and not after it has exited on its own",
+      (await handle.commands.running(`vite-short-${tag}`)) === false);
+
+    // A tree still up when kill() runs — the canary that removed the tree
+    // kill from kill() stayed green without this, because nothing forked was
+    // left by then.
+    await handle.commands.run(
+      `node -e '${HOLD}' vite-late-${tag} & node -e '${HOLD}' vite-lateworker-${tag}; wait`,
+      { background: true, timeoutMs: 0 },
+    );
+    let lateWorker: number[] = [];
+    for (let i = 0; i < 40 && lateWorker.length === 0; i++) {
+      lateWorker = await pidsWithMarker(`vite-lateworker-${tag}`);
+      if (lateWorker.length === 0) await sleep(100);
+    }
+    ok("a second forked tree is up before kill()", lateWorker.length > 0);
+
     await handle.kill();
     ok("kill() stops what is left of ours",
       await eventually(() => ready.backend.every((p) => !alive(p))));
+    ok("including a forked worker — kill() stops the whole tree",
+      await eventually(() => lateWorker.every((p) => !alive(p))), JSON.stringify(lateWorker));
     ok("and still not the bystander", alive(bystander.pid));
   } finally {
     bystander?.kill("SIGKILL");
