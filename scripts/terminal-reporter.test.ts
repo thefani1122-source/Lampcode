@@ -138,6 +138,10 @@ ok("DELIBERATELY_QUIET is empty today (every event says something)", DELIBERATEL
   for (const event of RENDERED_EVENTS) {
     const { r, lines } = capture();
     r.emitToRoom(S, event, generic);
+    // The answer arrives in fragments and is printed a whole line at a time,
+    // so "renders something" means by the time the reporter is flushed — which
+    // the CLI does when a build returns.
+    r.flush();
     if (lines.length === 0 || lines.join("").trim().length === 0) silent.push(event);
   }
   ok(`all ${RENDERED_EVENTS.length} table entries render a line`, silent.length === 0, silent.join(", "));
@@ -220,6 +224,15 @@ ok(
     const src = stripComments(readFileSync(f, "utf8"));
     for (const m of src.matchAll(/emitToRoom\([^,]+,\s*"([a-z_:]+)"/g)) emitted.add(m[1]!);
   }
+  // The stream handler emits through its own `emit(...)` / `narrate(...)`
+  // wrappers, not `emitToRoom`, which is how `build:message` and
+  // `build:tool_call` reached the terminal as raw JSON for as long as this
+  // scan did not read that file (found 2026-12-20).
+  const streamSrc = stripComments(readFileSync("src/agents/stream-handler.ts", "utf8"));
+  const streamed = new Set<string>();
+  for (const m of streamSrc.matchAll(/\b(?:emit|narrate)\(\s*"(build:[a-z_]+)"/g)) streamed.add(m[1]!);
+  ok("the stream handler's events were found (not a vacuous empty set)", streamed.has("build:message") && streamed.has("build:tool_call"), [...streamed].join(", "));
+  for (const e of streamed) emitted.add(e);
   ok("the scan found the pipeline's events (not a vacuous empty set)", emitted.size >= 15, `${emitted.size} found`);
   const missing = [...emitted].filter((e) => !RENDERED_EVENTS.includes(e));
   ok("every emitted event name has a named renderer", missing.length === 0, missing.join(", "));
@@ -373,6 +386,46 @@ ok(
   r.emitToRoom(S, "build:checks", { sessionId: S, rows: [] });
   ok("a card with no rows says so", lines.join("\n").includes("carried no rows"), JSON.stringify(lines));
   ok("and does not invent a 'nothing missing' line", !lines.join("\n").includes("not shown to be done"));
+}
+
+// ── 10. the model's answer reads as text, not as JSON fragments ──────────
+// Measured 2026-12-20: a build's answer reached the terminal as
+// `· build:message {"text":"Do",…}` then `· build:message {"text":"ne.",…}`,
+// and each tool call as its whole argument object — a written file's content
+// included.
+{
+  const { r, lines } = capture();
+  r.emitToRoom(S, "build:message", { text: "I wrote the page. ", sessionId: S });
+  r.emitToRoom(S, "build:message", { text: "Do", sessionId: S });
+  r.emitToRoom(S, "build:message", { text: "ne.", sessionId: S });
+  r.emitToRoom(S, "build:message", { text: "", done: true, sessionId: S });
+  ok("fragments are assembled into one line", lines.length === 1 && lines[0] === "I wrote the page. Done.", JSON.stringify(lines));
+  ok("no JSON reaches the terminal for the answer", !lines.join("").includes("{"), JSON.stringify(lines));
+}
+{
+  const { r, lines } = capture();
+  r.emitToRoom(S, "build:message", { text: "first\nsec", sessionId: S });
+  ok("a whole line prints as soon as it is complete", lines.length === 1 && lines[0] === "first", JSON.stringify(lines));
+  r.emitToRoom(S, "build:tool_call", { tool: "write_files", label: "Wrote 1 file", args: '{"files":[{"content":"SECRET_FILE_BODY"}]}', sessionId: S });
+  ok(
+    "an unfinished line is printed BEFORE the next event, so the order holds",
+    lines[1] === "sec" && (lines[2] ?? "").includes("Wrote 1 file"),
+    JSON.stringify(lines),
+  );
+  ok("a tool call's arguments are never printed", !lines.join("\n").includes("SECRET_FILE_BODY"), JSON.stringify(lines));
+}
+{
+  const { r, lines } = capture();
+  r.flush();
+  ok("flushing with nothing held prints nothing", lines.length === 0, JSON.stringify(lines));
+  r.emitToRoom(S, "build:message", { text: "tail without done", sessionId: S });
+  r.flush();
+  ok("an answer that never said done is still printed on flush", lines.length === 1 && lines[0] === "tail without done", JSON.stringify(lines));
+}
+{
+  const { r, lines } = capture();
+  r.phaseComplete(S, { sessionId: S, phase: "BUILD", nextPhase: "", creditsUsed: 12, timestamp: "t" } as never);
+  ok("no credit figure is printed where nothing is billed", !lines.join("\n").includes("credit"), JSON.stringify(lines));
 }
 
 console.log(failures === 0 ? "\nAll terminal-reporter cases passed" : `\n${failures} failure(s)`);

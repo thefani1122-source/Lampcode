@@ -430,6 +430,7 @@ async function buildInner(
       false,
       true,
     );
+    pieces.reporter.flush();
     return exitCodeForBuild(pieces.reporter, identity.sessionId, io);
   } catch (err) {
     io.err("");
@@ -519,6 +520,7 @@ async function session(
         rl.pause();
         try {
           await runFastBuild(turn.sessionId, base.projectId, prompt, base.userId, false, true);
+          pieces.reporter.flush();
           return exitCodeForBuild(pieces.reporter, turn.sessionId, io);
         } catch (err) {
           io.err("");

@@ -152,6 +152,11 @@ const RENDERERS: Record<string, (d: Record<string, unknown>) => Line[]> = {
   "build:token": (d) => RENDERERS["build:thinking"]!(d),
 
   // ── files ───────────────────────────────────────────────────────────────
+  // Progress while the model is still TYPING a file into its reply (the fence
+  // path). `build:file_write` follows with the path once it is written, so
+  // these two are one short dim line each rather than a second listing.
+  "build:file_writing": (d) => [line(`  writing  ${str(d, "filename") || str(d, "path") || "a file"}…`, "dim")],
+  "build:file_done": (d) => [line(`  typed    ${str(d, "filename") || str(d, "path") || "a file"}`, "dim")],
   "build:file_write": (d) => [
     line(`  ${d["isBackend"] === true ? "backend" : "frontend"}  ${str(d, "path")}`, "cyan"),
   ],
@@ -173,17 +178,12 @@ const RENDERERS: Record<string, (d: Record<string, unknown>) => Line[]> = {
     const pct = num(d, "percent");
     return [line(`${pct === null ? "  " : `${String(pct).padStart(3)}%`} ${str(d, "message")}`)];
   },
-  phase_complete: (d) => {
-    const credits = num(d, "creditsUsed");
-    return [
-      line(
-        `✓ ${str(d, "phase")} done` +
-          `${str(d, "nextPhase") ? ` → ${str(d, "nextPhase")}` : ""}` +
-          `${credits === null ? "" : ` (${credits} credits)`}`,
-        "green",
-      ),
-    ];
-  },
+  // No "(N credits)": a terminal build checks and deducts nothing
+  // (`localStoreLimitations`), so printing a credit figure claimed a charge that
+  // never happened. The real model cost is in the build's own record.
+  phase_complete: (d) => [
+    line(`✓ ${str(d, "phase")} done${str(d, "nextPhase") ? ` → ${str(d, "nextPhase")}` : ""}`, "green"),
+  ],
 
   // ── warnings and tool results ───────────────────────────────────────────
   "build:warning": (d) => [line(`! ${str(d, "message") || compact(d)}`, "yellow")],
@@ -193,6 +193,23 @@ const RENDERERS: Record<string, (d: Record<string, unknown>) => Line[]> = {
     return [line(`  ${name}: ${okFlag}`, okFlag === "ok" ? "dim" : "yellow")];
   },
   "build:preview_log": (d) => [line(`  ${str(d, "line")}`, "dim")],
+
+  // ── the model's answer, and what it is doing ─────────────────────────────
+  // `build:message` arrives in fragments ("Do", "ne.") and is assembled into
+  // whole lines by `TerminalReporter` before it reaches this renderer — it was
+  // printed through the fallback as `· build:message {"text":"Do",…}`, one raw
+  // JSON line per fragment (measured 2026-12-20). The renderer sees one line.
+  "build:message": (d) => (str(d, "text") ? [line(str(d, "text"))] : []),
+  // The label only. `args` is never printed: for write_files it is the whole
+  // file, and for shell or a connector call it can carry a credential.
+  "build:tool_call": (d) => [line(`  → ${str(d, "label") || str(d, "active") || str(d, "tool") || "a tool"}`, "dim")],
+  "build:mcp_tool_call": (d) => [
+    line(
+      `  → ${str(d, "tool") || "a connector tool"}${str(d, "server") ? ` (${str(d, "server")})` : ""}` +
+        `${str(d, "result") ? `: ${str(d, "result")}` : ""}`,
+      str(d, "result") === "error" ? "yellow" : "dim",
+    ),
+  ],
 
   // ── the approval conversation — never quiet, this one blocks a human ─────
   "build:question_asked": (d) => [line(`? ${str(d, "question") || compact(d)}`, "yellow")],
@@ -314,6 +331,27 @@ export class TerminalReporter implements BuildReporter {
     return this.outcomes.get(sessionId) ?? null;
   }
 
+  /** The model's answer so far, held until a whole line of it has arrived. */
+  private messageBuf = "";
+
+  /**
+   * Prints whatever part of the answer has not been printed yet. Called before
+   * every other event, so the answer and the pipeline stay in the order they
+   * happened, and by the CLI when a build returns.
+   */
+  flush(): void {
+    const rest = this.messageBuf;
+    this.messageBuf = "";
+    if (rest.trim() !== "") this.printLines("build:message", rest.split("\n"));
+  }
+
+  private printLines(event: string, texts: string[]): void {
+    const renderer = RENDERERS[event]!;
+    for (const t of texts) {
+      for (const l of renderer({ text: t })) this.out(this.paint(l.text, l.colour));
+    }
+  }
+
   private record(sessionId: string, outcome: ReportedOutcome): void {
     const held = this.outcomes.get(sessionId);
     if (held === "failed" || held === "cancelled") return;
@@ -340,6 +378,19 @@ export class TerminalReporter implements BuildReporter {
   private renderEvent(event: string, data: Record<string, unknown>): void {
     const renderer = RENDERERS[event];
     this.seen.push({ event, known: renderer !== undefined });
+
+    if (event === "build:message") {
+      this.messageBuf += str(data, "text");
+      const cut = this.messageBuf.lastIndexOf("\n");
+      if (cut >= 0) {
+        const whole = this.messageBuf.slice(0, cut);
+        this.messageBuf = this.messageBuf.slice(cut + 1);
+        this.printLines(event, whole.split("\n"));
+      }
+      if (data["done"] === true) this.flush();
+      return;
+    }
+    this.flush();
 
     if (renderer !== undefined) {
       for (const l of renderer(data)) this.out(this.paint(l.text, l.colour));
