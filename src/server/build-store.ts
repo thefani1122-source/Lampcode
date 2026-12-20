@@ -65,6 +65,34 @@ export interface BuildCompletion {
   buildOutcome: BuildOutcome;
 }
 
+/** Who a stored conversation row belongs to. */
+export type MessageRole = "user" | "thinking" | "tool" | "assistant" | "error";
+
+/** One row of a session's conversation, as the recorder writes it. */
+export interface StoredMessage {
+  sessionId: string;
+  projectId: string;
+  /** Order within the session. Writes are fire-and-forget and may land out of
+   *  order, so readers sort by this rather than trusting arrival. */
+  seq: number;
+  role: MessageRole;
+  content: string;
+  metadata: Record<string, unknown>;
+}
+
+/** One earlier turn of a project, as a follow-up reads it back. */
+export interface ConversationSource {
+  id: string;
+  /** The user's own text for this turn. */
+  prompt: string;
+  /** This turn's assistant replies, already joined. May be empty: a turn that
+   *  produced no answer still had a question worth remembering. */
+  assistant: string;
+  /** What this turn's tools actually found. Only the most recent prior turn's
+   *  are carried into a prompt — see `assembleConversation`. */
+  toolFindings?: { tool: string; text: string }[];
+}
+
 export interface BuildStore {
   // ── reads ────────────────────────────────────────────────────────────────
 
@@ -90,8 +118,17 @@ export interface BuildStore {
 
   // ── the lifecycle pairs ──────────────────────────────────────────────────
 
-  /** project → building, session → started. One operation, two rows. */
-  markBuildStarted(projectId: string, sessionId: string): Promise<void>;
+  /**
+   * project → building, session → started. One operation, two rows.
+   *
+   * `prompt` is the user's text for this session. The Postgres store does not
+   * write it: the route inserted the row WITH the prompt before the build
+   * began, and rewriting it here would change a production write for nothing.
+   * The local store has no such route, so this is the only place it learns it
+   * — and without it a follow-up turn would remember the replies and not the
+   * questions.
+   */
+  markBuildStarted(projectId: string, sessionId: string, prompt: string): Promise<void>;
 
   /** project → failed, session → failed with its reason. One operation, two rows. */
   markBuildFailed(projectId: string, sessionId: string, reason: string): Promise<void>;
@@ -143,6 +180,58 @@ export interface BuildStore {
   saveProjectMemory(projectId: string, projectMemory: string, projectManifest: string): Promise<void>;
 
   setProjectPreviewImage(projectId: string, previewImage: string): Promise<void>;
+
+  // ── the conversation ─────────────────────────────────────────────────────
+  // Behind the seam since 2026-12-20. The recorder used to reach Postgres
+  // directly, so on the terminal every row was a failed connection and a
+  // follow-up turn was always a first turn.
+
+  /** The project a session belongs to. Null when there is no such session. */
+  sessionProjectId(sessionId: string): Promise<string | null>;
+
+  /** Stores one conversation row. */
+  appendMessage(message: StoredMessage): Promise<void>;
+
+  /** This project's most recent `limit` sessions, NEWEST FIRST, each with its
+   *  prompt, its assistant replies joined, and its tools' stored findings. */
+  conversationSources(projectId: string, limit: number): Promise<ConversationSource[]>;
+}
+
+/**
+ * Sessions plus their rows, into conversation sources — shared by both stores
+ * so the two cannot disagree about what counts as a reply or a finding.
+ *
+ * Only rows that carry what a tool FOUND become findings. A row with just the
+ * tool's name is skipped rather than listed: "github_query" in a prompt is not
+ * evidence, it is noise that reads like evidence.
+ */
+export function conversationFromRows(
+  sessions: Array<{ id: string; prompt: string }>,
+  rows: Array<{ sessionId: string; role: string; content: string; metadata: unknown }>,
+): ConversationSource[] {
+  const bySession = new Map<string, string[]>();
+  const findingsBySession = new Map<string, { tool: string; text: string }[]>();
+  for (const r of rows) {
+    if (r.role === "assistant") {
+      const list = bySession.get(r.sessionId) ?? [];
+      list.push(r.content);
+      bySession.set(r.sessionId, list);
+      continue;
+    }
+    if (r.role !== "tool") continue;
+    const meta = (r.metadata ?? {}) as Record<string, unknown>;
+    const text = typeof meta["resultText"] === "string" ? meta["resultText"] : "";
+    if (text.trim() === "") continue;
+    const list = findingsBySession.get(r.sessionId) ?? [];
+    list.push({ tool: r.content, text });
+    findingsBySession.set(r.sessionId, list);
+  }
+  return sessions.map((x) => ({
+    id: x.id,
+    prompt: x.prompt,
+    assistant: (bySession.get(x.id) ?? []).join("\n"),
+    toolFindings: findingsBySession.get(x.id) ?? [],
+  }));
 }
 
 let activeStore: BuildStore | null = null;

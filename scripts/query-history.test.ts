@@ -17,6 +17,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { assembleConversation, type ConversationSource } from '../src/websocket/message-recorder.js'
+import { conversationFromRows } from '../src/server/build-store.js'
 import { clipStoredResult, STORED_RESULT_CHARS, STORED_RESULT_ROWS } from '../src/agents/tool-result-limit.js'
 import { redactShellOutput } from '../src/verify/shell-policy.js'
 
@@ -193,10 +194,25 @@ ok(
   /resultDropped: true/.test(recorderSrc),
 )
 ok('the row budget is a real number', STORED_RESULT_ROWS > 0 && STORED_RESULT_ROWS <= 50)
-ok(
-  'history skips a tool row that carries only a name',
-  /"github_query" in a prompt is not/.test(recorderSrc),
-)
+// Behavioural since 2026-12-20, when the row-to-turn mapping moved into the
+// store seam. It used to match a COMMENT in the recorder, which a deleted
+// filter would have left green (bite 27).
+{
+  const [turn] = conversationFromRows(
+    [{ id: 's1', prompt: 'review casualloom' }],
+    [
+      { sessionId: 's1', role: 'tool', content: 'github_query', metadata: {} },
+      { sessionId: 's1', role: 'tool', content: 'github_query', metadata: { resultText: '   ' } },
+      { sessionId: 's1', role: 'tool', content: 'ingest_repo', metadata: { resultText: '42 files' } },
+      { sessionId: 's1', role: 'assistant', content: 'done', metadata: null },
+    ],
+  )
+  ok(
+    'history skips a tool row that carries only a name',
+    turn?.toolFindings?.length === 1 && turn.toolFindings[0]?.tool === 'ingest_repo',
+  )
+  ok('and keeps the reply', turn?.assistant === 'done')
+}
 
 console.log(failures === 0 ? '\nAll query-history cases passed.' : `\n${failures} case(s) failed.`)
 process.exit(failures > 0 ? 1 : 0)

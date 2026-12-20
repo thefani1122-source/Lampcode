@@ -21,13 +21,17 @@
 
 import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { projects, buildSessions, type BuildOutcome } from "../db/schema.js";
+import { randomUUID } from "node:crypto";
+import { projects, buildSessions, buildMessages, type BuildOutcome } from "../db/schema.js";
 import { RECOVERABLE_BUILD_STATUSES } from "../verify/build-recovery.js";
-import type {
-  BuildCompletion,
-  BuildStore,
-  ProjectContext,
-  SessionRecord,
+import {
+  conversationFromRows,
+  type BuildCompletion,
+  type BuildStore,
+  type ConversationSource,
+  type ProjectContext,
+  type SessionRecord,
+  type StoredMessage,
 } from "./build-store.js";
 
 export const postgresBuildStore: BuildStore = {
@@ -101,7 +105,9 @@ export const postgresBuildStore: BuildStore = {
 
   // ── the lifecycle pairs ──────────────────────────────────────────────────
 
-  async markBuildStarted(projectId: string, sessionId: string): Promise<void> {
+  // `_prompt` is not written: the route inserted this row with it. See the
+  // interface's note.
+  async markBuildStarted(projectId: string, sessionId: string, _prompt: string): Promise<void> {
     await Promise.all([
       db.update(projects).set({ status: "building" }).where(eq(projects.id, projectId)),
       db
@@ -218,4 +224,50 @@ export const postgresBuildStore: BuildStore = {
   async setProjectPreviewImage(projectId: string, previewImage: string): Promise<void> {
     await db.update(projects).set({ previewImage }).where(eq(projects.id, projectId));
   },
+
+  // ── the conversation ─────────────────────────────────────────────────────
+  // Moved here unchanged from message-recorder.ts on 2026-12-20.
+
+  async sessionProjectId(sessionId: string): Promise<string | null> {
+    const rows = await db
+      .select({ projectId: buildSessions.projectId })
+      .from(buildSessions)
+      .where(eq(buildSessions.id, sessionId))
+      .limit(1);
+    return rows[0]?.projectId ?? null;
+  },
+
+  async appendMessage(message: StoredMessage): Promise<void> {
+    await db.insert(buildMessages).values({ id: randomUUID(), ...message });
+  },
+
+  async conversationSources(projectId: string, limit: number): Promise<ConversationSource[]> {
+    const sessions = await db
+      .select({ id: buildSessions.id, prompt: buildSessions.prompt })
+      .from(buildSessions)
+      .where(eq(buildSessions.projectId, projectId))
+      .orderBy(desc(buildSessions.createdAt))
+      .limit(limit);
+
+    const ids = sessions.map((x) => x.id);
+    if (ids.length === 0) return [];
+    // One query, not one per session: this runs on the hot path of every
+    // query turn, and a loop here would add a round trip per turn of history.
+    const replies = await db
+      .select({
+        sessionId: buildMessages.sessionId,
+        role: buildMessages.role,
+        content: buildMessages.content,
+        metadata: buildMessages.metadata,
+      })
+      .from(buildMessages)
+      .where(inArray(buildMessages.sessionId, ids))
+      .orderBy(buildMessages.seq);
+
+    return conversationFromRows(
+      sessions.map((x) => ({ id: x.id, prompt: x.prompt ?? "" })),
+      replies,
+    );
+  },
 };
+

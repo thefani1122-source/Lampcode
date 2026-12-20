@@ -43,9 +43,12 @@ import type { BuildOutcome } from "../db/schema.js";
 import type {
   BuildCompletion,
   BuildStore,
+  ConversationSource,
   ProjectContext,
   SessionRecord,
+  StoredMessage,
 } from "../server/build-store.js";
+import { conversationFromRows } from "../server/build-store.js";
 
 /** What a session file holds. Every field is optional until something writes it. */
 interface SessionFile {
@@ -60,6 +63,8 @@ interface SessionFile {
   creditsUsed?: number;
   usageUsd?: number;
   buildOutcome?: BuildOutcome;
+  /** The user's text for this session — the Postgres row's `prompt` column. */
+  prompt?: string;
   startedAt?: string;
   completedAt?: string;
   /** Written on every save so `lastRecoverableOutputDir` can order without a clock column. */
@@ -150,6 +155,7 @@ export function createLocalBuildStore(options: LocalBuildStoreOptions): BuildSto
   const { root } = options;
   const sessionPath = (sessionId: string): string => join(root, "sessions", `${sessionId}.json`);
   const projectPath = (projectId: string): string => join(root, "projects", `${projectId}.json`);
+  const messagesPath = (sessionId: string): string => join(root, "messages", `${sessionId}.json`);
 
   /**
    * Writes JSON so that a reader never sees half of it.
@@ -277,10 +283,16 @@ export function createLocalBuildStore(options: LocalBuildStoreOptions): BuildSto
     // Both halves are awaited together, as the Postgres store does. A pair
     // that half-lands is a project reading live with a failed build under it.
 
-    async markBuildStarted(projectId: string, sessionId: string): Promise<void> {
+    async markBuildStarted(projectId: string, sessionId: string, prompt: string): Promise<void> {
       await Promise.all([
         patchProject(projectId, { status: "building" }),
-        patchSession(sessionId, { projectId, status: "running", phase: 1, startedAt: new Date().toISOString() }),
+        patchSession(sessionId, {
+          projectId,
+          prompt,
+          status: "running",
+          phase: 1,
+          startedAt: new Date().toISOString(),
+        }),
       ]);
     },
 
@@ -393,6 +405,45 @@ export function createLocalBuildStore(options: LocalBuildStoreOptions): BuildSto
 
     async setProjectPreviewImage(projectId: string, previewImage: string): Promise<void> {
       await patchProject(projectId, { previewImage });
+    },
+
+    // ── the conversation ───────────────────────────────────────────────────
+    // One file per session holding its rows. Rewritten whole on each append,
+    // under the same per-path chain and atomic rename as every other record:
+    // an append-only log would be cheaper, and a torn last line in it would
+    // read back as a conversation that simply ended there.
+
+    async sessionProjectId(sessionId: string): Promise<string | null> {
+      const row = await readJson<SessionFile>(sessionPath(sessionId));
+      return row?.projectId ?? null;
+    },
+
+    async appendMessage(message: StoredMessage): Promise<void> {
+      const path = messagesPath(message.sessionId);
+      await serialised(path, async () => {
+        const existing = (await readJson<StoredMessage[]>(path)) ?? [];
+        await writeAtomic(path, [...existing, message]);
+      });
+    },
+
+    async conversationSources(projectId: string, limit: number): Promise<ConversationSource[]> {
+      // Ordered by when the session STARTED, which is what "newest turn"
+      // means. `updatedAt` moves whenever a late write lands on an old
+      // session, and would reorder the conversation under the reader.
+      const started = (row: SessionFile): string => row.startedAt ?? row.updatedAt;
+      const sessions = (await allSessions())
+        .filter((row) => row.projectId === projectId)
+        .sort((a, b) => (started(a) < started(b) ? 1 : started(a) > started(b) ? -1 : 0))
+        .slice(0, limit);
+      const rows: StoredMessage[] = [];
+      for (const row of sessions) {
+        const stored = (await readJson<StoredMessage[]>(messagesPath(row.sessionId))) ?? [];
+        rows.push(...[...stored].sort((a, b) => a.seq - b.seq));
+      }
+      return conversationFromRows(
+        sessions.map((row) => ({ id: row.sessionId, prompt: row.prompt ?? "" })),
+        rows,
+      );
     },
   };
 }

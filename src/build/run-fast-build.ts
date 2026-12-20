@@ -1004,7 +1004,7 @@ export async function runFastBuild(
   );
 
   // Mark project building + session started (moved from handler hot-path)
-  await buildStore().markBuildStarted(projectId, sessionId);
+  await buildStore().markBuildStarted(projectId, sessionId, prompt);
 
   // ── Emit agent_start ──────────────────────────────────────────────────────
   // Use the actual tier-1 frontend model rather than a hardcoded name so the

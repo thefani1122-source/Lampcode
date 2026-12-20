@@ -36,6 +36,7 @@ import { installInterruptHandler } from "./interrupt.js";
 import { describeIdentity, localIdentity, type LocalIdentity } from "./identity.js";
 import { buildPreflight, describePreflight, PREFLIGHT_VARS } from "./preflight.js";
 import { createLocalBuildStore, localStoreLimitations } from "./local-build-store.js";
+import { withRecording } from "./recording-reporter.js";
 import { TerminalReporter } from "./terminal-reporter.js";
 import { describeToolchain, probeToolchain } from "./toolchain.js";
 import { parseDriverName, UnknownDriverError } from "../preview/driver-selection.js";
@@ -179,7 +180,11 @@ export async function runCli(argv: readonly string[], io: CliIo = stdio): Promis
         identity: localIdentity,
         runBuild: async (sessionId, projectId, prompt, userId) => {
           const { runFastBuild } = await import("../build/run-fast-build.js");
-          return runFastBuild(sessionId, projectId, prompt, userId, false, true);
+          try {
+            return await runFastBuild(sessionId, projectId, prompt, userId, false, true);
+          } finally {
+            await settleHistory();
+          }
         },
         // Both approval modules are import-safe — plain Maps and timers, no
         // config and no transport — but they are reached the same dynamic way
@@ -307,7 +312,11 @@ async function installPieces<R extends BuildReporter>(
   const { setBuildStore } = await import("../server/build-store.js");
   const { setBuildReporter } = await import("../websocket/build-reporter.js");
 
-  const restoreReporter = setBuildReporter(reporter);
+  // The seam gets the reporter WRAPPED so the conversation is recorded, as
+  // the socket server records it on the web; the caller keeps the bare one,
+  // because `flush()` and `outcomeFor()` live on it and not on the interface.
+  const { recordEvent } = await import("../websocket/message-recorder.js");
+  const restoreReporter = setBuildReporter(withRecording(reporter, recordEvent));
   const restoreStore = setBuildStore(createLocalBuildStore({ root: ctx.storeDir }));
   const installed = await installSandboxDriver(ctx.driverName, "--driver", {
     projectDir: ctx.projectDir,
@@ -321,6 +330,32 @@ async function installPieces<R extends BuildReporter>(
       restoreReporter();
     },
   };
+}
+
+/** How long a finished build may wait for its conversation rows to land. */
+export const SETTLE_HISTORY_MS = 5_000;
+
+/**
+ * Waits for the conversation rows this build started writing.
+ *
+ * The recorder writes fire-and-forget, which is right for a server that keeps
+ * running and wrong for a process that exits the moment the build returns:
+ * the summary row written on `build:complete` is the last one started, and the
+ * one a follow-up turn most needs. Bounded, because a terminal that hangs on
+ * its own transcript is worse than a forgotten turn — and the reason a write
+ * failed has already been logged by the recorder.
+ */
+async function settleHistory(): Promise<void> {
+  const { settleRecorder } = await import("../websocket/message-recorder.js");
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    settleRecorder(),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, SETTLE_HISTORY_MS);
+      timer.unref();
+    }),
+  ]);
+  if (timer) clearTimeout(timer);
 }
 
 /** The lines `/where` prints, and the ones a session opens with. */
@@ -431,6 +466,7 @@ async function buildInner(
       true,
     );
     pieces.reporter.flush();
+    await settleHistory();
     return exitCodeForBuild(pieces.reporter, identity.sessionId, io);
   } catch (err) {
     io.err("");
@@ -521,6 +557,9 @@ async function session(
         try {
           await runFastBuild(turn.sessionId, base.projectId, prompt, base.userId, false, true);
           pieces.reporter.flush();
+          // Before the next prompt can be typed: the next turn reads this
+          // one's rows back, and a row still in flight is a turn forgotten.
+          await settleHistory();
           return exitCodeForBuild(pieces.reporter, turn.sessionId, io);
         } catch (err) {
           io.err("");

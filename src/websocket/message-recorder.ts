@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
-import { desc, eq, inArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { buildMessages, buildSessions } from "../db/schema.js";
+import { buildMessages } from "../db/schema.js";
+import { buildStore, type ConversationSource, type MessageRole } from "../server/build-store.js";
 import { logger } from "../server/logger.js";
 import { STORED_RESULT_ROWS } from "../agents/tool-result-limit.js";
 
@@ -25,7 +25,7 @@ import { STORED_RESULT_ROWS } from "../agents/tool-result-limit.js";
  * produced it.
  */
 
-type Role = "user" | "thinking" | "tool" | "assistant" | "error";
+type Role = MessageRole;
 
 interface SessionState {
   projectId: string | null;
@@ -67,12 +67,11 @@ function stateFor(sessionId: string): SessionState {
 async function projectIdFor(sessionId: string, state: SessionState): Promise<string | null> {
   if (state.projectId) return state.projectId;
   if (!state.resolving) {
-    state.resolving = db
-      .select({ projectId: buildSessions.projectId })
-      .from(buildSessions)
-      .where(eq(buildSessions.id, sessionId))
-      .limit(1)
-      .then((rows) => rows[0]?.projectId ?? null)
+    // Through the store, so the terminal records to its own files rather than
+    // failing a Postgres connection on every row. `Promise.resolve().then`
+    // turns a missing store's throw into a rejection the catch below sees.
+    state.resolving = Promise.resolve()
+      .then(() => buildStore().sessionProjectId(sessionId))
       .catch((err) => {
         logger.warn({ sessionId, err }, "[history] could not resolve projectId");
         return null;
@@ -97,23 +96,35 @@ function write(
   const state = stateFor(sessionId);
   const seq = state.seq++;
 
-  void (async () => {
+  const pending = (async () => {
     const projectId = await projectIdFor(sessionId, state);
     // No project means no session row — the build was deleted, or this id was
     // never real. Either way there is nothing to attach history to.
     if (!projectId) return;
-    await db.insert(buildMessages).values({
-      id: randomUUID(),
-      sessionId,
-      projectId,
-      seq,
-      role,
-      content: trimmed,
-      metadata,
+    await buildStore().appendMessage({ sessionId, projectId, seq, role, content: trimmed, metadata });
+  })()
+    .catch((err) => {
+      logger.warn({ sessionId, role, err }, "[history] could not store a message");
+    })
+    .finally(() => {
+      inFlight.delete(pending);
     });
-  })().catch((err) => {
-    logger.warn({ sessionId, role, err }, "[history] could not store a message");
-  });
+  inFlight.add(pending);
+}
+
+/** Writes started and not yet landed. A server never needs to wait for them;
+ *  a terminal process does, because it exits as soon as the build returns. */
+const inFlight = new Set<Promise<void>>();
+
+/**
+ * Resolves once every write started so far has landed or failed.
+ *
+ * Without it, `lampcode build` returns, the process exits, and the summary
+ * written by `build:complete` — the one row a follow-up most needs — is lost
+ * mid-flight. Never rejects: a write that fails has already been logged.
+ */
+export async function settleRecorder(): Promise<void> {
+  while (inFlight.size > 0) await Promise.all([...inFlight]);
 }
 
 /** Close the streaming model output, if any, as a single message. */
@@ -332,57 +343,8 @@ export async function loadProjectConversation(
 ): Promise<ConversationTurn[]> {
   const maxTurns = opts?.maxTurns ?? 6;
   try {
-    const sessions = await db
-      .select({ id: buildSessions.id, prompt: buildSessions.prompt })
-      .from(buildSessions)
-      .where(eq(buildSessions.projectId, projectId))
-      .orderBy(desc(buildSessions.createdAt))
-      .limit(maxTurns + 1);
-
-    const ids = sessions.map((x) => x.id);
-    if (ids.length === 0) return [];
-    // One query, not one per session: this runs on the hot path of every
-    // query turn, and a loop here would add a round trip per turn of history.
-    const replies = await db
-      .select({
-        sessionId: buildMessages.sessionId,
-        role: buildMessages.role,
-        content: buildMessages.content,
-        metadata: buildMessages.metadata,
-      })
-      .from(buildMessages)
-      .where(inArray(buildMessages.sessionId, ids))
-      .orderBy(buildMessages.seq);
-
-    const bySession = new Map<string, string[]>();
-    const findingsBySession = new Map<string, { tool: string; text: string }[]>();
-    for (const r of replies) {
-      if (r.role === "assistant") {
-        const list = bySession.get(r.sessionId) ?? [];
-        list.push(r.content);
-        bySession.set(r.sessionId, list);
-        continue;
-      }
-      if (r.role !== "tool") continue;
-      // Only rows that carry what the tool FOUND. A row with just the name is
-      // skipped rather than listed: "github_query" in a prompt is not
-      // evidence, it is noise that reads like evidence.
-      const meta = (r.metadata ?? {}) as Record<string, unknown>;
-      const text = typeof meta["resultText"] === "string" ? meta["resultText"] : "";
-      if (text.trim() === "") continue;
-      const list = findingsBySession.get(r.sessionId) ?? [];
-      list.push({ tool: r.content, text });
-      findingsBySession.set(r.sessionId, list);
-    }
-    return assembleConversation(
-      sessions.map((x) => ({
-        id: x.id,
-        prompt: x.prompt ?? "",
-        assistant: (bySession.get(x.id) ?? []).join("\n"),
-        toolFindings: findingsBySession.get(x.id) ?? [],
-      })),
-      opts,
-    );
+    const sources = await buildStore().conversationSources(projectId, maxTurns + 1);
+    return assembleConversation(sources, opts);
   } catch (err) {
     // History is an improvement to a reply, never a precondition for one. A
     // database hiccup must not turn a working query turn into a failed one.
@@ -396,18 +358,7 @@ export interface ConversationTurn {
   content: string;
 }
 
-export interface ConversationSource {
-  id: string;
-  /** The user's own text for this turn, from `build_sessions.prompt`. */
-  prompt: string;
-  /** This turn's assistant replies, already joined. May be empty: a turn that
-   *  produced no answer still had a question worth remembering. */
-  assistant: string;
-  /** What this turn's tools actually found, newest-relevant first. Only the
-   *  most recent prior turn's are carried into a prompt — see
-   *  `assembleConversation`. */
-  toolFindings?: { tool: string; text: string }[];
-}
+export type { ConversationSource };
 
 /**
  * The pure half: newest-first rows in, oldest-first turns out.

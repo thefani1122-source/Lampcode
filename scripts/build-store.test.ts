@@ -122,7 +122,7 @@ ok(
     lastRecoverableOutputDir: async (p) => { calls.push(`lastRecoverableOutputDir:${p}`); return "/out"; },
     readSession: async (s) => { calls.push(`readSession:${s}`); return { usageUsd: 1, buildOutcome: null }; },
     recentOutcomes: async (p, n) => { calls.push(`recentOutcomes:${p}:${n}`); return []; },
-    markBuildStarted: async (p, s) => { calls.push(`markBuildStarted:${p}:${s}`); },
+    markBuildStarted: async (p, s, q) => { calls.push(`markBuildStarted:${p}:${s}:${q}`); },
     markBuildFailed: async (p, s, r) => { calls.push(`markBuildFailed:${p}:${s}:${r}`); },
     finishBuild: async (p, s, c) => { calls.push(`finishBuild:${p}:${s}:${c.status}`); },
     failBuild: async (p, s, a) => { calls.push(`failBuild:${p}:${s}:${a.error}:${a.buildOutcome === undefined ? "no-outcome" : "outcome"}`); },
@@ -134,16 +134,19 @@ ok(
     patchOutcome: async (s) => { calls.push(`patchOutcome:${s}`); },
     saveProjectMemory: async (p, m, f) => { calls.push(`saveProjectMemory:${p}:${m}:${f}`); },
     setProjectPreviewImage: async (p, i) => { calls.push(`setProjectPreviewImage:${p}:${i}`); },
+    sessionProjectId: async (s) => { calls.push(`sessionProjectId:${s}`); return null; },
+    appendMessage: async (m) => { calls.push(`appendMessage:${m.sessionId}:${m.seq}`); },
+    conversationSources: async (p, n) => { calls.push(`conversationSources:${p}:${n}`); return []; },
   };
   const restore = setBuildStore(fake);
   ok("an injected store is what buildStore() returns", buildStore() === fake);
   ok("hasBuildStore() reports the presence", hasBuildStore() === true);
 
-  await buildStore().markBuildStarted("proj", "sess");
+  await buildStore().markBuildStarted("proj", "sess", "make a todo app");
   await buildStore().markBuildFailed("proj", "sess", "it broke");
   await buildStore().failBuild("proj", "sess", { error: "late failure" });
   ok("calls through the registry reach the injected store",
-    calls.join("|") === "markBuildStarted:proj:sess|markBuildFailed:proj:sess:it broke|failBuild:proj:sess:late failure:no-outcome",
+    calls.join("|") === "markBuildStarted:proj:sess:make a todo app|markBuildFailed:proj:sess:it broke|failBuild:proj:sess:late failure:no-outcome",
     calls.join("|"));
 
   // An absent outcome stays absent through the seam. Faking it as an empty
@@ -151,24 +154,27 @@ ok(
   // never got that far (bite #29).
   ok("an absent buildOutcome arrives as absent, not as {}", calls.at(-1)!.endsWith("no-outcome"));
 
-  ok("the fake implements every member of the contract", Object.keys(fake).length === 17, `${Object.keys(fake).length} members`);
+  ok("the fake implements every member of the contract", Object.keys(fake).length === 20, `${Object.keys(fake).length} members`);
   restore();
   ok("restoring leaves the previous store in place", hasBuildStore() === false);
 }
 
-// ── 4. the contract is 17 members, and they are the measured ones ─────────
+// ── 4. the contract is 20 members, and they are the measured ones ─────────
+// 17 until 2026-12-20, when the three conversation operations moved behind
+// the seam so the terminal could remember a turn.
 {
   const ifaceBody = storeCode.slice(
     storeCode.indexOf("export interface BuildStore {"),
     storeCode.indexOf("let activeStore"),
   );
   const declared = (ifaceBody.match(/\n\s{2}[a-zA-Z]+\(/g) ?? []).length;
-  ok("BuildStore declares exactly 17 operations", declared === 17, `found ${declared}`);
+  ok("BuildStore declares exactly 20 operations", declared === 20, `found ${declared}`);
   for (const m of [
     "loadProjectContext", "projectName", "lastRecoverableOutputDir", "readSession",
     "recentOutcomes", "markBuildStarted", "markBuildFailed", "finishBuild", "failBuild",
     "finishQueryTurn", "markProjectLive", "attachOutputDir", "setPreviewUrl",
     "addRepairUsage", "patchOutcome", "saveProjectMemory", "setProjectPreviewImage",
+    "sessionProjectId", "appendMessage", "conversationSources",
   ]) {
     ok(`BuildStore declares ${m}()`, new RegExp(`\\n\\s*${m}\\(`).test(ifaceBody));
   }

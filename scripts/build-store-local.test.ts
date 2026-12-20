@@ -2,7 +2,7 @@
  * THE LOCAL BUILD STORE ACTUALLY WRITES. Run by `npm test`.
  *
  * WHY THIS EXISTS, and why it is not `build-store.test.ts`. That file proved
- * the SEAM — seventeen operations, a throw when nothing is registered, the
+ * the SEAM — twenty operations, a throw when nothing is registered, the
  * build loop reaching none of them directly. It proves all of that against a
  * hand-written fake, because there is no database in this process. So the one
  * property that matters most about a store could only be pinned at the SOURCE
@@ -68,7 +68,7 @@ async function main(): Promise<void> {
     // ── 2. the lifecycle pairs write BOTH rows ─────────────────────────────
     // A pair that half-lands is a project reading "live" with a failed build
     // under it, or the reverse. Both halves are checked on the disk.
-    await store.markBuildStarted("p1", "s1");
+    await store.markBuildStarted("p1", "s1", "first prompt");
     ok("markBuildStarted marks the project building",
       (await readProjectFile(root, "p1"))["status"] === "building");
     {
@@ -175,7 +175,7 @@ async function main(): Promise<void> {
     ok("another user gets nothing back, even for the same project",
       (await store.lastRecoverableOutputDir("p4", "someone-else")) === null);
     // A session still running has no recoverable tree.
-    await store.markBuildStarted("p5", "s5");
+    await store.markBuildStarted("p5", "s5", "fifth prompt");
     await store.attachOutputDir("s5", "owner", "/tmp/running");
     ok("a running session's directory is not offered for recovery",
       (await store.lastRecoverableOutputDir("p5", "owner")) === null);
@@ -308,9 +308,19 @@ async function main(): Promise<void> {
     // Import safety (bite #9): a CLI must load this without Drizzle or Redis.
     const imports = [...code.matchAll(/^import\s+(?:type\s+)?.*?from\s+"([^"]+)";/gm)]
       .map((m) => ({ line: m[0]!, from: m[1]! }));
-    ok("every non-node import is `import type`",
-      imports.every((i) => i.from.startsWith("node:") || i.line.startsWith("import type")),
+    // One value import is allowed, and only from the seam's own module:
+    // `build-store.ts` is pinned to type-only imports itself
+    // (build-store.test.ts §7), so a value from it cannot bring Drizzle in.
+    // It carries `conversationFromRows`, shared so the two stores cannot
+    // disagree about what counts as a reply or a finding.
+    const SEAM = "../server/build-store.js";
+    ok("every non-node import is `import type`, bar the seam's own module",
+      imports.every((i) => i.from.startsWith("node:") || i.line.startsWith("import type") || i.from === SEAM),
       imports.map((i) => i.line).join("\n"));
+    ok("the value import from the seam is the shared conversation helper and nothing else",
+      imports.filter((i) => i.from === SEAM && !i.line.startsWith("import type"))
+        .every((i) => /^import \{ conversationFromRows \} from/.test(i.line)),
+      imports.filter((i) => i.from === SEAM).map((i) => i.line).join("\n"));
     ok("it does not import the database client",
       !/from "\.\.\/db\/(index|client)/.test(code), "importing db here would pull Drizzle into a CLI");
 
@@ -335,22 +345,84 @@ async function main(): Promise<void> {
       (code.match(/\.\.\.\(args\.buildOutcome \? \{ buildOutcome: args\.buildOutcome \} : \{\}\)/g) ?? []).length === 2,
       "failBuild and addRepairUsage each spread the outcome in only when there is one");
 
-    // ── 14. all seventeen operations exist and are driven above ───────────
+    // ── 13b. the conversation, read back off the disk ─────────────────────
+    // Added 2026-12-20. Before it the recorder wrote straight to Postgres, so
+    // on the terminal every turn was a first turn. Behavioural, because the
+    // only witness to "the second turn can see the first" is the file.
+    {
+      ok("markBuildStarted records the session's prompt",
+        (await readSessionFile(root, "s1"))["prompt"] === "first prompt",
+        "without it a follow-up remembers the replies and not the questions");
+      ok("sessionProjectId names the session's project",
+        (await store.sessionProjectId("s1")) === "p1");
+      ok("sessionProjectId is null for a session that does not exist",
+        (await store.sessionProjectId("never-was")) === null);
+
+      await store.markBuildStarted("conv", "c1", "what does this repo do");
+      // Written out of order on purpose: writes are fire-and-forget and may
+      // land in any order, so the reader must sort by seq.
+      await Promise.all([
+        store.appendMessage({ sessionId: "c1", projectId: "conv", seq: 2, role: "assistant", content: "second half", metadata: {} }),
+        store.appendMessage({ sessionId: "c1", projectId: "conv", seq: 0, role: "tool", content: "grep", metadata: { resultText: "found 3 routes" } }),
+        store.appendMessage({ sessionId: "c1", projectId: "conv", seq: 1, role: "assistant", content: "first half", metadata: {} }),
+        store.appendMessage({ sessionId: "c1", projectId: "conv", seq: 3, role: "tool", content: "read_file", metadata: {} }),
+      ]);
+      const onDisk = JSON.parse(await readFile(join(root, "messages", "c1.json"), "utf8")) as unknown[];
+      ok("concurrent appends all land — none is lost to a lost update",
+        onDisk.length === 4, `${onDisk.length} rows`);
+
+      // A tiny pause so the second session STARTS later than the first.
+      await new Promise((r) => setTimeout(r, 5));
+      await store.markBuildStarted("conv", "c2", "ok try again");
+      await store.markBuildStarted("other-project", "x1", "unrelated");
+
+      const sources = await store.conversationSources("conv", 7);
+      ok("conversationSources returns only this project's sessions",
+        sources.length === 2 && sources.every((x) => x.id === "c1" || x.id === "c2"),
+        JSON.stringify(sources.map((x) => x.id)));
+      ok("conversationSources is NEWEST first",
+        sources[0]?.id === "c2" && sources[1]?.id === "c1",
+        JSON.stringify(sources.map((x) => x.id)));
+      const c1 = sources.find((x) => x.id === "c1");
+      ok("a turn carries its own prompt", c1?.prompt === "what does this repo do", c1?.prompt);
+      ok("its replies are joined in seq order, not arrival order",
+        c1?.assistant === "first half\nsecond half", JSON.stringify(c1?.assistant));
+      ok("a tool row with what it found becomes a finding; one with only a name does not",
+        c1?.toolFindings?.length === 1 && c1.toolFindings[0]?.text === "found 3 routes",
+        JSON.stringify(c1?.toolFindings));
+      ok("the limit is honoured",
+        (await store.conversationSources("conv", 1)).length === 1);
+      ok("an unknown project has no conversation",
+        (await store.conversationSources("nobody", 5)).length === 0);
+
+      await writeFile(join(root, "messages", "c2.json"), "{ half a reco", "utf8");
+      let damaged: unknown = null;
+      try {
+        await store.conversationSources("conv", 7);
+      } catch (err) {
+        damaged = err;
+      }
+      ok("a damaged conversation file is REPORTED as damaged, not read as empty",
+        damaged instanceof LocalStoreCorruptError, String(damaged));
+    }
+
+    // ── 14. all twenty operations exist and are driven above ───────────
     const names = [
       "loadProjectContext", "projectName", "lastRecoverableOutputDir", "readSession",
       "recentOutcomes", "markBuildStarted", "markBuildFailed", "finishBuild", "failBuild",
       "finishQueryTurn", "markProjectLive", "attachOutputDir", "setPreviewUrl",
       "addRepairUsage", "patchOutcome", "saveProjectMemory", "setProjectPreviewImage",
+      "sessionProjectId", "appendMessage", "conversationSources",
     ];
     for (const n of names) {
       ok(`the local store implements ${n}()`,
         typeof (store as unknown as Record<string, unknown>)[n] === "function");
     }
-    ok("it implements exactly seventeen operations and no more",
-      Object.keys(store).length === 17, Object.keys(store).join(" "));
+    ok("it implements exactly twenty operations and no more",
+      Object.keys(store).length === 20, Object.keys(store).join(" "));
     const thisFile = await readFile("scripts/build-store-local.test.ts", "utf8");
     const undriven = names.filter((n) => !thisFile.includes(`store.${n}(`));
-    ok("every one of the seventeen is actually CALLED by this file",
+    ok("every one of the twenty is actually CALLED by this file",
       undriven.length === 0, `never driven: ${undriven.join(", ")}`);
   } finally {
     await rm(root, { recursive: true, force: true });
