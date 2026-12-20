@@ -74,6 +74,11 @@ const turn = after("await runFastBuild(turn.sessionId, base.projectId, prompt, b
 ok("a session turn runs the build", turn.length > 0);
 ok("a session turn returns the reported outcome", turn.includes("return exitCodeForBuild(pieces.reporter, turn.sessionId, io);"), turn);
 
+// The answer is printed a whole line at a time, so a build whose stream ended
+// without `done` would lose its last line unless the CLI flushes on return.
+ok("`lampcode build` flushes the reporter before deciding the exit code", single.includes("pieces.reporter.flush();"), single);
+ok("a session turn flushes the reporter before deciding the exit code", turn.includes("pieces.reporter.flush();"), turn);
+
 if (failures > 0) {
   console.log(`\n${failures} exit-code case(s) failed`);
   process.exit(1);
