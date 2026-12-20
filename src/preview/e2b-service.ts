@@ -207,6 +207,31 @@ export function selectTemplate(framework: FullstackFramework): string {
   return TEMPLATE_ID;
 }
 
+/**
+ * Whether the INSTALLED driver can start a sandbox with the configuration it
+ * has. The one question every entry point here asks before doing work.
+ *
+ * It used to be `config.E2B_API_KEY` at each site, which is the right question
+ * for E2B and the wrong one for every other substrate: `--driver local` builds
+ * in a folder on the user's own machine and never reads that key, yet the CLI
+ * reported "E2B_API_KEY is not configured on the server" and never reached the
+ * local driver at all (measured 2026-12-20 against a mock model). The answer
+ * belongs to the driver, so the driver is asked.
+ */
+export function sandboxCanStart(): boolean {
+  return !sandboxDriver().requiresApiKey || Boolean(config.E2B_API_KEY);
+}
+
+/**
+ * The template id to hand `create()`. E2B validates it fail-closed through
+ * `selectTemplate`, exactly as before. A driver with no templates gets a label
+ * instead: its `create()` ignores the argument, and refusing a build because an
+ * E2B template id is unset is a refusal about a substrate that is not in use.
+ */
+export function templateForDriver(framework: FullstackFramework): string {
+  return sandboxDriver().usesTemplates ? selectTemplate(framework) : `${sandboxDriver().name}:${framework}`;
+}
+
 // E2B sandbox snapshots (created on pause) expire after 30 days. We key the
 // Redis record's TTL slightly below that — 25 days — so we never hand back a
 // sandboxId whose underlying snapshot has already been garbage-collected.
@@ -3081,7 +3106,7 @@ async function acquireRunningSandbox(
   // Validate the requested template before resuming or disposing of any
   // existing sandbox. A missing Next.js candidate must never destroy a working
   // Vite preview before the fail-closed configuration error is reported.
-  const templateId = selectTemplate(framework);
+  const templateId = templateForDriver(framework);
   const savedSandboxId = await loadSandboxId(projectId);
   if (savedSandboxId) {
     const savedFramework = await loadFramework(projectId);
@@ -3176,7 +3201,7 @@ async function acquireRunningSandbox(
  * Idempotent: a no-op if the sandbox is already live or already warming.
  */
 export function prewarmSandbox(projectId: string, framework: FullstackFramework = "react", onLog?: PreviewLogCallback): void {
-  if (!config.E2B_API_KEY) return;
+  if (!sandboxCanStart()) return;
 
   const log = (line: string): void => {
     onLog?.(line);
@@ -3193,7 +3218,7 @@ export function prewarmSandbox(projectId: string, framework: FullstackFramework 
   // missing candidate template must fail the build immediately; silently
   // returning here could leave tools attached to an old, incompatible runtime.
   if (activeWarm || !live || liveFramework !== framework) {
-    const templateId = selectTemplate(framework);
+    const templateId = templateForDriver(framework);
     log(`Selected ${framework} runtime template: ${templateId}`);
   }
 
@@ -3376,7 +3401,7 @@ export async function restorePreviewForProject(
   sessionId: string,
   onLog?: PreviewLogCallback,
 ): Promise<string | null> {
-  if (!config.E2B_API_KEY) return null;
+  if (!sandboxCanStart()) return null;
 
   // A sandbox that is still alive or still resumable beats rebuilding one.
   const existing = await ensurePreviewForProject(projectId, onLog);
@@ -3469,7 +3494,7 @@ export async function ensurePreviewForProject(
   projectId: string,
   onLog?: PreviewLogCallback,
 ): Promise<string | null> {
-  if (!config.E2B_API_KEY) return null;
+  if (!sandboxCanStart()) return null;
 
   const log = (line: string): void => {
     onLog?.(line);
@@ -3552,17 +3577,17 @@ export async function createPreviewSandbox(
   onLog?: PreviewLogCallback,
 ): Promise<string> {
   console.log("[E2B] Starting sandbox creation for session:", sessionId, "project:", projectId);
-  console.log("[E2B] API key present:", !!config.E2B_API_KEY);
+  console.log("[E2B] Driver:", sandboxDriver().name, "API key present:", !!config.E2B_API_KEY);
   console.log("[E2B] File count:", Object.keys(files).length);
 
-  if (!config.E2B_API_KEY) {
+  if (!sandboxCanStart()) {
     console.error("[E2B] E2B_API_KEY is not configured — cannot start preview sandbox");
     throw new Error("E2B_API_KEY is not configured on the server");
   }
 
   // Fail closed before touching a currently working preview if the requested
   // framework has no verified template configured.
-  selectTemplate(framework);
+  templateForDriver(framework);
 
   const log = (line: string): void => {
     onLog?.(line);

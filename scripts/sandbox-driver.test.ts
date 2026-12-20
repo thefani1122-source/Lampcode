@@ -68,6 +68,8 @@ function fakeHandle(id: string): SandboxHandle {
 }
 const fakeDriver: SandboxDriver = {
   name: "fake",
+  requiresApiKey: true,
+  usesTemplates: true,
   async create(templateId) { calls.push(`create:${templateId}`); return fakeHandle("fake-1"); },
   async connect(sandboxId) { calls.push(`connect:${sandboxId}`); return fakeHandle(sandboxId); },
 };

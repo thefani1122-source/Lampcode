@@ -51,7 +51,7 @@ import { buildStore } from "../server/build-store.js";
 import { logger } from "../server/logger.js";
 import { getUserPlan } from "../build/credits.js";
 import { recordUserPrompt } from "../websocket/message-recorder.js";
-import { capturePreviewScreenshot, captureStorage, checkInteractions, checkRender, runJourney, runTests, createPreviewSandbox, hasSandbox, writeFilesToSandbox, deleteProjectFileFromSandbox, prewarmSandbox, setProjectPreviewEnv, verifyPreview, runTypeCheck, verifyBrowserRender, isTemplateOwnedFile } from "../preview/e2b-service.js";
+import { capturePreviewScreenshot, captureStorage, checkInteractions, checkRender, runJourney, runTests, createPreviewSandbox, hasSandbox, writeFilesToSandbox, deleteProjectFileFromSandbox, prewarmSandbox, setProjectPreviewEnv, verifyPreview, runTypeCheck, verifyBrowserRender, isTemplateOwnedFile, sandboxCanStart } from "../preview/e2b-service.js";
 import { getUserSupabasePreviewCreds, isUserSupabaseConnected, getUserSupabaseMcpAuth, getConnectedMcpServers, getConnectedServicesSummary, getUserVercelDeployToken, getUserVercelTeamId, getUserGitHubToken, getRestProviderCredentials } from "../server/routes/integrations.js";
 import { classifyPromptIntent } from "../agents/prompt-intent.js";
 import { loadProjectConversation } from "../websocket/message-recorder.js";
@@ -1028,7 +1028,7 @@ export async function runFastBuild(
   // get an E2B cloud sandbox preview (a real Linux VM) that can run any backend
   // runtime. So only block Python/PHP/Ruby/Go requests when E2B isn't configured
   // or the prompt won't even produce a backend (nothing would run the code).
-  const e2bCanRunNonNodeBackend = Boolean(config.E2B_API_KEY) && needsBackend(prompt);
+  const e2bCanRunNonNodeBackend = sandboxCanStart() && needsBackend(prompt);
   if (isUnsupportedBackendRuntime(prompt) && !e2bCanRunNonNodeBackend) {
     const redirectMsg =
       "WebContainers support Node.js only. I can build your backend in Hono.js " +
@@ -4872,7 +4872,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       } else {
         // Not live in-process — createPreviewSandbox resumes the paused
         // snapshot (or creates fresh for a brand-new fullstack build).
-        console.log(`[E2B] Preview needed — queueing createPreviewSandbox for session=${sessionId} files=${Object.keys(allFiles).length} e2bKeyConfigured=${Boolean(config.E2B_API_KEY)}`);
+        console.log(`[E2B] Preview needed — queueing createPreviewSandbox for session=${sessionId} files=${Object.keys(allFiles).length} sandboxCanStart=${sandboxCanStart()}`);
         server?.emitPreviewLoading(sessionId, { sessionId, timeoutMs: previewBudgetMs });
         // Was setImmediate + void: the point was to let the main body run on
         // without waiting. The main body now waits on purpose, so the chain is

@@ -259,6 +259,8 @@ export function createLocalDriver(projectDir: string): SandboxDriver {
 
   return {
     name: "local",
+    requiresApiKey: false,
+    usesTemplates: false,
     create: async (_templateId: string, _opts: SandboxCreateOptions) => requireProject(),
     // There is nothing remote to reconnect to: the directory is the sandbox and
     // it outlives this process. Reconnecting to a DIFFERENT id would silently

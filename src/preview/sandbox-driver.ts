@@ -137,6 +137,24 @@ export interface SandboxCreateOptions {
 export interface SandboxDriver {
   /** Named so a log line can say which substrate a build actually ran on. */
   readonly name: string;
+  /**
+   * Whether this substrate needs `E2B_API_KEY` to create or connect.
+   *
+   * REQUIRED, not optional, on purpose. Until 2026-12-20 four entry points in
+   * `e2b-service.ts` tested `config.E2B_API_KEY` BEFORE asking the driver
+   * anything, so `--driver local` never reached the local driver: the CLI
+   * reported "E2B_API_KEY is not configured on the server" in a folder on the
+   * user's own machine. A driver that cannot say what it needs gets the old
+   * behaviour back by default, so the compiler makes every driver say it.
+   */
+  readonly requiresApiKey: boolean;
+  /**
+   * Whether `create()` takes a template id at all. E2B's does — the template
+   * is an OS image chosen per framework, and `selectTemplate` refuses a
+   * framework with no verified image. A local directory has no templates, and
+   * that refusal ("NEXTJS_TEMPLATE_ID is not set …") is meaningless there.
+   */
+  readonly usesTemplates: boolean;
   create(templateId: string, opts: SandboxCreateOptions): Promise<SandboxHandle>;
   /** Resumes a paused sandbox. Throws if the snapshot is gone. */
   connect(sandboxId: string, opts: SandboxCreateOptions): Promise<SandboxHandle>;
@@ -242,6 +260,8 @@ function wrapE2bSandbox(sbx: E2bSandbox): SandboxHandle {
  */
 export const e2bDriver: SandboxDriver = {
   name: "e2b",
+  requiresApiKey: true,
+  usesTemplates: true,
   async create(templateId, opts) {
     const { Sandbox } = await import("e2b");
     return wrapE2bSandbox(await Sandbox.create(templateId, {
