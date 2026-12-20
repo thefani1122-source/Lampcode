@@ -1,0 +1,143 @@
+#!/usr/bin/env node
+/**
+ * The terminal, end to end, for free — `npm run e2e:cli`.
+ *
+ * OPT-IN, and deliberately not part of `npm test`: it runs the BUILT CLI
+ * (`dist/bin.js`, so `npm run build` first), starts real processes on this
+ * machine, and a first turn takes minutes because the local preview waits
+ * for a dev server an empty directory cannot start. Nothing here spends
+ * money: the model is `mock-model.mjs`, on loopback.
+ *
+ * Two turns against a fresh temp project, with a fresh temp HOME so no
+ * `~/.lampcode/config.json` of yours is read, and an environment holding
+ * nothing but PATH and the mock's settings:
+ *
+ *   1. `lampcode build "make a counter page" --driver local`
+ *   2. `lampcode build "QUESTION: …"`, which the mock classifies as a query —
+ *      the path that reads the conversation back.
+ *
+ * What is ASSERTED is what phase 1 fixed. What phase 1 did NOT fix is printed
+ * under KNOWN GAPS rather than asserted, so this run goes red when a fix
+ * regresses and stays honest about what is still wrong. A gap fixed later
+ * should move from the second list to the first.
+ *
+ * Full output of both turns is written beside the temp project and its path
+ * printed, because a summary line is not evidence.
+ */
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { BUILD_REPLY, QUERY_REPLY, startMockModel } from "./mock-model.mjs";
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const BIN = join(REPO, "dist", "bin.js");
+const TURN_TIMEOUT_MS = 10 * 60_000;
+const FIRST_PROMPT = "make a counter page";
+const SECOND_PROMPT = "QUESTION: what did you build last time?";
+const USER_ENV = "LLM_PROVIDER_MODE=openai\nMY_OWN_SECRET=keep-me # with a hash\n\nexport OTHER='quoted'\n";
+
+if (!existsSync(BIN)) {
+  console.error(`No ${BIN}. Run \`npm run build\` first — this run drives the built CLI, as a user would.`);
+  process.exit(2);
+}
+
+let failures = 0;
+const ok = (name, cond, detail) => {
+  if (cond) console.log(`✔ ${name}`);
+  else {
+    failures += 1;
+    console.log(`✘ ${name}${detail ? `\n    ${detail}` : ""}`);
+  }
+};
+
+const mock = await startMockModel();
+const project = mkdtempSync(join(tmpdir(), "lampcode-e2e-project-"));
+const home = mkdtempSync(join(tmpdir(), "lampcode-e2e-home-"));
+writeFileSync(join(project, ".env"), USER_ENV);
+
+const env = {
+  PATH: process.env.PATH ?? "",
+  HOME: home,
+  LLM_PROVIDER_MODE: "openai",
+  LLM_TRANSPORT: "chat",
+  LLM_ENDPOINT_URL: mock.url,
+  LLM_API_KEY: "mock-key-not-a-secret",
+  LLM_MODEL_NAME: "gpt-6-sol",
+  MODAL_REASONING_EFFORT: "off",
+};
+
+function turn(prompt) {
+  const started = Date.now();
+  const before = mock.requests.length;
+  return new Promise((resolveTurn) => {
+    const child = spawn(process.execPath, [BIN, "build", prompt, "--driver", "local", "--dir", project, "--yes"], {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (out += d));
+    const timer = setTimeout(() => child.kill("SIGINT"), TURN_TIMEOUT_MS);
+    child.on("exit", (code, signal) => {
+      clearTimeout(timer);
+      resolveTurn({
+        code: code ?? (signal ? 128 : 1),
+        out,
+        seconds: Math.round((Date.now() - started) / 1000),
+        requests: mock.requests.slice(before),
+      });
+    });
+  });
+}
+
+console.log(`project ${project}\n`);
+const t1 = await turn(FIRST_PROMPT);
+writeFileSync(join(home, "turn-1.log"), t1.out);
+const t2 = await turn(SECOND_PROMPT);
+writeFileSync(join(home, "turn-2.log"), t2.out);
+await mock.close();
+
+// ── asserted: what phase 1 fixed ──────────────────────────────────────────
+console.log("── turn 1: a build ──");
+ok("the build finishes and exits 0", t1.code === 0, `exit ${t1.code}`);
+ok("the model reached the mock (so nothing below is vacuous)", t1.requests.length > 0);
+ok("the model's answer is printed as text", t1.out.includes(BUILD_REPLY));
+ok("its tool call is printed as one line", /^\s*→ Wrote 1 file$/m.test(t1.out));
+ok("no streamed JSON fragment is printed", !/^\s*\{"(type|choices|delta)"/m.test(t1.out));
+ok("no credits are shown — there is no billing here", !/\(\d+ credits?\)/.test(t1.out));
+ok("no MISSING-variables server banner", !/MISSING|REQUIRED_VARS/.test(t1.out + t2.out));
+ok("no attempt to reach Redis on localhost", !/6379|ECONNREFUSED/.test(t1.out + t2.out));
+ok("the user's .env is byte-identical", readFileSync(join(project, ".env"), "utf8") === USER_ENV);
+ok("no .env.local was written into the user's folder", !existsSync(join(project, ".env.local")));
+ok("no workspace/ folder at the top of the user's folder", !existsSync(join(project, "workspace")));
+ok("the records live under .lampcode/", existsSync(join(project, ".lampcode", "sessions")));
+
+console.log("── turn 2: a question about turn 1 ──");
+ok("the question is answered and exits 0", t2.code === 0, `exit ${t2.code}`);
+ok("the answer is printed", t2.out.includes(QUERY_REPLY));
+const answering = t2.requests.filter((r) => r.tools > 0);
+ok("the turn that answered was sent turn 1's QUESTION",
+  answering.some((r) => r.body.includes(FIRST_PROMPT)),
+  `${answering.length} tool-carrying request(s)`);
+ok("and turn 1's ANSWER", answering.some((r) => r.body.includes(BUILD_REPLY)));
+const messages = existsSync(join(project, ".lampcode", "messages"))
+  ? readdirSync(join(project, ".lampcode", "messages"))
+  : [];
+ok("both turns left a conversation record", messages.length >= 2, messages.join(", "));
+
+// ── reported, not asserted: what phase 1 did not fix ──────────────────────
+const dbErrors = (t1.out + t2.out).match(/DATABASE_URL is not set/g)?.length ?? 0;
+const userFiles = readdirSync(project).filter((n) => n !== ".lampcode" && n !== ".env");
+console.log("\n── KNOWN GAPS (phase 2) — reported, not asserted ──");
+console.log(`· turn 1 took ${t1.seconds}s; turn 2 took ${t2.seconds}s`);
+console.log(`· ${dbErrors} "DATABASE_URL is not set" line(s) still reach the terminal`);
+console.log(`· turn 1 printed ${t1.out.split("\n").length} lines for a one-file build — most of them server log lines`);
+console.log(`· a dev server that has already EXITED is still waited for in full (${/Process: DEAD/.test(t1.out) ? "seen on this run" : "not seen on this run"})`);
+console.log(`· the built file app/page.tsx is ${existsSync(join(project, "app", "page.tsx")) ? "" : "NOT "}in the user's folder`);
+console.log(`· other things written into the user's folder: ${userFiles.length ? userFiles.join(", ") : "none"}`);
+console.log(`\nfull output: ${join(home, "turn-1.log")} and ${join(home, "turn-2.log")}`);
+
+console.log(failures === 0 ? "\nAll terminal end-to-end checks passed" : `\n${failures} terminal end-to-end check(s) failed.`);
+process.exit(failures === 0 ? 0 : 1);
