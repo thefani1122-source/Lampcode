@@ -10980,3 +10980,94 @@ Nothing renamed. Which published name to take — a scope such as
 `lampcode-cli` — is the owner's decision, and picking one here would put it in
 a manifest, a binary name, every doc and the desktop stage's
 `name === "lampcode"` lookup before anyone agreed to it.
+
+## 2026-12-20 — phase 1 of the terminal: what was broken, measured with a free mock model
+
+The review that preceded this ran the CLI against a mock OpenAI-compatible
+server on loopback (free, offline) and found that the terminal was the web
+app-generator run from a terminal, with server assumptions that did damage on
+a user's machine. Phase 1 fixed the damage and the honesty; phase 2 (the user's
+repo as the workspace) is still to come. Eight commits, each canaried.
+
+### What was fixed
+
+1. **The user's `.env` was overwritten.** `writePreviewEnv` wrote the preview's
+   variables to `.env`, and on the local driver that file is the USER'S — nine
+   lines became one (`JWT_SECRET`), after which `lampcode doctor` reported the
+   model credentials missing. When the driver declares `userOwnsDirectory`, the
+   variables now go to the dev server and backend through the process
+   environment, the user's own names win, and no file is written. Proved by
+   starting the dev server against a recorder, not by reading source: a source
+   assertion stayed green under a canary that removed the Next.js spread.
+2. **`--driver local` was refused for want of an E2B key and an E2B template.**
+   The driver now declares `requiresApiKey` and `usesTemplates`;
+   `sandboxCanStart()` and `templateForDriver()` are the only doors.
+3. **A failed build exited 0.** `exitCodeForBuild` reads what the reporter was
+   told; nothing reported is not counted as success.
+4. **Server noise on the terminal:** the MISSING-variables banner, an ioredis
+   client retrying `127.0.0.1:6379` for ever, and `workspace/` created at the
+   top of the user's repo. A module flag (`src/lib/surface.ts`) says which
+   surface is running; the banner is the server's, Redis is a closed client
+   that opens no socket, and `WORKSPACE_BASE` defaults under `.lampcode/`.
+5. **Raw output:** the model's text and tool calls were not rendered.
+   `build:message` fragments are assembled into lines, tool calls print as one
+   line (`→ Wrote 1 file`), arguments are never printed, credits are not shown.
+6. **No memory between turns.** The conversation recorder wrote straight to
+   Postgres and only the socket server fed it. `BuildStore` grew
+   `sessionProjectId`, `appendMessage` and `conversationSources` (17 → 20);
+   `markBuildStarted` takes the prompt, which the local store keeps and the
+   Postgres store leaves to the route that already wrote it. `withRecording`
+   feeds the recorder exactly what the socket server feeds it — the suite reads
+   those names from `server.ts` — and `settleRecorder` lets the CLI wait (5 s
+   bound) for in-flight rows before it exits, because the summary row is the
+   last one started and the one a follow-up needs.
+7. **`pkill -f next` on the user's machine.** Found while writing the
+   end-to-end run, and not on the original list: it killed the shell that
+   launched the CLI, whose command text contained "nextjs". Five sites in
+   `e2b-service.ts` ran `pkill -f next|vite|vinxi`, `pkill -f uvicorn`,
+   `pkill -f 'src/server/index'` or `pgrep -f …`. Inside E2B the VM is the
+   blast radius; on the local driver every matching process on the machine
+   was in range. `SandboxHandle.commands` gained `stop` and `running`: E2B runs
+   the same `pkill`/`pgrep`, the local driver stops only children it started,
+   with their whole process tree. Proved with real processes — a bystander
+   matching the pattern survives, our forked worker dies.
+8. **`npm run e2e:cli`** — the free end-to-end run, opt-in, against `dist/`.
+
+### Canaries that did not fire first time — every one a hole in the test
+
+- The Next.js env spread (fix 1): a source match satisfied by another line.
+- The banner case (fix 4): `tsx --eval` failed on top-level await, so the
+  child never booted and "no banner" was vacuous. A `BOOTED` sentinel now.
+- `setSurface("cli")` removed: nothing asserted the surface after `runCli`.
+- The final `flush()` removed: no case at all.
+- `kill()` made shallow: the case matched the `bash -lc` line, whose own text
+  carries every marker, so "the worker died" was bash dying while the real
+  worker lived on — four leaked workers proved it. Matches node processes only
+  now.
+- `running()` ignoring liveness: unobservable alone, because the exit listener
+  also forgets a finished child. A self-exit case now, canaried with both
+  guards removed.
+
+### Measured on the end-to-end run (mock model, empty folder, local driver)
+
+Asserted and passing: exit 0 on both turns, the answer and `→ Wrote 1 file`
+printed, no JSON fragments, no credits, no banner, no 6379, the `.env`
+byte-identical, no `.env.local`, no `workspace/` at the top, and **turn 2's
+model request carried turn 1's question and answer**.
+
+Known gaps, reported by the run rather than asserted — phase 2:
+
+- **Turn 1 takes ~362 s.** The dev server dies at once (`npm error ENOENT`,
+  no `package.json`), the diagnostic already reads `Process: DEAD`, and the
+  readiness loop still waits 90 s, restarts, waits 90 s, and the post-build
+  preview waits again. A dead process should end the wait — on both drivers.
+- **58 `DATABASE_URL is not set` lines and ~1,300 output lines** for a
+  one-file build: billing (`deductUsage`), the Brain snapshot and others still
+  call the database directly, and pino logs go to the terminal.
+- **The built file goes to `.lampcode/workspace/…`, not the user's folder**,
+  and the user's existing code is not read — the workspace model is the web's.
+- **`components/` is written into the user's folder** by the Next.js shims
+  (`patchSandboxTypeShims`), template repair applied to a repo it does not own.
+- The local driver passes the CLI's whole `process.env` — model key included —
+  to every command the model runs.
+- `.lampcode/` is created in the user's repo and is not gitignored.
