@@ -155,6 +155,19 @@ export interface SandboxDriver {
    * that refusal ("NEXTJS_TEMPLATE_ID is not set …") is meaningless there.
    */
   readonly usesTemplates: boolean;
+  /**
+   * Whether `projectDir` is the USER'S OWN folder rather than a disposable copy.
+   *
+   * E2B's `/home/user/app` exists only inside a sandbox the build created, so
+   * writing a preview `.env` there is plumbing. A local directory is the user's
+   * repository: the preview `.env` used to be written over theirs with
+   * `files.write`, and one build turned a nine-line `.env` — holding the CLI's
+   * own model credentials and the app's secrets — into a single `JWT_SECRET`
+   * line (measured 2026-12-20). Where this is true, nothing is written into the
+   * folder that the user did not ask for; preview variables go to the dev
+   * server's PROCESS instead.
+   */
+  readonly userOwnsDirectory: boolean;
   create(templateId: string, opts: SandboxCreateOptions): Promise<SandboxHandle>;
   /** Resumes a paused sandbox. Throws if the snapshot is gone. */
   connect(sandboxId: string, opts: SandboxCreateOptions): Promise<SandboxHandle>;
@@ -262,6 +275,7 @@ export const e2bDriver: SandboxDriver = {
   name: "e2b",
   requiresApiKey: true,
   usesTemplates: true,
+  userOwnsDirectory: false,
   async create(templateId, opts) {
     const { Sandbox } = await import("e2b");
     return wrapE2bSandbox(await Sandbox.create(templateId, {

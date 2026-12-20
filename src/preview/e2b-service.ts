@@ -777,12 +777,57 @@ async function loadProjectEnvVars(projectId: string): Promise<{ key: string; val
 }
 
 /**
+ * Preview variables handed to the dev and backend PROCESSES rather than written
+ * to a file, keyed by sandbox id. Filled only for a driver whose directory is
+ * the user's own folder (`SandboxDriver.userOwnsDirectory`); on E2B the `.env`
+ * file is written exactly as before and this map stays empty.
+ */
+const processOnlyPreviewEnv = new Map<string, Record<string, string>>();
+
+/** `KEY=value` lines → a record. `export KEY=value` is accepted; comments and blanks are not lines. */
+export function parseEnvLines(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const raw of text.split("\n")) {
+    const line = raw.trim().replace(/^export\s+/, "");
+    if (line === "" || line.startsWith("#")) continue;
+    const at = line.indexOf("=");
+    if (at <= 0) continue;
+    const key = line.slice(0, at).trim();
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) out[key] = line.slice(at + 1);
+  }
+  return out;
+}
+
+/**
+ * The preview variables a process in the user's folder should receive: ours,
+ * minus every name the user's own `.env` or `.env.local` already defines.
+ *
+ * A process variable OUTRANKS a `.env` file in both Vite and Next.js, so
+ * passing ours unfiltered would silently replace the user's `JWT_SECRET` or
+ * Supabase URL for as long as the preview runs. The user's file wins.
+ */
+export function previewEnvForUserDirectory(
+  ours: Record<string, string>,
+  userFiles: readonly string[],
+): { vars: Record<string, string>; keptUserNames: string[] } {
+  const userNames = new Set<string>();
+  for (const text of userFiles) for (const k of Object.keys(parseEnvLines(text))) userNames.add(k);
+  const vars: Record<string, string> = {};
+  const keptUserNames: string[] = [];
+  for (const [k, v] of Object.entries(ours)) {
+    if (userNames.has(k)) keptUserNames.push(k);
+    else vars[k] = v;
+  }
+  return { vars, keptUserNames };
+}
+
+/**
  * Writes the preview `.env` with the Supabase credentials the generated app
  * needs to initialise its client. Must run BEFORE the dev server starts — Vite
  * only reads VITE_* env at startup, so injecting after boot wouldn't take.
  * No-op if no preview Supabase project is configured.
  */
-async function writePreviewEnv(sandbox: SandboxHandle, projectId: string, log: PreviewLogCallback): Promise<void> {
+export async function writePreviewEnv(sandbox: SandboxHandle, projectId: string, log: PreviewLogCallback): Promise<void> {
   // Prefer the USER'S own connected Supabase project (set per-project at build
   // start) over the shared preview project — so each user's app runs on their
   // own database. The anon key is public/RLS-safe.
@@ -859,18 +904,41 @@ async function writePreviewEnv(sandbox: SandboxHandle, projectId: string, log: P
     log("No preview DB configured — skipping .env injection");
     return;
   }
-  try {
-    await sandbox.files.write(`${sandbox.projectDir}/.env`, env);
-    // Remember the values, not the names: `shell` redacts its output against
-    // these by exact match. A short value is skipped by the redactor itself.
+  // Remember the values, not the names: `shell` redacts its output against
+  // these by exact match. A short value is skipped by the redactor itself.
+  const rememberSecrets = (values: Iterable<string>): void => {
     const injected = new Set<string>();
-    for (const line of env.split("\n")) {
-      const at = line.indexOf("=");
-      if (at <= 0) continue;
-      const value = line.slice(at + 1).trim();
+    for (const raw of values) {
+      const value = raw.trim();
       if (value.length >= 8) injected.add(value);
     }
     sandboxSecrets.set(projectId, injected);
+  };
+
+  // The user's own folder: never write into it. See `userOwnsDirectory`.
+  if (sandboxDriver().userOwnsDirectory) {
+    const userFiles: string[] = [];
+    for (const name of [".env", ".env.local"]) {
+      const path = `${sandbox.projectDir}/${name}`;
+      try {
+        if (await sandbox.files.exists(path)) userFiles.push(await sandbox.files.read(path));
+      } catch (err) {
+        logger.warn({ err, path }, "[e2b] could not read the user's env file; its names are treated as unknown");
+      }
+    }
+    const { vars, keptUserNames } = previewEnvForUserDirectory(parseEnvLines(env), userFiles);
+    processOnlyPreviewEnv.set(sandbox.sandboxId, vars);
+    rememberSecrets(Object.values(vars));
+    log(
+      `Preview variables passed to the dev server directly — your .env was not touched` +
+        (keptUserNames.length > 0 ? ` (your own value kept for ${keptUserNames.join(", ")})` : ""),
+    );
+    return;
+  }
+
+  try {
+    await sandbox.files.write(`${sandbox.projectDir}/.env`, env);
+    rememberSecrets(Object.values(parseEnvLines(env)));
     log("Injected preview Supabase credentials into .env");
   } catch (err) {
     logger.warn({ err }, "[e2b] Failed to write preview .env");
@@ -2249,9 +2317,10 @@ async function startDevServer(
   const cmd = devStartCommand(framework);
   // Next.js blocks dev-only asset/HMR requests from unknown hostnames. Give
   // it this sandbox's exact public E2B hostname, never a provider-wide wildcard.
-  const envs = framework === "nextjs"
-    ? { LAMPCODE_PREVIEW_HOST: sandbox.getHost(devPort(framework)) }
-    : undefined;
+  const processEnv = processOnlyPreviewEnv.get(sandbox.sandboxId) ?? {};
+  const envs: Record<string, string> | undefined = framework === "nextjs"
+    ? { ...processEnv, LAMPCODE_PREVIEW_HOST: sandbox.getHost(devPort(framework)) }
+    : Object.keys(processEnv).length > 0 ? processEnv : undefined;
   try {
     log(`Starting dev server (${framework})...`);
     await sandbox.commands.run(cmd, {
@@ -2355,7 +2424,8 @@ async function ensureBackendServer(sandbox: SandboxHandle, log: PreviewLogCallba
 
   // Parse .env (KEY=VALUE lines) so we can pass Supabase creds to BOTH runtimes
   // uniformly via the process env (Python's uvicorn doesn't read --env-file).
-  const envs: Record<string, string> = { PORT: "3001" };
+  // Ours first, so a line from the folder's own `.env` (read just above) wins.
+  const envs: Record<string, string> = { PORT: "3001", ...(processOnlyPreviewEnv.get(sandbox.sandboxId) ?? {}) };
   for (const line of envText.split("\n")) {
     const m = line.match(/^([A-Z0-9_]+)=(.*)$/);
     if (m && m[1] && m[2] !== undefined) envs[m[1]] = m[2];
