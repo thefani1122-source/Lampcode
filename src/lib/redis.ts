@@ -1,4 +1,5 @@
 import { Redis, type RedisOptions } from "ioredis";
+import { surface } from "./surface.js";
 
 // Base options applied to every ioredis connection in the app.
 // family: 0 — let the OS pick IPv4 or IPv6. Required for Railway's private
@@ -73,6 +74,25 @@ const UNDER_TEST = /\.test\.(?:ts|tsx|js|mjs)$/.test(process.argv[1] ?? "");
 export function createRedis(overrides: Partial<RedisOptions> = {}): Redis {
   // Accept REDIS_URL or REDIS_PUBLIC_URL — some hosts inject the second name.
   const url = process.env["REDIS_URL"] ?? process.env["REDIS_PUBLIC_URL"];
+
+  // A terminal with no Redis configured runs WITHOUT Redis — it does not go
+  // looking for one. The fallback below is `localhost:6379`, which on a
+  // developer's machine may be their own Redis, and a build would write its
+  // keys into it. A client that is closed before it ever connects rejects
+  // every command at once ("Connection is closed.") and opens no socket —
+  // measured: zero connections — and every caller already degrades on a Redis
+  // failure, which is the documented contract of this module.
+  if (!url && surface() === "cli") {
+    const closed = new Redis("redis://127.0.0.1:6379", {
+      ...BASE_OPTIONS,
+      ...overrides,
+      lazyConnect: true,
+      retryStrategy: () => null,
+    });
+    closed.on("error", () => undefined);
+    closed.disconnect();
+    return closed;
+  }
 
   if (!url) {
     console.warn(

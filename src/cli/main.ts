@@ -30,6 +30,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseArgs, ArgumentError, USAGE, type ParsedArgs } from "./args.js";
+import { setSurface } from "../lib/surface.js";
 import { describeConfig, loadCliConfig, type LoadedConfig } from "./config.js";
 import { installInterruptHandler } from "./interrupt.js";
 import { describeIdentity, localIdentity, type LocalIdentity } from "./identity.js";
@@ -101,6 +102,9 @@ export function exitCodeForBuild(
 
 /** Runs a command. Returns the exit code; never calls `process.exit` itself. */
 export async function runCli(argv: readonly string[], io: CliIo = stdio): Promise<number> {
+  // First, before anything can load config.ts or redis.ts: both decide at load
+  // time what to print and what to connect to (src/lib/surface.ts).
+  setSurface("cli");
   let args: ParsedArgs;
   try {
     args = parseArgs(argv);
@@ -142,6 +146,13 @@ export async function runCli(argv: readonly string[], io: CliIo = stdio): Promis
   // be seen. `--help` and `--version` returned above and never touch a file.
   const config = await loadCliConfig({ projectDir });
   for (const warning of config.warnings) io.err(`! ${warning}`);
+
+  // Build scratch goes under the record directory, not into the user's
+  // project: the server default is `<cwd>/workspace`, and in a terminal the
+  // cwd IS the user's repository, so every build left a `workspace/` folder in
+  // it (measured 2026-12-20). Read once at module load by workspace-base.ts,
+  // which nothing has imported yet. An explicit WORKSPACE_BASE still wins.
+  if (!process.env["WORKSPACE_BASE"]?.trim()) process.env["WORKSPACE_BASE"] = join(storeDir, "workspace");
 
   if (args.command === "config") {
     io.out(`Configuration for ${projectDir}`);

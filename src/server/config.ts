@@ -1,3 +1,4 @@
+import { surface } from "../lib/surface.js";
 import { z } from "zod";
 
 const NODE_ENV = (process.env["NODE_ENV"] ?? "development") as
@@ -427,7 +428,11 @@ function parseEnv() {
     missing.push(`${item.name} — ${item.matters}`);
   }
 
-  if (missing.length > 0) {
+  // Only a SERVER has these to be missing. A terminal build has its own
+  // preflight (`src/cli/preflight.ts`) that names what IT needs, and the banner
+  // — DATABASE_URL, REDIS_URL, "the server will start" — was printed in the
+  // middle of every `lampcode build` about a server that does not exist there.
+  if (missing.length > 0 && surface() === "server") {
     const list = missing.map((k) => `  - ${k}`).join("\n");
     // Not "your Railway dashboard": the backend has also run on EC2 and now on
     // an Azure VM, where the variables live in the .env the systemd unit reads.
