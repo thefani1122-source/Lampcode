@@ -81,7 +81,11 @@ function pidsWithMarker(marker: string): Promise<number[]> {
       resolve(
         out
           .split("\n")
-          .filter((l) => l.includes(marker) && !l.includes("ps -A"))
+          // The node process itself, never the `bash -lc` line that started it:
+          // that line carries every marker in its own text, and matching it
+          // let a canary that skipped the tree kill stay green (it killed
+          // bash, the case saw "the worker" die, the real worker lived on).
+          .filter((l) => l.includes(marker) && !l.includes("ps -A") && !/\bbash\b/.test(l))
           .map((l) => Number(l.trim().split(/\s+/)[0]))
           .filter((n) => Number.isInteger(n)),
       );
