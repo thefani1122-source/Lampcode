@@ -34,7 +34,7 @@ delete process.env["REDIS_URL"];
 delete process.env["REDIS_PUBLIC_URL"];
 
 // ── 2. Redis: no socket from a terminal, a socket from a server ──────────────
-const { setSurface } = await import("../src/lib/surface.js");
+const { setSurface, surface } = await import("../src/lib/surface.js");
 const { createRedis } = await import("../src/lib/redis.js");
 
 let connections = 0;
@@ -100,7 +100,9 @@ const { runCli } = await import("../src/cli/main.js");
 const quiet = { out: () => undefined, err: () => undefined };
 const dir = mkdtempSync(join(tmpdir(), "cli-surface-"));
 delete process.env["WORKSPACE_BASE"];
+ok("the surface is server before the CLI runs", surface() === "server");
 await runCli(["doctor", "--driver", "local", "--dir", dir], quiet);
+ok("running the CLI declares the terminal surface", surface() === "cli");
 ok(
   "a terminal's build scratch goes under .lampcode, not into the project",
   process.env["WORKSPACE_BASE"] === join(dir, ".lampcode", "workspace"),
