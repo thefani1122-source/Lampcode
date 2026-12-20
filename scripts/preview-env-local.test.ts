@@ -71,7 +71,10 @@ try {
   restoreLocal();
 }
 
-// A folder with NO .env gets none created.
+// A folder with NO .env gets none created — and the dev server, started for
+// either framework, is HANDED the variables instead. Behavioural, because a
+// source match on the map's name was satisfied by a line that read the map and
+// then dropped it (canary, 2026-12-20).
 const bare = mkdtempSync(join(tmpdir(), "preview-env-bare-"));
 const bareDriver = createLocalDriver(bare);
 const restoreBare = setSandboxDriver(bareDriver);
@@ -79,6 +82,19 @@ try {
   const handle = await bareDriver.create("local:react", { timeoutMs: 1000 });
   await svc.writePreviewEnv(handle, "proj-preview-env-bare", log);
   ok("a folder with no .env does not get one", !existsSync(join(bare, ".env")));
+  for (const framework of ["nextjs", "react"] as const) {
+    const seen: Array<Record<string, string> | undefined> = [];
+    const recorder: SandboxHandle = {
+      ...handle,
+      commands: { async run(_cmd, opts) { seen.push(opts?.envs); return { exitCode: 0, stdout: "", stderr: "" }; } },
+    };
+    await svc.startDevServer(recorder, log, framework);
+    ok(
+      `the ${framework} dev server is handed the preview variables`,
+      seen.length === 1 && typeof seen[0]?.["JWT_SECRET"] === "string",
+      JSON.stringify(seen),
+    );
+  }
 } finally {
   restoreBare();
 }
@@ -134,10 +150,7 @@ const slice = (sig: string): string => {
   const i = src.indexOf(sig);
   return i < 0 ? "" : src.slice(i, src.indexOf("\nfunction ", i + 10) > 0 ? Math.min(...[src.indexOf("\nfunction ", i + 10), src.indexOf("\nasync function ", i + 10), src.indexOf("\nexport ", i + 10)].filter((n) => n > 0)) : undefined);
 };
-const dev = slice("async function startDevServer(");
 const backend = slice("async function ensureBackendServer(");
-ok("startDevServer exists", dev.length > 0);
-ok("the dev server is handed the process-only variables", dev.includes("processOnlyPreviewEnv.get(sandbox.sandboxId)"));
 ok("ensureBackendServer exists", backend.length > 0);
 ok("the backend is handed the process-only variables", backend.includes("processOnlyPreviewEnv.get(sandbox.sandboxId)"));
 

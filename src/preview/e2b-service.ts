@@ -2309,7 +2309,7 @@ async function fetchDevServerDiag(
   return `Process: ${processStatus}. Last output:\n${output || "(no output captured)"}`;
 }
 
-async function startDevServer(
+export async function startDevServer(
   sandbox: SandboxHandle,
   log: PreviewLogCallback,
   framework: FullstackFramework,
