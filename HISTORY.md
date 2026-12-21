@@ -11148,3 +11148,96 @@ Mock end-to-end run: all 21 checks pass, including the four new M1 ones.
 - The system prompt is still the app generator's, and the classifier still
   picks a framework for an existing repo (M2).
 - No git checkpoint yet, so `/undo` does not exist (M3).
+
+## 2026-12-21 — phase 2, M2: the terminal's local agent
+
+### What changed
+
+`runFastBuild` is an app generator — classifier, framework, template, seven
+repair loops shaped around the template, a preview and a completion audit
+against the template's contract. Inside a repository the user already has,
+every stage is wrong. The terminal now runs a second ENTRY on the same
+dispatcher and tools, which is where prompt-versus-reality drift (bite 4)
+would breed if anything did:
+
+- `src/build/run-local-agent.ts` — attach the user's folder (M1), build a
+  repository map, load the conversation, ONE dispatch with agent type
+  `local_agent`, record the turn. A turn that changed files is `completed`,
+  never `success`: the model may have run the tests, but Lampcode did not.
+  A question answered with nothing changed is `success`. Without a folder of
+  the user's the turn FAILS and names `--driver local` — falling back to a
+  scratch directory is what M1 removed.
+- `local_agent` prompt: read before changing, smallest change in the
+  project's own conventions, verify with the project's own commands, never
+  touch `.env`/`.git`/`.lampcode`, summarise what was run and what was not.
+  No template contract, no app-generation skills, no brain files. The task
+  is sent once — the general task block restated the whole description as
+  "User prompt", which for this agent would have paid for the map twice.
+- `LOCAL_AGENT_TOOLS`, an allow-list (bite 34's reasoning): glob, grep,
+  read_file, write_files, edit_file, delete_file, shell, note_finding,
+  find_dead_code, find_wiring_gaps, review_code, web_search. Enforced at the
+  offer AND at execution. Left out, each for a reason: the preview tools
+  (no preview), `web_fetch` (needs Chromium inside the E2B VM),
+  `deploy_app`, in-memory `checkpoint`/`revert`/`diff_since` (M3 brings git),
+  `ask_user` (the terminal cannot answer yet — M3), `load_skill`.
+- `src/agents/repo-map.ts` — `git ls-files` or an ignore-aware walk;
+  scripts, package manager from the lockfile, instruction files
+  (LAMPCODE.md/AGENTS.md/CLAUDE.md/CONTRIBUTING.md), per-directory counts;
+  capped by paths AND characters, every cut named with a count and the tool
+  that sees the rest. `.lampcode/` is dropped even in git mode, because
+  nobody has gitignored it yet.
+- `noPreview`: the page gate starts `unavailable` on this surface — decided
+  by the caller from the driver before any evidence, never by the model.
+- CLI default driver is `local` (`CLI_DEFAULT_DRIVER`); the server default
+  stays `e2b`. build, session and host go through `turnRunner`.
+
+### Found on the mock run, fixed in the same change
+
+**The free in-loop checks judged a repository from one turn's slice of it.**
+`deterministicObjection` runs `findWiringGaps`/`findDeadCode` over the
+build's in-memory record. On the web that record IS the project; in a
+repository it holds only what this turn wrote, so "nothing imports
+app/page.tsx" is an absence the set cannot prove. The first e2e run showed
+the loop nudging twice on a correct one-file change — free with the mock,
+two paid rounds chasing a phantom with a real model. Skipped for
+`local_agent`; the same analysers are its tools, which read the disk.
+
+**The answer was printed twice** — streamed, then again as the closing
+summary. A summary that only repeats the stream is now dropped
+(whitespace-insensitive, exact repeat only).
+
+**The repository map's header was unbounded**: the path list honoured
+`maxChars`, but a package.json with many scripts could push the summary
+past it. Found by a case, fixed with a marked cut.
+
+### Measured
+
+`scripts/local-agent.test.ts`, 84 checks. Seventeen canaries, seventeen red
+— after three holes were closed: a bare side-effect `import "x"` was
+invisible to the import reader; the skills case used a prompt with no
+skill-loading words, and the skill-BODY skip turned out to be unobservable
+(this agent infers no build type), so it is pinned at the source beside the
+behavioural case for the skill INDEX; and the repeated-summary case used a
+summary that could never match the streamed line.
+
+Mock end-to-end run, now with NO `--driver` flag: all 27 checks pass —
+no classifier request, a map naming the pre-existing README.md, the folder
+tools offered and the web sandbox's not, the repository agent's prompt, the
+answer printed once, turn 2 carrying turn 1's question and answer. Turn 1
+printed 188 lines (from 927).
+
+`npm run typecheck` 0, `npm test` 0, `npm run build` 0.
+
+### Still open
+
+- **Shell commands in the approval tier wait for an answer the terminal
+  cannot give**, then read as declined (M3).
+- No git checkpoint and no `/undo` (M3).
+- 14 `DATABASE_URL is not set` lines and debug `console.log`s (`[parser]`,
+  `[stream]`) still reach the terminal (M5).
+- No memory files yet (M6). The map points the model at AGENTS.md/CLAUDE.md
+  if present, which is the bridge until then.
+- **No real-model run.** Everything above is the mock. Whether
+  `gpt-6-sol` on `/v1/responses` actually explores before editing and
+  verifies with the project's commands is the next measurement, and it
+  spends money, so it waits to be asked for.

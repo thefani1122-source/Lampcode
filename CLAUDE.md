@@ -1252,9 +1252,20 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
 
 The product was a browser-only surface whose build loop reached straight for a
 WebSocket, a Postgres and E2B. It now runs from a terminal on the user's own
-machine as well, and **the same `runFastBuild` serves both** — there is no
-second build loop, which is the only reason this does not become bite 4 at
-scale.
+machine as well, and **the tool loop, the tools, the gates and the gateway are
+one copy across both** — there is no second LOOP, which is the only reason
+this does not become bite 4 at scale.
+
+**There IS a second ENTRY since 2026-12-21, and the paragraph above used to say
+there was not.** On `--driver local` (the CLI's default) a turn runs
+`src/build/run-local-agent.ts`, not `runFastBuild`: `runFastBuild` is an app
+generator (classifier, template, repair loops, preview) and every one of those
+stages is wrong inside a repository the user already has. The local agent
+calls the SAME dispatcher with agent type `local_agent`, its own prompt, a
+repository map (`src/agents/repo-map.ts`) and the allow-list in
+`src/agents/local-agent-tools.ts`. `scripts/local-agent.test.ts` fails if the
+entry imports the classifier, planner, template or the build loop. `--driver
+e2b` still runs `runFastBuild`. HISTORY, 2026-12-21, has the reasoning.
 
 Three seams made that possible, and all three share one shape — a module-level
 registry with a `setX(impl)` that returns a `restore()`, and an `x()` the
@@ -1338,7 +1349,8 @@ it, never an ignore, and a value flag followed by another flag is refused
 rather than swallowing it — `--dir --driver local` would otherwise set the
 directory to `"--driver"`.
 
-**Driver selection is fail-closed.** Absent, empty or whitespace gives `e2b`;
+**Driver selection is fail-closed.** Absent, empty or whitespace gives `e2b` on
+the server and **`local` in the CLI** (`CLI_DEFAULT_DRIVER`, since 2026-12-21);
 anything else **throws** `UnknownDriverError` naming the value and where it
 came from. `local` with no project directory throws rather than defaulting to
 `process.cwd()` — a silent default there writes a build into whatever
