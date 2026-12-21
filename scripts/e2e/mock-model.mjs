@@ -17,6 +17,8 @@ import http from "node:http";
 
 export const BUILD_REPLY = "I wrote app/page.tsx with a counter. Done.";
 export const QUERY_REPLY = "Last time I built a counter page.";
+export const INSTALL_REPLY = "I could not install left-pad, so I left it out.";
+export const INSTALL_COMMAND = "npm install left-pad";
 
 const FILES = [
   {
@@ -52,6 +54,18 @@ function reply(j, requests) {
       }),
     };
   }
+  // Checked before QUESTION: a later turn carries the earlier prompts in its
+  // history, so "QUESTION" is in the body of every turn after the second.
+  if (toolNames.includes("shell") && lastUser.includes("INSTALL") && toolResults === 0) {
+    return {
+      tool_calls: [{
+        index: 0, id: "call_install", type: "function",
+        function: { name: "shell", arguments: JSON.stringify({ command: INSTALL_COMMAND }) },
+      }],
+      finish: "tool_calls",
+    };
+  }
+  if (toolNames.length > 0 && lastUser.includes("INSTALL")) return { content: INSTALL_REPLY };
   if (toolNames.length > 0 && all.includes("QUESTION")) return { content: QUERY_REPLY };
   if (toolNames.includes("write_files") && toolResults === 0) {
     return {

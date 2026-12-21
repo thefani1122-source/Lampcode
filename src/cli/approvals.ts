@@ -116,7 +116,7 @@ export function createApprover(deps: ApproverDeps): {
     } catch {
       taken = false;
     }
-    if (!taken) deps.out(`  ✗ too late: that request had already expired, so \`${req.what}\` was not done.`);
+    if (!taken) deps.out(`  ✗ too late: that request had already expired, so the agent did not ${req.what}.`);
     else deps.out(said);
   };
 
@@ -129,14 +129,14 @@ export function createApprover(deps: ApproverDeps): {
       await settle(
         req,
         false,
-        `  ✗ not allowed: there is no terminal to ask, so \`${req.what}\` was not done. ` +
+        `  ✗ not allowed: there is no terminal to ask, so the agent did not ${req.what}. ` +
           `Run with --yes to allow commands like this one.`,
       );
       return;
     }
     const left = deadline - now();
     if (left <= 0) {
-      await settle(req, false, `  ✗ no answer in time, so \`${req.what}\` was not done.`);
+      await settle(req, false, `  ✗ no answer in time, so the agent did not ${req.what}.`);
       return;
     }
     const ac = new AbortController();
@@ -153,11 +153,11 @@ export function createApprover(deps: ApproverDeps): {
       clearTimeout(timer);
     }
     if (ac.signal.aborted && answer === null) {
-      await settle(req, false, `  ✗ no answer in ${Math.round(req.timeoutMs / 1000)}s, so \`${req.what}\` was not done.`);
+      await settle(req, false, `  ✗ no answer in ${Math.round(req.timeoutMs / 1000)}s, so the agent did not ${req.what}.`);
       return;
     }
     const approved = isYes(answer);
-    await settle(req, approved, approved ? `  ✓ allowed: ${req.what}` : `  ✗ declined: \`${req.what}\` was not done.`);
+    await settle(req, approved, approved ? `  ✓ allowed: ${req.what}` : `  ✗ declined, so the agent did not ${req.what}.`);
   };
 
   return {

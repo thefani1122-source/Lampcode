@@ -60,7 +60,9 @@ export const shellHandler: ToolHandler = async (
         toolInput: { command },
         timeoutMs: APPROVAL_TIMEOUT_MS,
         tier: "approval",
-        tierNote: `Runs a command in this project's sandbox: ${verdict.reason}.`,
+        tierNote: isUserWorkspace(projectId)
+          ? `Runs in your project folder: ${verdict.reason}.`
+          : `Runs a command in this project's sandbox: ${verdict.reason}.`,
         sessionId,
       });
       asked = true;

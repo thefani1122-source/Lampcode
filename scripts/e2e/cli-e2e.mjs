@@ -32,13 +32,14 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BUILD_REPLY, QUERY_REPLY, startMockModel } from "./mock-model.mjs";
+import { BUILD_REPLY, INSTALL_COMMAND, INSTALL_REPLY, QUERY_REPLY, startMockModel } from "./mock-model.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const BIN = join(REPO, "dist", "bin.js");
 const TURN_TIMEOUT_MS = 10 * 60_000;
 const FIRST_PROMPT = "make a counter page";
 const SECOND_PROMPT = "QUESTION: what did you build last time?";
+const THIRD_PROMPT = "INSTALL left-pad and use it";
 const USER_ENV = "LLM_PROVIDER_MODE=openai\nMY_OWN_SECRET=keep-me # with a hash\n\nexport OTHER='quoted'\n";
 
 if (!existsSync(BIN)) {
@@ -72,11 +73,15 @@ const env = {
   MODAL_REASONING_EFFORT: "off",
 };
 
-function turn(prompt) {
+function turn(prompt, { yes = true } = {}) {
+  return run(["build", prompt, "--dir", project, ...(yes ? ["--yes"] : [])]);
+}
+
+function run(argv) {
   const started = Date.now();
   const before = mock.requests.length;
   return new Promise((resolveTurn) => {
-    const child = spawn(process.execPath, [BIN, "build", prompt, "--dir", project, "--yes"], {
+    const child = spawn(process.execPath, [BIN, ...argv], {
       env,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -101,6 +106,13 @@ const t1 = await turn(FIRST_PROMPT);
 writeFileSync(join(home, "turn-1.log"), t1.out);
 const t2 = await turn(SECOND_PROMPT);
 writeFileSync(join(home, "turn-2.log"), t2.out);
+// Phase 2, M3. No --yes and stdin is not a terminal, so an install the model
+// asks for must be refused AT ONCE — not after the two-minute approval timeout.
+const t3 = await turn(THIRD_PROMPT, { yes: false });
+writeFileSync(join(home, "turn-3.log"), t3.out);
+const pageBeforeUndo = existsSync(join(project, "app", "page.tsx"));
+const u1 = await run(["undo", "--dir", project]);
+const u2 = await run(["undo", "--dir", project]);
 await mock.close();
 
 // ── asserted: what phase 1 fixed ──────────────────────────────────────────
@@ -118,7 +130,8 @@ ok("no .env.local was written into the user's folder", !existsSync(join(project,
 ok("no workspace/ folder at the top of the user's folder", !existsSync(join(project, "workspace")));
 ok("the records live under .lampcode/", existsSync(join(project, ".lampcode", "sessions")));
 // Phase 2, M1: the user's folder is the workspace.
-ok("the built file app/page.tsx is in the user's folder", existsSync(join(project, "app", "page.tsx")));
+// Read before `lampcode undo` below removes it again.
+ok("the built file app/page.tsx is in the user's folder", pageBeforeUndo);
 ok("no template shims (components/) were written into it", !existsSync(join(project, "components")));
 ok("no template preview was started or waited for", !/starting preview/.test(t1.out));
 ok("the user's README.md is untouched", readFileSync(join(project, "README.md"), "utf8") === "# my app\n");
@@ -156,15 +169,38 @@ const messages = existsSync(join(project, ".lampcode", "messages"))
   : [];
 ok("both turns left a conversation record", messages.length >= 2, messages.join(", "));
 
+console.log("── turn 3: an install, with no terminal to ask ──");
+ok("the turn finishes and exits 0", t3.code === 0, `exit ${t3.code}`);
+ok("the install was asked for (so nothing below is vacuous)", t3.out.includes(`approval needed: $ ${INSTALL_COMMAND}`), t3.out.slice(-2000));
+ok("and refused at once, naming --yes", /no terminal to ask/.test(t3.out) && /--yes/.test(t3.out));
+ok("in well under the two-minute approval timeout", t3.seconds < 60, `${t3.seconds}s`);
+const afterDenial = t3.requests.find((r) => r.toolResults > 0);
+ok("the model was told it was denied", afterDenial !== undefined && /Denied/.test(afterDenial.body));
+ok("its answer is printed", t3.out.includes(INSTALL_REPLY));
+ok("nothing was installed", !existsSync(join(project, "node_modules")));
+
+console.log("── undo ──");
+ok("turn 1 said how to undo it", /\/undo/.test(t1.out));
+ok("`lampcode undo` exits 0", u1.code === 0, u1.out);
+ok("and says it undid turn 1, not the question or the refused install",
+  u1.out.includes("Undid") && u1.out.includes(FIRST_PROMPT), u1.out);
+ok("the file turn 1 wrote is gone", !existsSync(join(project, "app", "page.tsx")));
+ok("and the app/ directory it created for it", !existsSync(join(project, "app")));
+ok("the user's README.md and .env are untouched by undo",
+  readFileSync(join(project, "README.md"), "utf8") === "# my app\n" && readFileSync(join(project, ".env"), "utf8") === USER_ENV);
+ok("a second undo says there is nothing left", u2.code === 0 && /Nothing to undo/.test(u2.out), u2.out);
+ok("undo asked the model nothing", u1.requests.length === 0 && u2.requests.length === 0);
+ok(".lampcode/ keeps itself out of git", existsSync(join(project, ".lampcode", ".gitignore")));
+
 // ── reported, not asserted: what phase 1 did not fix ──────────────────────
 const dbErrors = (t1.out + t2.out).match(/DATABASE_URL is not set/g)?.length ?? 0;
 const userFiles = readdirSync(project).filter((n) => n !== ".lampcode" && n !== ".env");
-console.log("\n── KNOWN GAPS (phase 2, after M2) — reported, not asserted ──");
-console.log(`· turn 1 took ${t1.seconds}s; turn 2 took ${t2.seconds}s`);
+console.log("\n── KNOWN GAPS (phase 2, after M3) — reported, not asserted ──");
+console.log(`· turn 1 took ${t1.seconds}s; turn 2 took ${t2.seconds}s; turn 3 took ${t3.seconds}s`);
 console.log(`· ${dbErrors} "DATABASE_URL is not set" line(s) still reach the terminal`);
 console.log(`· turn 1 printed ${t1.out.split("\n").length} lines for a one-file build — most of them server log lines`);
 console.log(`· a dev server that has already EXITED is still waited for in full (${/Process: DEAD/.test(t1.out) ? "seen on this run" : "not seen on this run"})`);
-console.log(`· things in the user's folder after the build: ${userFiles.length ? userFiles.join(", ") : "none"}`);
+console.log(`· things in the user's folder after the turns and the undo: ${userFiles.length ? userFiles.join(", ") : "none"}`);
 console.log(`\nfull output: ${join(home, "turn-1.log")} and ${join(home, "turn-2.log")}`);
 
 console.log(failures === 0 ? "\nAll terminal end-to-end checks passed" : `\n${failures} terminal end-to-end check(s) failed.`);

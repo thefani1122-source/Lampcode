@@ -406,11 +406,28 @@ try {
         denied.lines.join("\n"));
       ok("the request line shows the command itself", denied.lines.some((l) => l.includes("? approval needed: $ rm -r junk")),
         denied.lines.join("\n"));
+      ok("and nothing prints the payload as JSON", !denied.lines.some((l) => l.includes("{\"")), denied.lines.join("\n"));
 
       const allowed = await run("allow", "rm -r junk");
       ok("--yes runs an approval command", !existsSync(join(dir, "junk")), allowed.out);
       ok("and still PRINTS what it allowed", allowed.lines.some((l) => l.includes("allowed by --yes") && l.includes("rm -r junk")),
         allowed.lines.join("\n"));
+
+      {
+        let asked = "";
+        const approver = approvals.createApprover({
+          policy: "ask", ask: async (q) => { asked = q; return "n"; }, resolve: resolveApproval, out: () => {},
+        });
+        const restoreReporter = setBuildReporter(new TerminalReporter({ write: () => {}, onApprovalRequired: approver.onApprovalRequired }));
+        try {
+          await call(shellHandler, { command: "rm -r junk" }, freshCtx(projectId, "turn-ask"));
+          await approver.idle();
+        } finally {
+          restoreReporter();
+        }
+        ok("in the user's folder the question says YOUR PROJECT FOLDER, not a sandbox",
+          /your project folder/.test(asked) && !/sandbox/.test(asked), asked);
+      }
 
       const refused = await run("allow", "git push origin main");
       ok("--yes does not reach a REFUSED command: it is refused before any approval",
@@ -538,8 +555,8 @@ try {
       const a = approvals.createApprover({ policy: "ask", ask: async () => "y", resolve: () => false, out: (l) => lines.push(l) });
       a.onApprovalRequired(req("late"));
       await a.idle();
-      ok("a yes that arrives after the request expired says the command was NOT done",
-        lines.some((l) => /too late/.test(l) && /not done/.test(l)), lines.join("\n"));
+      ok("a yes that arrives after the request expired says the command was NOT run",
+        lines.some((l) => /too late/.test(l) && /did not run `cmd-late`/.test(l)), lines.join("\n"));
     }
 
     // Unanswerable requests approve nothing.
@@ -572,6 +589,24 @@ try {
       new TerminalReporter({ write: (l) => quiet.push(l), onApprovalRequired: () => quiet.push("approver") })
         .emitToRoom("s", "build:progress", { message: "x" });
       ok("and only for approval requests", !quiet.includes("approver"));
+
+      const withApprover: string[] = [];
+      new TerminalReporter({ write: (l) => withApprover.push(l), onApprovalRequired: () => {} })
+        .emitToRoom("s", "build:write_action_denied", { toolName: "shell" });
+      const alone: string[] = [];
+      new TerminalReporter({ write: (l) => alone.push(l) }).emitToRoom("s", "build:write_action_denied", { toolName: "shell" });
+      ok("with an approver, the bare denial line is not printed a second time", withApprover.length === 0, JSON.stringify(withApprover));
+      ok("without one, the denial is still printed — it is then the only record", alone.length === 1 && /not done/.test(alone[0]!));
+    }
+
+    // The decision lines read as sentences: the command once, in backticks once.
+    {
+      const lines: string[] = [];
+      const a = approvals.createApprover({ policy: "ask", ask: async () => "n", resolve: () => true, out: (l) => lines.push(l) });
+      a.onApprovalRequired(req("w"));
+      await a.idle();
+      ok("a declined line names the command once, without doubled backticks",
+        lines.length === 1 && lines[0]!.includes("did not run `cmd-w`") && !lines[0]!.includes("``"), lines.join("\n"));
     }
   }
 

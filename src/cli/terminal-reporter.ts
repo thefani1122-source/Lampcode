@@ -426,6 +426,12 @@ export class TerminalReporter implements BuildReporter {
       this.spoken = "";
     }
 
+    // With an approver attached, the decision has just been printed by it,
+    // WITH its reason; this event carries only the tool's name, so printing
+    // it too says the same thing twice and less clearly. Without one (a
+    // reporter used on its own) it is the only record and is printed.
+    if (event === "build:write_action_denied" && this.onApprovalRequired !== null) return;
+
     if (renderer !== undefined) {
       for (const l of renderer(data)) this.out(this.paint(l.text, l.colour));
       // After the line, so the question follows what it is about.
