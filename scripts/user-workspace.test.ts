@@ -122,11 +122,24 @@ try {
     readFileSync(join(dir, "src", "other.ts"), "utf8") === "export const untouched = true;\n"
       && readFileSync(join(dir, "package.json"), "utf8").includes('"theirs"'));
 
+  // A later write in the same build writes ONLY its own files. Rewriting
+  // everything the build holds would push the model's earlier copy of
+  // src/new.ts over the user's edit — or, with the ledger, refuse an
+  // unrelated write because of a file the call never named.
+  writeFileSync(join(dir, "src", "new.ts"), "export const n = 2; // the user's edit\n");
+  const r1b = await call(writeFilesHandler, { files: [{ path: "src/third.ts", content: "export const t = 3;\n" }] }, ctx);
+  ok("a second write in the same build writes only its own file",
+    existsSync(join(dir, "src", "third.ts")) && /Wrote 1 file/.test(r1b), r1b);
+  ok("and leaves the user's edit to an earlier file alone",
+    readFileSync(join(dir, "src", "new.ts"), "utf8") === "export const n = 2; // the user's edit\n");
+  writeFileSync(join(dir, "src", "new.ts"), "export const n = 2;\n");
+
   // ── 3. an existing file the model never read is refused ─────────────────
   const r2 = await call(writeFilesHandler, { files: [{ path: "src/existing.ts", content: "BLIND\n" }] }, ctx);
   ok("overwriting an existing file the model never read is REFUSED",
     readFileSync(join(dir, "src", "existing.ts"), "utf8") === "export const a = 1;\n", r2);
-  ok("the refusal says to read it first", /read_file/.test(r2) && /Nothing was written/.test(r2), r2);
+  ok("the refusal says it was never read — not that it changed",
+    /has not been read/.test(r2) && /read_file/.test(r2) && /Nothing was written/.test(r2) && !/changed on disk/.test(r2), r2);
   ok("a refused write leaves no trace in the build's record",
     ctx.generatedFiles["src/existing.ts"] === undefined, JSON.stringify(ctx.generatedFiles));
 
