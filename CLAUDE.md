@@ -1337,9 +1337,11 @@ script passes its entry on the command line, which **overrides**
 Commands today: `lampcode doctor` (toolchain, identity, driver, records,
 configuration, preflight — and it deliberately does **not** create the record
 directory), `lampcode build "<prompt>"`, `lampcode config` (what was resolved
-and from where), `lampcode session` (the interactive loop) and `lampcode host`
-(one build at a time over stdin/stdout as JSON lines — what the desktop window
-talks to, not meant to be typed). **Bare
+and from where), `lampcode session` (the interactive loop), `lampcode undo
+[force]` (reverse the last turn's file changes, since 2026-12-21 — see "Undo
+and approvals" below) and `lampcode host` (one build at a time over
+stdin/stdout as JSON lines — what the desktop window talks to, not meant to be
+typed). **Bare
 `lampcode` is `session`, not `help`** — a coding agent you have to pass a
 prompt to on every turn is a different product from one you talk to, and
 `--help`/`-h` still wins over everything. Value flags `--dir`,
@@ -1401,6 +1403,32 @@ throws, keeps the session OPEN; and a non-TTY invocation is refused with exit
 2 rather than reading a prompt from a pipe. The banner says outright that a
 prompt is a real build that spends real money, and that Ctrl-C during a build
 ends the session.
+
+**That last sentence was FALSE until 2026-12-21**, measured in a pty: readline
+leaves the terminal in raw mode while paused, so Ctrl-C during a session build
+was a byte in a paused stream rather than a signal — no interrupt handler ran,
+and the `^C` then closed the session the moment the prompt came back. The
+session now puts the terminal in cooked mode for the length of a build and
+back to raw before readline resumes; `turn-undo.test.ts` pins the order.
+
+**Undo and approvals (2026-12-21, phase 2 M3).** On the local driver every
+change the agent makes to the user's folder — through `write_files`,
+`edit_file`, `delete_file` — is written to `<project>/.lampcode/checkpoints/`
+by `src/preview/turn-journal.ts` BEFORE it reaches the file, and a change
+whose record cannot be saved is NOT made. Shell commands that may change the
+folder are recorded before they run, and undo names them as not reversed.
+`/undo` and `lampcode undo` restore the last turn and are all-or-nothing: a
+file edited since the turn refuses the whole undo, naming it, unless `force`.
+A damaged or tampered record is refused, never read as "nothing to undo". It
+is a journal and **not git** on purpose: every git mechanism touches the
+user's branch, index or stash, and `stash create` misses untracked files.
+`.lampcode/` gets a `.gitignore` of `*` so copies of the user's files stay out
+of their repository. Approval-tier shell commands are answered from the
+terminal by `src/cli/approvals.ts`: `[y/N]` on a TTY (Enter is no, no answer
+by the deadline is no), `--yes` allows and still prints each one, and with no
+terminal the answer is no AT ONCE — before, every `npm install` waited out the
+two-minute timeout and was then refused. A REFUSED command never reaches an
+approval, so `--yes` cannot reach it.
 
 **The package ships `dist` and nothing else.** `npm pack --dry-run` before the
 `files` field: **551 files, 3.1 MB** — all of `src/`, `scripts/`, the skills,
@@ -1643,7 +1671,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 7,238 cases across 161 suites, costs nothing, needs no credentials
+npm test             # 7,725 cases across 183 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

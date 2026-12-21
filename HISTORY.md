@@ -11241,3 +11241,106 @@ printed 188 lines (from 927).
   `gpt-6-sol` on `/v1/responses` actually explores before editing and
   verifies with the project's commands is the next measurement, and it
   spends money, so it waits to be asked for.
+
+## 2026-12-21 — phase 2, M3: undo, terminal approvals, and Ctrl-C in a session
+
+Approved as designed in phase 2: file edits go straight to the user's folder
+with a way back, approval-tier commands ask, refused stays refused, `--yes`
+gives full trust.
+
+### The undo record is a journal, not git — a change from the approved wording
+
+The design said "git checkpoint". Worked through on paper first, every git
+mechanism touches something of the user's: a commit moves their branch, a
+stash rewrites their index and working tree, `git stash create` ignores
+untracked files (where most new files of a turn live), and none of it works in
+a folder that is not a repository. The user-visible promise is the same and
+the mechanism is safer, so it is `src/preview/turn-journal.ts`: per turn, the
+bytes before (base64, so a binary file survives), a hash of what the turn
+left, the file's mode, and any directories it created. Stored in
+`<project>/.lampcode/checkpoints/NNNNNN-<turn>.json`, which the write tools
+already refuse to the agent.
+
+Three rules, each with cases and canaries:
+
+1. **Recorded before, or not changed.** `writeUserWorkspace` decides every
+   change, records them all, THEN writes; the delete door and the shell tool
+   record before acting. A record that cannot be saved (disk, a file over
+   10 MB) throws, and the tool reports that nothing was changed. A crash
+   between record and write leaves a file in its "before" state, which undo
+   reads as already restored — so the order is safe both ways.
+2. **Undo never discards the user's later edit.** A file is restored only if
+   it still holds exactly what the turn left; otherwise the WHOLE undo is
+   refused, naming the file, unless `force`.
+3. **What it cannot reverse, it names.** Commands are recorded as they run and
+   listed by undo. A commands-only turn is a record of its own, so `/undo`
+   after an `npm install` turn does not silently reach past it to an older
+   edit.
+
+A turn that changed nothing writes nothing, so `/undo` reaches the last turn
+that did something. A damaged record throws `JournalCorruptError` naming its
+path; a record naming `../x`, `.env`, `.git/…` or `.lampcode/…` is refused as
+damaged. A restore that fails partway rewrites the record with only what is
+left and says where it stopped.
+
+**Found by its own case:** a path whose parent had become a FILE made
+`readFile` throw `ENOTDIR`, and undo crashed with a raw errno instead of
+reporting a partial restore. `ENOTDIR` now reads as absent.
+
+### Approvals answered from the terminal
+
+Before: the CLI printed "? approval needed" and nobody could answer, so every
+approval-tier command (`npm install`, `rm -r`, anything unrecognised) waited
+the full `APPROVAL_TIMEOUT_MS` (120 s) and was then denied. `src/cli/approvals.ts`
+answers through the existing `resolveApproval`:
+
+- TTY → `[y/N]`; only `y`/`yes` approves; no answer by the deadline is no;
+- `--yes` → allowed, and each one is still printed;
+- no TTY and no `--yes` → no AT ONCE, naming `--yes`.
+
+Requests are queued and asked one at a time, each keeping the deadline it
+arrived with. A connector's tool input is never printed or asked about (it can
+carry a credential); a shell command, which IS the question, is. `shell.ts`
+needed no change for the policy: a refused command is refused before any
+approval is requested, so `--yes` cannot reach one.
+
+### Ctrl-C during a session build reached nothing
+
+Measured in a pty before writing any code: with `readline` paused, stdin stays
+in RAW mode, so Ctrl-C during a build is a byte in a paused stream — the
+process SIGINT handler never ran (the measurement timed out instead), and the
+`^C` was read when the prompt came back, closing the session. So the banner's
+"Ctrl-C during a build ends the session" was false, and on `--driver e2b` that
+is a sandbox left billing. The session now sets cooked mode for the build and
+raw mode again before `rl.resume()`. At an approval question readline holds
+the terminal raw, so its `SIGINT` is forwarded to the process: same interrupt
+as anywhere else.
+
+### Measured
+
+- `scripts/turn-undo.test.ts`, 125 checks, real temp directory, real tools.
+  **27 canaries, 27 red** — after one hole was closed: removing the
+  "restored files leave the record after a partial undo" step stayed green,
+  because the already-restored check covered it. The difference shows only
+  when the user edits a restored file before continuing; that case exists now.
+- Mock e2e, 43/43: turn 3 asks for `npm install left-pad` with no terminal and
+  is refused in 1 s (was 120 s) with `--yes` named; `lampcode undo` on the
+  built CLI removes turn 1's file and the `app/` it created, leaves README.md
+  and `.env` byte-identical, and asks the model nothing; a second undo says
+  there is nothing left.
+- A real pty session of the built CLI: `[y/N]` appeared, `n` declined, `/undo`
+  restored. Three wording faults found there and fixed (doubled backticks, the
+  user's folder called a sandbox, a repeated "not done: shell" line).
+- `npm run typecheck` 0, `npm test` 0 (7,725 checks), `npm run build` 0.
+
+### Still open
+
+- **No real-model run.** Everything above is the mock.
+- Ctrl-C during a build is fixed in the session; it has not been measured on
+  the built CLI in a pty with a build long enough to interrupt (the mock
+  finishes in about a second). The mechanism was measured on its own.
+- A command's own effects are named, never reversed. Git-aware reporting of
+  what a command changed (`git status` before and after) is possible later.
+- Desktop (`lampcode host`) still answers approvals through its own `approve`
+  command; nothing here changed it.
+- Terminal noise (M5) and memory files (M6) as before.
