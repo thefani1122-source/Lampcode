@@ -11071,3 +11071,80 @@ Known gaps, reported by the run rather than asserted — phase 2:
 - The local driver passes the CLI's whole `process.env` — model key included —
   to every command the model runs.
 - `.lampcode/` is created in the user's repo and is not gitignored.
+
+## 2026-12-21 — phase 2, M1: the user's folder is the workspace
+
+Approved design: a separate `runLocalAgent` entry (M2), edits straight to the
+user's files with git checkpoints (M3), and the CLI defaulting to `local`. M1
+is the ground those stand on, built inside today's `runFastBuild`.
+
+### What was wrong (found reading the code, confirmed on the mock run)
+
+On the local driver the user's folder was only the PREVIEW mirror. The
+handle existed only once a dev server was up, so `write_files` failed with
+"No live E2B sandbox" before that. Every write rewrote the whole in-memory
+project over the user's files. Existing code came from the stale `outputDir`
+copy, capped at 60 KB, which `read_file`/`edit_file` preferred over the disk.
+The template's shims (`components/ui/*`) landed in the user's repo, and the
+model's commands inherited the CLI's whole environment, model key included.
+
+### What changed
+
+- `attachUserWorkspace` registers the folder with no preview; the loop skips
+  `lastRecoverableOutputDir`, the storage fallback and both prewarms there.
+- A write in the user's folder writes only that call's files — no
+  `BAKED_FILES` filter, patches, shims, installs or dev-server restarts.
+- **A read-before-write ledger** (`refusedWorkspaceChanges`): an existing file
+  may be replaced or deleted only if this session saw its current content.
+  Never read → refused, "call read_file first". Read, then changed on disk →
+  refused, "read it again". New files and identical content pass. The tools
+  ask BEFORE recording, so a refused path never enters the build's record,
+  and a batch with one refused file writes none of it. `edit_file` reads the
+  disk itself and its exact-string match is anchored on that read, so it
+  counts as having seen the file. `delete_file` peeks to learn a file exists
+  WITHOUT counting as a read.
+- `src/preview/user-paths.ts` (imports nothing): `.env` and `.env.*` (except
+  `.example`/`.sample`/`.template`), any `.git` segment, and a top-level
+  `.lampcode` are protected — refused by the tools AND by the local driver
+  itself, so a caller that bypasses the service still cannot write a secret.
+  The driver also refuses removing the project root or a directory holding a
+  protected file.
+- `commandEnvironment` hides every name in `config.ts`'s schema
+  (`SETTING_NAMES`, 63) plus names that came from `~/.lampcode/config.json`.
+  The project's own `.env` names are NOT hidden — they are the project's.
+- No template-owned refusal and no Supabase upload in the user's folder; the
+  tools say no preview checked the work and to use the project's commands.
+- **No template preview in the user's folder.** The first e2e run after the
+  above still showed `components/` and a 180 s wait: the post-build preview
+  took the template's path. It is not started there now, and the terminal
+  says there is no preview. A real preview is M4's.
+
+### Measured
+
+`scripts/user-workspace.test.ts`, 69 checks against a real temp directory
+through the real tool handlers. Ten canaries, ten red — after two weak cases
+were found and fixed: a disabled never-read check fell through to the
+changed-on-disk refusal, whose message also names `read_file`, and a
+whole-project rewrite was invisible while the record held only this turn's
+files. A third canary was itself wrong (it added a function instead of
+changing one), and one property — the driver's `remove` refusing `.env` — had
+no case at all until the canary looked for one.
+
+Mock end-to-end run: all 21 checks pass, including the four new M1 ones.
+**Turn 1: 362 s → 1 s**, and after the build the user's folder holds only
+`app/` beside its `.env`.
+
+`npm run typecheck` 0, `npm test` 0 (7,504 checks), `npm run build` 0.
+
+### Still open, reported by the e2e run
+
+- 54 `DATABASE_URL is not set` lines and ~930 output lines for a one-file
+  build (M5).
+- The repair loops after the tool loop still write the whole build set
+  through `writeFilesToSandbox`. Through the ledger that is a no-op for files
+  unchanged since this build wrote them; a file the user edited mid-build
+  would be refused and the repair would fail loudly rather than overwrite it.
+  M2's separate entry is where those loops stop running on a repo.
+- The system prompt is still the app generator's, and the classifier still
+  picks a framework for an existing repo (M2).
+- No git checkpoint yet, so `/undo` does not exist (M3).
