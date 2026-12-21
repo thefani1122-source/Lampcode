@@ -11212,7 +11212,7 @@ past it. Found by a case, fixed with a marked cut.
 
 ### Measured
 
-`scripts/local-agent.test.ts`, 84 checks. Seventeen canaries, seventeen red
+`scripts/local-agent.test.ts`, 83 checks. Seventeen canaries, seventeen red
 — after three holes were closed: a bare side-effect `import "x"` was
 invisible to the import reader; the skills case used a prompt with no
 skill-loading words, and the skill-BODY skip turned out to be unobservable
