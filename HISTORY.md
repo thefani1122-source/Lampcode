@@ -11602,3 +11602,30 @@ that kept the property — the fifth case this month to pin HOW instead of WHAT 
 and were rewritten to the property. Canaries: 21 reverts, 21 red, including the
 e2e with `setUpLogFile()` removed (5 red). `npm test` 7,921 / 0 across 186
 suites, typecheck 0, build 0.
+
+## 2026-12-21 — the two things M5's real run showed, fixed
+
+**`→ Ran a command` now names the command** (`→ Ran npm test`). The label is
+shared with the browser and stays as it is there; the terminal reads the
+`shell` call's own `args.command`. It is redacted BEFORE it is shortened —
+`redactShellOutput`'s secret shapes, a `Bearer`/`Basic`/`Token` value, the
+value of any `NAME=value` whose name says it is a secret, and
+`--password`/`--token`/`--api-key`/`--secret` values — so a cut can never
+leave half a key on screen, while `PORT=3000 npm run dev` is shown as it is.
+Every other tool's arguments are still never printed. `shell-policy.ts` joins
+the reporter's value-import allow-list on the same terms as the seam module:
+it imports nothing at all, and a case checks that.
+
+**Reasoning is marked apart from the answer.** Each reasoning line prints dim
+and prefixed `┊`; the mark is what separates them where there is no colour.
+
+Real model, same shop repo, **$0.0177**: 26 lines, both `→ Ran npm test`
+lines named, two reasoning summaries marked, `status: success`, undo restored
+5/5 files. Canaries: 7 reverts, 7 red. `npm test` 7,940 / 0, e2e 61/61.
+
+**The desktop window gets the engine changes and not the UI ones.**
+`lampcode host` runs the same `turnRunner`, so the local agent, the undo
+journal, the project checks, the log file and the ledger all apply in the
+window. Its protocol has `build`, `approve`, `answer` and `cancel` and no
+`undo`, and its renderer was written before `kind: "turn"` and the tool-result
+states existed — that is the window's own work, not done.
