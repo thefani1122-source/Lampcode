@@ -207,6 +207,14 @@ try {
   ok("the DRIVER refuses .env even when the service is bypassed",
     driverWrite instanceof ProtectedPathError && readFileSync(join(dir, ".env"), "utf8") === "SECRET=theirs\n",
     String(driverWrite));
+  let driverRemoveEnv: unknown = null;
+  try {
+    await handle.files.remove(`${dir}/.env`);
+  } catch (err) {
+    driverRemoveEnv = err;
+  }
+  ok("the DRIVER refuses to remove .env when the service is bypassed",
+    driverRemoveEnv instanceof ProtectedPathError && existsSync(join(dir, ".env")), String(driverRemoveEnv));
   let driverRemoveDir: unknown = null;
   try {
     await handle.files.remove(`${dir}/config`);
