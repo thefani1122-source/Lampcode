@@ -62,7 +62,8 @@ export const USAGE = `lampcode — build an app from a prompt, on this machine o
 
 Options
   --dir <path>        the project directory (default: the current directory)
-  --driver <name>     e2b (a remote sandbox, the default) or local (this machine)
+  --driver <name>     local (work in this folder, the default) or e2b (a remote
+                      sandbox that builds a new app from Lampcode's template)
   --store <path>      where build records are kept (default: <dir>/.lampcode)
   --color             colour the output (off by default, including on a terminal)
   --yes               do not stop to confirm anything

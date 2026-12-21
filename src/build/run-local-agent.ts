@@ -1,0 +1,241 @@
+/**
+ * The terminal's agent: one turn of work in the user's own repository —
+ * phase 2, M2 (2026-12-21).
+ *
+ * `runFastBuild` is an APP GENERATOR: it classifies the prompt, picks a
+ * framework and a template, writes into a scratch directory, runs seven repair
+ * loops shaped around that template, starts a preview and audits the result
+ * against the template's contract. Every one of those stages is wrong inside a
+ * repository the user already has — there is no template, no framework to
+ * choose, and "repair the app" means rewriting someone's code on a guess.
+ *
+ * So this is a second ENTRY, not a second LOOP. CLAUDE.md's rule that the
+ * browser and the terminal share one `runFastBuild` exists because a second
+ * copy of the build loop is where prompt-versus-reality drift (bite 4) breeds.
+ * What drifts is the tool loop, the tools, the gates and the gateway, and all
+ * of those are still the one copy: this calls the SAME dispatcher with the
+ * SAME tool handlers. What differs is only the orchestration around it, and
+ * that is genuinely different work. `local-agent.test.ts` pins the import
+ * edges: this module may not reach the classifier, the template, the planner
+ * or `run-fast-build.ts`.
+ *
+ * What a turn is here:
+ *   1. the user's folder is attached as the workspace (M1);
+ *   2. the model is handed a map of the repository and the conversation so far;
+ *   3. ONE dispatch, with the tools that work in a folder (local-agent-tools.ts),
+ *      where the model reads, changes and verifies with the project's own
+ *      commands;
+ *   4. the turn is recorded — honestly: Lampcode itself verified nothing, so a
+ *      turn that changed files is "completed", never "success".
+ */
+
+import { config } from "../server/config.js";
+import { logger } from "../server/logger.js";
+import { buildStore } from "../server/build-store.js";
+import { buildReporter } from "../websocket/build-reporter.js";
+import { loadProjectConversation } from "../websocket/message-recorder.js";
+import { getDispatcher } from "../agents/dispatcher.js";
+import { buildRepoMap } from "../agents/repo-map.js";
+import { attachUserWorkspace, userWorkspaceDir } from "../preview/e2b-service.js";
+import { costCeiling } from "../server/cost-ceiling.js";
+import { cancelledSessions, runningSessions } from "./cancel-registry.js";
+import type { BuildOutcome } from "../db/schema.js";
+
+/** Same variable and default as the build path: one ceiling, one meaning. */
+const MAX_TURN_COST_USD = costCeiling("MAX_BUILD_COST_USD", 1.0);
+
+function countToolCalls(calls: Array<{ name: string }>): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const c of calls) counts[c.name] = (counts[c.name] ?? 0) + 1;
+  return counts;
+}
+
+/**
+ * Which gateway serves the turn. `anthropic` only when the configuration says
+ * so outright. The web path's `auto` asks the user's PLAN, which is a database
+ * read a terminal does not have; a terminal user brings their own credential,
+ * and `buildPreflight` has already checked the one this mode needs.
+ */
+export function localProvider(mode: string): "anthropic" | "modal" {
+  return mode === "anthropic" ? "anthropic" : "modal";
+}
+
+/** The task the model is handed: the history, the map, and the message. */
+export function localTaskDescription(args: {
+  history: Array<{ role: "user" | "assistant"; content: string }>;
+  repoMap: string;
+  prompt: string;
+}): string {
+  const historyBlock =
+    args.history.length === 0
+      ? ""
+      : `CONVERSATION SO FAR in this folder (oldest first). The user's new message may refer back to ` +
+        `any of it — "try again", "that file", "continue" mean what this says they mean. Do NOT ask ` +
+        `the user to repeat something written here. It describes earlier turns: the files may have ` +
+        `changed since, so read them again before relying on them.\n` +
+        args.history.map((t) => `${t.role === "user" ? "User" : "You"}: ${t.content}`).join("\n") +
+        "\n\n";
+  return `${historyBlock}${args.repoMap}\n\nUSER MESSAGE:\n${args.prompt}`;
+}
+
+/**
+ * The closing line when the model wrote no answer. Never a bare "Done": an
+ * empty reply is a turn the user cannot see the result of, and why it came out
+ * empty is known in two of the three cases.
+ */
+export function emptyAnswerText(result: { budgetExhausted: boolean; turnsExhausted: boolean }): string {
+  if (result.budgetExhausted) {
+    return (
+      "I reached this turn's spending ceiling (MAX_BUILD_COST_USD) before I could finish or write " +
+      "a summary. Whatever I changed is in your folder; ask me to continue and I will pick up from it."
+    );
+  }
+  if (result.turnsExhausted) {
+    return (
+      "I ran out of rounds (AGENTIC_MAX_TURNS) before I could finish or write a summary. Whatever I " +
+      "changed is in your folder; ask me to continue and I will pick up from it."
+    );
+  }
+  return "I finished without writing an answer. Ask me again and I will reply in full.";
+}
+
+/**
+ * The record's status. "success" is kept for a turn that answered and changed
+ * nothing — a question, answered. A turn that changed files is "completed":
+ * the model may well have run the tests, but Lampcode did not, and the record
+ * must not claim a verification only the model's own account vouches for.
+ */
+export function localTurnStatus(args: { answered: boolean; changed: number; cutShort: boolean }): "success" | "completed" {
+  return args.answered && args.changed === 0 && !args.cutShort ? "success" : "completed";
+}
+
+export async function runLocalAgent(
+  sessionId: string,
+  projectId: string,
+  prompt: string,
+  userId: string,
+): Promise<void> {
+  const server = buildReporter();
+  runningSessions.add(sessionId);
+  const startedMs = Date.now();
+  let outcome: BuildOutcome | null = null;
+
+  try {
+    await buildStore().markBuildStarted(projectId, sessionId, prompt);
+
+    // Without the user's folder there is nothing for this agent to work in.
+    // Refused rather than degraded: falling back to a scratch directory is the
+    // exact behaviour M1 removed.
+    const attached = await attachUserWorkspace(projectId);
+    const dir = attached ? userWorkspaceDir(projectId) : null;
+    if (dir === null) {
+      throw new Error(
+        "The local agent works in your own folder, and the active sandbox driver does not provide one. " +
+          "Run it with --driver local.",
+      );
+    }
+
+    server?.thinking(sessionId, { text: "Reading your project…", sessionId, internal: true });
+    const [repoMap, history] = await Promise.all([
+      buildRepoMap(dir),
+      loadProjectConversation(projectId, { excludeSessionId: sessionId }),
+    ]);
+    logger.info(
+      { sessionId, projectId, files: repoMap.fileCount, listed: repoMap.listed, source: repoMap.source, turns: history.length },
+      "[local-agent] turn starting",
+    );
+
+    const result = await getDispatcher().dispatch({
+      agentType: "local_agent",
+      usageCategory: "build",
+      provider: localProvider(config.LLM_PROVIDER_MODE),
+      task: {
+        description: localTaskDescription({ history, repoMap: repoMap.text, prompt }),
+        outputFormat: "markdown",
+      },
+      sessionId,
+      userId,
+      projectId,
+      enableTools: true,
+      agenticBuild: true,
+      // There is no preview in the user's folder (M1): the page gate starts
+      // "unavailable", decided here from the surface, never by the model.
+      noPreview: true,
+      userPrompt: prompt,
+      costGuard: { cumulativeUsd: 0, maxUsd: MAX_TURN_COST_USD },
+    });
+
+    const changed = [...new Set([...Object.keys(result.generatedFiles), ...result.deletedFiles])];
+    const answered = (result.finalContent || result.content || "").trim();
+    const cutShort = result.budgetExhausted || result.turnsExhausted;
+    const summary = answered || emptyAnswerText(result);
+
+    outcome = {
+      rounds: result.rounds,
+      turnsExhausted: result.turnsExhausted,
+      budgetExhausted: result.budgetExhausted,
+      filesWritten: changed.length,
+      toolCalls: countToolCalls(result.toolCalls),
+      // Nothing here ran a gate. The page has no preview to look at; types
+      // and tests are whatever the model ran through `shell`, which is its
+      // own account, not a measurement this record can stand behind.
+      checkPage: "unavailable",
+      checkTypes: "never",
+      checkTests: "never",
+      costUsd: result.costUsd,
+      durationMs: Date.now() - startedMs,
+    };
+
+    const status = localTurnStatus({ answered: answered !== "", changed: changed.length, cutShort });
+    await buildStore().finishBuild(projectId, sessionId, {
+      status,
+      phase: 1,
+      outputDir: dir,
+      // No credits on this surface (localStoreLimitations). The real spend is
+      // recorded rather than a billed figure, so the number means something.
+      creditsUsed: 0,
+      usageUsd: result.costUsd,
+      buildOutcome: outcome,
+    });
+
+    server?.buildComplete(sessionId, {
+      sessionId,
+      // Never the files' contents: they are on disk, and this event is
+      // recorded. The paths are enough to say what changed.
+      files: {},
+      backendFiles: {},
+      backendFileCount: 0,
+      previewUrl: null,
+      totalFiles: changed.length,
+      summary,
+      ...(changed.length > 0 ? { hint: `Changed: ${changed.slice(0, 12).join(", ")}${changed.length > 12 ? `, …and ${changed.length - 12} more` : ""}` } : {}),
+    });
+    logger.info(
+      { sessionId, projectId, status, changed: changed.length, rounds: result.rounds, costUsd: result.costUsd },
+      "[local-agent] turn finished",
+    );
+  } catch (err) {
+    if (cancelledSessions.has(sessionId)) {
+      cancelledSessions.delete(sessionId);
+      return;
+    }
+    const reason = err instanceof Error ? err.message : String(err);
+    logger.error({ sessionId, projectId, err: reason }, "[local-agent] turn failed");
+    await buildStore()
+      .failBuild(projectId, sessionId, {
+        error: reason,
+        // Only when there is one: an absence is not an empty outcome (bite 29).
+        ...(outcome ? { buildOutcome: outcome } : {}),
+      })
+      .catch((storeErr: unknown) => logger.warn({ sessionId, storeErr }, "[local-agent] could not record the failure"));
+    server?.buildFailed(sessionId, {
+      sessionId,
+      phase: "BUILD",
+      reason,
+      logs: "",
+      timestamp: new Date().toISOString(),
+    });
+  } finally {
+    runningSessions.delete(sessionId);
+  }
+}

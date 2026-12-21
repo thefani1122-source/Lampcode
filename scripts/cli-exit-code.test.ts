@@ -67,10 +67,12 @@ const after = (needle: string): string => {
   const i = main.indexOf(needle);
   return i < 0 ? "" : main.slice(i, i + needle.length + 160);
 };
-const single = after("ctx.prompt,\n      identity.userId,\n      false,\n      true,\n    );");
+// Since phase 2 (M2) both call sites go through `runTurn`, the loop the
+// driver picked — the property is what follows the call, not the loop's name.
+const single = after("await runTurn(identity.sessionId, identity.projectId, ctx.prompt, identity.userId);");
 ok("`lampcode build` runs the build", single.length > 0);
 ok("`lampcode build` returns the reported outcome", single.includes("return exitCodeForBuild(pieces.reporter, identity.sessionId, io);"), single);
-const turn = after("await runFastBuild(turn.sessionId, base.projectId, prompt, base.userId, false, true);");
+const turn = after("await runTurn(turn.sessionId, base.projectId, prompt, base.userId);");
 ok("a session turn runs the build", turn.length > 0);
 ok("a session turn returns the reported outcome", turn.includes("return exitCodeForBuild(pieces.reporter, turn.sessionId, io);"), turn);
 

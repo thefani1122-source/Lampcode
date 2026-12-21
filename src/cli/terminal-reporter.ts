@@ -334,6 +334,10 @@ export class TerminalReporter implements BuildReporter {
   /** The model's answer so far, held until a whole line of it has arrived. */
   private messageBuf = "";
 
+  /** Everything the model has said this turn, so a closing summary that only
+   *  repeats it is not printed a second time. Cleared at each turn's end. */
+  private spoken = "";
+
   /**
    * Prints whatever part of the answer has not been printed yet. Called before
    * every other event, so the answer and the pipeline stay in the order they
@@ -380,6 +384,7 @@ export class TerminalReporter implements BuildReporter {
     this.seen.push({ event, known: renderer !== undefined });
 
     if (event === "build:message") {
+      this.spoken += str(data, "text");
       this.messageBuf += str(data, "text");
       const cut = this.messageBuf.lastIndexOf("\n");
       if (cut >= 0) {
@@ -391,6 +396,17 @@ export class TerminalReporter implements BuildReporter {
       return;
     }
     this.flush();
+
+    // A summary that is the answer the user has just watched stream past is
+    // printed once, not twice. Only an EXACT repeat is dropped: a summary that
+    // says anything the stream did not is printed whole.
+    if (event === "build:complete" || event === "build_failed" || event === "build:failed") {
+      if (event === "build:complete" && summaryAlreadySaid(this.spoken, str(data, "summary"))) {
+        data = { ...data };
+        delete data["summary"];
+      }
+      this.spoken = "";
+    }
 
     if (renderer !== undefined) {
       for (const l of renderer(data)) this.out(this.paint(l.text, l.colour));
@@ -479,4 +495,11 @@ export class TerminalReporter implements BuildReporter {
   emitPreviewError(_sessionId: string, data: { sessionId: string; message: string }): void {
     this.renderEvent(REPORTER_EVENT_NAMES.emitPreviewError, { ...data });
   }
+}
+
+/** Whitespace-insensitive: the stream and the summary wrap differently. */
+export function summaryAlreadySaid(spoken: string, summary: string): boolean {
+  const norm = (t: string): string => t.replace(/\s+/g, " ").trim();
+  const said = norm(summary);
+  return said !== "" && norm(spoken).includes(said);
 }

@@ -4,8 +4,10 @@
  * answers the three closed questions a build asks before the loop starts, and
  * inside the loop writes one file and then says it is done.
  *
- * A prompt containing QUESTION is classified as a query, so a second turn
- * reaches the query path — the one that reads the conversation back.
+ * A prompt containing QUESTION is answered without a write — on the web's
+ * build loop it is also classified as a query; the terminal's local agent has
+ * no classifier and simply answers. Either way the second turn is the one that
+ * reads the conversation back.
  *
  * Every request is kept in `requests`, so the run can assert on what the
  * model was actually SENT, which is the only place "the second turn remembers
@@ -30,7 +32,7 @@ function reply(j, requests) {
   const lastUser = text([...msgs].reverse().find((m) => m.role === "user"));
   const toolNames = Array.isArray(j.tools) ? j.tools.map((t) => t?.function?.name) : [];
   const toolResults = msgs.filter((m) => m.role === "tool").length;
-  requests.push({ tools: toolNames.length, toolResults, body: all });
+  requests.push({ tools: toolNames.length, toolNames, toolResults, body: all });
 
   if (lastUser.includes("intent classifier") || all.includes("You are an intent classifier")) {
     const query = all.includes("QUESTION");

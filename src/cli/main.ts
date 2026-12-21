@@ -132,7 +132,12 @@ export async function runCli(argv: readonly string[], io: CliIo = stdio): Promis
   // it (driver-selection.ts has the whole argument).
   let driverName: "e2b" | "local";
   try {
-    driverName = parseDriverName(args.driver, "--driver");
+    // A terminal's default is the folder it is standing in (phase 2, M2): an
+    // agent you run inside your repository should work on your repository.
+    // The server's default stays e2b — that is DEFAULT_DRIVER, and the web
+    // product has no folder of the user's to work in. Only an ABSENT flag
+    // defaults; a present one is still validated and a typo still refuses.
+    driverName = args.driver.trim() === "" ? CLI_DEFAULT_DRIVER : parseDriverName(args.driver, "--driver");
   } catch (err) {
     io.err(err instanceof UnknownDriverError ? err.message : String(err));
     return 2;
@@ -179,9 +184,9 @@ export async function runCli(argv: readonly string[], io: CliIo = stdio): Promis
         installInterruptHandler,
         identity: localIdentity,
         runBuild: async (sessionId, projectId, prompt, userId) => {
-          const { runFastBuild } = await import("../build/run-fast-build.js");
+          const runTurn = await turnRunner(driverName);
           try {
-            return await runFastBuild(sessionId, projectId, prompt, userId, false, true);
+            return await runTurn(sessionId, projectId, prompt, userId);
           } finally {
             await settleHistory();
           }
@@ -339,6 +344,29 @@ async function installPieces<R extends BuildReporter>(
  * — that file is Lampcode's, whatever names it holds. A name the user's shell
  * or the project's .env set for their own app is theirs and still passes.
  */
+/** The CLI's driver when `--driver` is absent — see the comment at the parse. */
+export const CLI_DEFAULT_DRIVER = "local" as const;
+
+/** One turn, whichever loop runs it. */
+export type TurnRunner = (sessionId: string, projectId: string, prompt: string, userId: string) => Promise<void>;
+
+/**
+ * Which loop a turn runs on (phase 2, M2).
+ *
+ * `local` works in the user's repository through `runLocalAgent`; `e2b`
+ * generates a new app in a remote sandbox through `runFastBuild`, as the web
+ * product does. Imported dynamically, like every heavy module here, so
+ * `--help` pulls neither (bite 9).
+ */
+export async function turnRunner(driverName: "e2b" | "local"): Promise<TurnRunner> {
+  if (driverName === "local") {
+    const { runLocalAgent } = await import("../build/run-local-agent.js");
+    return runLocalAgent;
+  }
+  const { runFastBuild } = await import("../build/run-fast-build.js");
+  return (sessionId, projectId, prompt, userId) => runFastBuild(sessionId, projectId, prompt, userId, false, true);
+}
+
 export async function hiddenFromCommands(config: Pick<LoadedConfig, "sources">): Promise<string[]> {
   const { SETTING_NAMES } = await import("../server/config.js");
   const fromUserConfig = [...config.sources].filter(([, source]) => source === "user-config").map(([name]) => name);
@@ -467,17 +495,10 @@ async function buildInner(
     // The build loop. Imported here, not at the top, because this module is
     // also what `--help` runs through: a static import would make printing
     // usage pull Drizzle, Redis and the whole route graph (bite #9).
-    const { runFastBuild } = await import("../build/run-fast-build.js");
+    const runTurn = await turnRunner(ctx.driverName);
     registerCleanup(ctx, interrupt, identity.projectId, () => identity.sessionId);
 
-    await runFastBuild(
-      identity.sessionId,
-      identity.projectId,
-      ctx.prompt,
-      identity.userId,
-      false,
-      true,
-    );
+    await runTurn(identity.sessionId, identity.projectId, ctx.prompt, identity.userId);
     pieces.reporter.flush();
     await settleHistory();
     return exitCodeForBuild(pieces.reporter, identity.sessionId, io);
@@ -526,7 +547,7 @@ async function session(
   const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
 
   try {
-    const { runFastBuild } = await import("../build/run-fast-build.js");
+    const runTurn = await turnRunner(ctx.driverName);
     registerCleanup(ctx, interrupt, base.projectId, () => turn.sessionId);
 
     const { runSession } = await import("./session.js");
@@ -568,7 +589,7 @@ async function session(
         // prompt redraws itself in the middle of the build's output.
         rl.pause();
         try {
-          await runFastBuild(turn.sessionId, base.projectId, prompt, base.userId, false, true);
+          await runTurn(turn.sessionId, base.projectId, prompt, base.userId);
           pieces.reporter.flush();
           // Before the next prompt can be typed: the next turn reads this
           // one's rows back, and a row still in flight is a turn forgotten.

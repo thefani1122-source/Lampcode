@@ -3,20 +3,23 @@
  * The terminal, end to end, for free — `npm run e2e:cli`.
  *
  * OPT-IN, and deliberately not part of `npm test`: it runs the BUILT CLI
- * (`dist/bin.js`, so `npm run build` first), starts real processes on this
- * machine, and a first turn takes minutes because the local preview waits
- * for a dev server an empty directory cannot start. Nothing here spends
- * money: the model is `mock-model.mjs`, on loopback.
+ * (`dist/bin.js`, so `npm run build` first) and starts real processes on this
+ * machine. Nothing here spends money: the model is `mock-model.mjs`, on
+ * loopback.
  *
  * Two turns against a fresh temp project, with a fresh temp HOME so no
  * `~/.lampcode/config.json` of yours is read, and an environment holding
  * nothing but PATH and the mock's settings:
  *
- *   1. `lampcode build "make a counter page" --driver local`
- *   2. `lampcode build "QUESTION: …"`, which the mock classifies as a query —
- *      the path that reads the conversation back.
+ *   1. `lampcode build "make a counter page"` — no `--driver`, because since
+ *      phase 2 (M2) the terminal's default is the local agent in this folder;
+ *   2. `lampcode build "QUESTION: …"`, which the mock answers without a write —
+ *      the turn that reads the conversation back.
  *
- * What is ASSERTED is what phase 1 fixed. What phase 1 did NOT fix is printed
+ * The project starts with a README.md and the user's .env, so the run can see
+ * that the model was handed a map of what was already there.
+ *
+ * What is ASSERTED is what phase 1 and phase 2 fixed. What phase 1 did NOT fix is printed
  * under KNOWN GAPS rather than asserted, so this run goes red when a fix
  * regresses and stays honest about what is still wrong. A gap fixed later
  * should move from the second list to the first.
@@ -56,6 +59,7 @@ const mock = await startMockModel();
 const project = mkdtempSync(join(tmpdir(), "lampcode-e2e-project-"));
 const home = mkdtempSync(join(tmpdir(), "lampcode-e2e-home-"));
 writeFileSync(join(project, ".env"), USER_ENV);
+writeFileSync(join(project, "README.md"), "# my app\n");
 
 const env = {
   PATH: process.env.PATH ?? "",
@@ -72,7 +76,7 @@ function turn(prompt) {
   const started = Date.now();
   const before = mock.requests.length;
   return new Promise((resolveTurn) => {
-    const child = spawn(process.execPath, [BIN, "build", prompt, "--driver", "local", "--dir", project, "--yes"], {
+    const child = spawn(process.execPath, [BIN, "build", prompt, "--dir", project, "--yes"], {
       env,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -117,7 +121,27 @@ ok("the records live under .lampcode/", existsSync(join(project, ".lampcode", "s
 ok("the built file app/page.tsx is in the user's folder", existsSync(join(project, "app", "page.tsx")));
 ok("no template shims (components/) were written into it", !existsSync(join(project, "components")));
 ok("no template preview was started or waited for", !/starting preview/.test(t1.out));
-ok("and the terminal says there is no preview", /No preview on this machine yet/.test(t1.out));
+ok("the user's README.md is untouched", readFileSync(join(project, "README.md"), "utf8") === "# my app\n");
+// Phase 2, M2: the local agent, by default.
+const isClassifier = (r) => r.body.includes("intent classifier") || r.body.includes("LAMPCode_BUILD_INTENT_DECISION_V1");
+ok("with no --driver flag, the turn ran the local agent — no classifier was asked",
+  t1.requests.length > 0 && !t1.requests.some(isClassifier),
+  `${t1.requests.filter(isClassifier).length} classifier request(s)`);
+const firstToolRound = t1.requests.find((r) => r.tools > 0);
+ok("the model was handed a map of the repository that names what was already there",
+  firstToolRound !== undefined && firstToolRound.body.includes("REPOSITORY MAP") && firstToolRound.body.includes("README.md"));
+ok("it was offered the folder tools",
+  firstToolRound !== undefined && ["read_file", "edit_file", "write_files", "shell", "grep"].every((n) => firstToolRound.toolNames.includes(n)),
+  firstToolRound?.toolNames.join(", "));
+ok("and not the web sandbox's preview or deploy tools",
+  firstToolRound !== undefined && !["look_at_page", "browser_interact", "deploy_app", "web_fetch", "ask_user"].some((n) => firstToolRound.toolNames.includes(n)),
+  firstToolRound?.toolNames.join(", "));
+// Lines that ARE the answer — not a debug log line quoting it (M5's noise).
+const answerLines = t1.out.split("\n").filter((l) => l.trim() === BUILD_REPLY || l.trim() === `  ${BUILD_REPLY}`.trim()).length;
+ok("the answer is printed once, not again as the closing summary", answerLines === 1, `${answerLines} lines`);
+ok("the system prompt is the repository agent's, not the app builder's",
+  firstToolRound !== undefined && firstToolRound.body.includes("working directly in the user's own repository")
+    && !firstToolRound.body.includes("You build complete, production-ready web applications"));
 
 console.log("── turn 2: a question about turn 1 ──");
 ok("the question is answered and exits 0", t2.code === 0, `exit ${t2.code}`);
@@ -135,7 +159,7 @@ ok("both turns left a conversation record", messages.length >= 2, messages.join(
 // ── reported, not asserted: what phase 1 did not fix ──────────────────────
 const dbErrors = (t1.out + t2.out).match(/DATABASE_URL is not set/g)?.length ?? 0;
 const userFiles = readdirSync(project).filter((n) => n !== ".lampcode" && n !== ".env");
-console.log("\n── KNOWN GAPS (phase 2, after M1) — reported, not asserted ──");
+console.log("\n── KNOWN GAPS (phase 2, after M2) — reported, not asserted ──");
 console.log(`· turn 1 took ${t1.seconds}s; turn 2 took ${t2.seconds}s`);
 console.log(`· ${dbErrors} "DATABASE_URL is not set" line(s) still reach the terminal`);
 console.log(`· turn 1 printed ${t1.out.split("\n").length} lines for a one-file build — most of them server log lines`);

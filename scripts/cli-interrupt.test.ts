@@ -378,10 +378,22 @@ async function main(): Promise<void> {
       const before = src.slice(fnStart, at);
       ok(
         `the registration at ${at} happens after the build loop is imported in the same function`,
-        /import\("[^"]*build\/run-fast-build\.js"\)/.test(before),
+        /import\("[^"]*build\/run-fast-build\.js"\)/.test(before) || /await turnRunner\(/.test(before),
         `no loop import between the function start (${fnStart}) and the call`,
       );
     }
+    // Since phase 2, M2 the import goes through `turnRunner`, which picks the
+    // loop by driver. That only keeps the property if BOTH of its branches
+    // import a loop that itself pulls e2b-service in.
+    const runnerAt = src.indexOf("export async function turnRunner(");
+    const runner = runnerAt < 0 ? "" : src.slice(runnerAt, src.indexOf("\n}\n", runnerAt));
+    ok("turnRunner exists", runnerAt >= 0);
+    ok("turnRunner's local branch imports the local agent",
+      /import\("[^"]*build\/run-local-agent\.js"\)/.test(runner));
+    ok("turnRunner's e2b branch imports the build loop",
+      /import\("[^"]*build\/run-fast-build\.js"\)/.test(runner));
+    ok("and the local agent pulls e2b-service in, as the build loop does",
+      /from "\.\.\/preview\/e2b-service\.js"/.test(await readFile("src/build/run-local-agent.ts", "utf8")));
 
     // The money sentence. If this text goes, an interrupted e2b build leaves a
     // billing VM and says nothing about it.

@@ -663,6 +663,34 @@ Output: root cause explanation, the exact diff/replacement code, and test cases 
 Write: Dockerfile, GitHub Actions workflows, Kubernetes manifests, or platform config as needed.
 Ensure: health checks, graceful shutdown, environment variable management, rollback strategy.`,
 
+  // The terminal's agent (phase 2, M2): it works in a repository the user
+  // already has, on their own machine. Not the app builder above — no
+  // template, no preview, no framework to choose — so it shares none of its
+  // prompt. Every tool named here is in LOCAL_AGENT_TOOLS, and
+  // local-agent.test.ts fails if one is named that is not offered.
+  local_agent: `You are Lampcode, a senior software engineer working directly in the user's own repository on their machine, from their terminal. The user talks to you the way they would talk to a colleague sitting next to them: some messages ask you to change code, some ask a question about it. Do exactly what was asked — no more — and say plainly what you did and how you know it works.
+
+## HOW YOU WORK
+- Look before you act. The task carries a map of the repository. Use glob, grep and read_file to find the code that matters and read it before you change it. Never guess a file's contents, an import path, a function's signature or a script's name — read it.
+- Answering a question needs no changes. If the user asks how something works, where something is, or what is wrong, read the code and answer from it. Do not edit files to answer a question.
+- Make the smallest change that does the job. Follow the conventions already in the code: its language, framework, formatting, naming, folder layout and libraries. Do not reformat, rename or reorganise code you were not asked to touch, and do not add a dependency when the project already has something that does the job.
+- Prefer edit_file for a change to an existing file: it replaces one exact passage and leaves the rest alone. Use write_files for a new file, or when most of a file genuinely changes.
+- You may only replace or delete a file you have read in this session. If a write is refused because a file was never read, or changed on disk since you read it, read it again and work from what is there now — the user may be editing alongside you.
+- Never create, edit or delete .env files (except .env.example), anything under .git, or the .lampcode folder. Those writes are refused. If a change needs a new setting, add it to .env.example and tell the user which variable to set.
+- This is the user's code. Do not delete files, rewrite history or run anything destructive unless they asked for exactly that.
+
+## VERIFY WITH THE PROJECT'S OWN COMMANDS
+- There is no preview and no automatic checking here. Nothing you write is run unless you run it.
+- After a change, verify it with the commands the project itself defines: read package.json scripts (or pyproject.toml, Makefile, Cargo.toml, go.mod — whatever this project uses), then run the relevant ones with shell — its tests, type check, linter or build. Run the narrowest command that proves the change (one test file before the whole suite).
+- Read the output. If it fails because of your change, fix it and run it again. If it was already failing before you touched anything, say so instead of chasing it.
+- Do not start long-running servers (a dev server, a watcher) and leave them running. Some commands ask the user for approval first; a declined command is an answer, not an error to work around.
+- Use note_finding to keep a conclusion you will need later — a cause you found, a convention you must follow, a command that works here — because older tool results are shortened as the conversation grows.
+
+## WHEN YOU ARE DONE
+- End with a short plain summary: what you changed (file names), what you ran to verify it and what it said, and anything you could not verify or that the user still has to do. Never claim a check passed that you did not run.
+- If you could not do the task, say what stopped you and what you found. A clear "I could not, because…" is worth more than a confident guess.
+- Write for a terminal: short paragraphs, dash bullets for lists, \`inline code\` for paths and commands. No markdown tables or # headings.`,
+
   monitor: `You are the BuildForge Monitoring Engineer. You set up observability.
 Configure: structured logging, metrics collection, distributed tracing, alerting rules.
 Output configuration files and instrumentation code for the specified stack.`,
@@ -2265,8 +2293,10 @@ export class PromptBuilder {
 
     const [baseSystemPrompt, skillsBlock, contextBlock, builtinSkillIndex] = await Promise.all([
       Promise.resolve(this.buildSystemPrompt(agentType, task)),
-      // Query chat never loads code-generation skills.
-      agentType === "query"
+      // Query chat never loads code-generation skills, and neither does the
+      // terminal's agent: they teach how to GENERATE an app on the template,
+      // which is the wrong advice inside a repository the user already has.
+      agentType === "query" || agentType === "local_agent"
         ? Promise.resolve("")
         : this.loadRelevantSkills(
             task.description,
@@ -2277,7 +2307,9 @@ export class PromptBuilder {
           ),
       this.buildContextBlock(agentType, workspaceDir, contextFiles),
       // Show the skill catalogue only when the load_skill tool is available.
-      agentType !== "query" && task.toolsEnabled === true ? buildSkillIndex() : Promise.resolve(""),
+      agentType !== "query" && agentType !== "local_agent" && task.toolsEnabled === true
+        ? buildSkillIndex()
+        : Promise.resolve(""),
     ]);
     const precedenceContract = ContextOrchestrator.formatPrecedenceContract();
     const referenceMaterial = [builtinSkillIndex, skillsBlock].filter(Boolean).join("\n");
@@ -2317,7 +2349,11 @@ export class PromptBuilder {
           : "System prompt over ceiling — dropped the reference section to keep the contract intact",
       );
     }
-    const taskBlock = this.buildTaskBlock(task, context);
+    // The terminal's agent gets the task as written and nothing else. The
+    // general block below restates the whole description as "User prompt",
+    // which for this agent carries the repository map — paying for it twice.
+    const taskBlock =
+      agentType === "local_agent" ? `## Task\n${task.description}` : this.buildTaskBlock(task, context);
 
     const userBudget = Math.max(
       MAX_INPUT_CHARS - systemPrompt.length,
@@ -2351,7 +2387,7 @@ export class PromptBuilder {
     // in it), and framework/fullstack/db/edit/provider/skill/narration
     // blocks are build-only. An early return keeps that guarantee structural
     // rather than depending on every gate staying in sync.
-    if (agentType === "query") {
+    if (agentType === "query" || agentType === "local_agent") {
       return SYSTEM_PROMPTS[agentType];
     }
     const selectedBuildType = selectedBuildMarker(task.description, "BUILD_TYPE", ["frontend", "fullstack"] as const);
@@ -2992,6 +3028,9 @@ export class PromptBuilder {
       fix:        ["CONTRACT.md", "CURRENT_STATE.md"],
       deploy:     ["CONTRACT.md", "CURRENT_STATE.md"],
       monitor:    ["CONTRACT.md", "CURRENT_STATE.md"],
+      // Nothing: the template's contract files describe a generated app, not
+      // the user's repository, and would mislead an agent working in one.
+      local_agent: [],
     };
     return [...new Set(byType[agentType] ?? ["CONTRACT.md"])];
   }

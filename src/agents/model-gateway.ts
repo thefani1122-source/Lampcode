@@ -38,6 +38,9 @@ export const MODEL_TIERS = {
   fix:        ["claude-sonnet-5", "claude-sonnet-4-6"] as const,
   deploy:     ["claude-sonnet-5", "claude-sonnet-4-6"] as const,
   monitor:    ["claude-sonnet-5", "claude-sonnet-4-6"] as const,
+  // The terminal's agent, working in the user's own repository (phase 2, M2).
+  // It writes the user's code, so it is never eligible for a cheap model.
+  local_agent: ["claude-sonnet-5", "claude-sonnet-4-6"] as const,
 } as const satisfies Record<string, readonly [string, string]>;
 
 export type AgentTaskType = keyof typeof MODEL_TIERS;

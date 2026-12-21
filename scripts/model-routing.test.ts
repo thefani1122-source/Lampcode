@@ -40,7 +40,7 @@ const resolve = (over: Partial<Parameters<typeof resolveDispatchModel>[0]> = {})
 {
   const protectedTypes: AgentTaskType[] = [
     "frontend", "backend", "db", "fix", "connection", "deploy", "security",
-    "planning", "acceptance", "audit", "review", "query", "monitor",
+    "planning", "acceptance", "audit", "review", "query", "monitor", "local_agent",
   ];
   for (const agentType of protectedTypes) {
     const r = resolve({ agentType });

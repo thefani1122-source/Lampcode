@@ -452,6 +452,11 @@ export async function attachUserWorkspace(projectId: string): Promise<boolean> {
   return true;
 }
 
+/** The user's folder for a project attached as a workspace, or null. */
+export function userWorkspaceDir(projectId: string): string | null {
+  return userWorkspaces.get(projectId)?.projectDir ?? null;
+}
+
 /** Stops whatever the workspace's commands left running, and forgets it. */
 export async function detachUserWorkspace(projectId: string): Promise<void> {
   const handle = userWorkspaces.get(projectId);

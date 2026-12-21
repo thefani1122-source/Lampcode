@@ -77,6 +77,7 @@ import type { Exchange } from "../verify/http-shape.js";
 import type { JourneyReport, JourneyStep } from "../verify/journey.js";
 import type { Checkpoint } from "../verify/checkpoints.js";
 import { WORKSPACE_BASE } from "../server/workspace-base.js";
+import { LOCAL_AGENT_TOOLS, notOfferedLocally } from "./local-agent-tools.js";
 
 // Workspace root: one directory per project.
 //
@@ -217,6 +218,10 @@ export type DispatchOptions = z.infer<typeof dispatchOptionsSchema> & {
   deploy?:
     | { vercelToken: string; teamId?: string | undefined; projectName: string }
     | undefined;
+  /** This surface has no preview (the terminal's own folder), so the page
+   *  gate starts as "unavailable" and is never asked of the model. Decided by
+   *  the caller from the driver, before the build — see the init site. */
+  noPreview?: boolean | undefined;
   /** Query mode: question, research, code review, or service inspection.
    *  Provides read-only inspection tools without any code-writing tools. */
   queryMode?: boolean | undefined;
@@ -700,7 +705,7 @@ export class AgentDispatcher {
     // Frontend and fast agents generate full apps — give them 5 minutes and more output tokens.
     // All other agents use the gateway default (3 minutes). Per-turn today —
     // a tool loop's turns each get this budget individually, not the whole loop.
-    const streamTimeoutMs = agentType === "frontend" ? 300_000 : undefined;
+    const streamTimeoutMs = agentType === "frontend" || agentType === "local_agent" ? 300_000 : undefined;
 
     // One budget for every build. This used to give frontend builds half as
     // much room, on the reasoning that only fullstack emits ~10 files — but a
@@ -737,7 +742,7 @@ export class AgentDispatcher {
     const isEditMode = task.description.startsWith("EXISTING PROJECT FILES:");
     const thinkingBudget =
       isEditMode                                               ? 1_500  // targeted edit
-      : (isFullstackBuild || agentType === "frontend" || agentType === "query") ? 8_000  // full new-build; tool-heavy research questions need the same planning room
+      : (isFullstackBuild || agentType === "frontend" || agentType === "query" || agentType === "local_agent") ? 8_000  // full new-build; tool-heavy research questions need the same planning room
       : agentType === "fix" || agentType === "backend"        ? 6_000  // crash/API analysis
       : agentType === "db"                                    ? 5_000  // schema design
       : 4_000;                                                         // security, planning, others
@@ -801,6 +806,12 @@ export class AgentDispatcher {
       layoutFindings?: LayoutFinding[] | undefined;
       emptyStateFindings?: EmptyStateFinding[] | undefined;
     } = {};
+    // A surface with no preview cannot run the page gate at all, so it reads
+    // "unavailable" from the start — decided by the CALLER from the driver,
+    // before any evidence exists, never by the model (bite 23). `unavailable`
+    // and not `not-applicable`: the work may well render; nothing here can
+    // look, and the record must say unverified rather than "did not apply".
+    if (options.noPreview === true) gateResults.checkPage = "unavailable";
     // Whether this build has already paid for the in-loop suite run. Once per
     // build, whatever the result — see the long note at the call site.
     const testsRunAtBreak = { value: false };
@@ -907,7 +918,7 @@ export class AgentDispatcher {
       // so they were two correct limits adding up to an impossible total — and
       // more write definitions are appended after them. Native tools are never
       // the thing to drop; MCP spends what is left, ranked by relevance.
-      const nativeDefs = options.queryMode
+      const allNativeDefs = options.queryMode
         ? [...TOOL_DEFINITIONS, ...AGENTIC_BUILD_TOOLS]
         // Self-authored tools ride with the agentic path and only with the
         // flag on: they are useless without a sandbox to test in, and they
@@ -919,6 +930,12 @@ export class AgentDispatcher {
             ...(agenticBuild ? AGENTIC_BUILD_TOOLS : []),
             ...(agenticBuild && config.SELF_TOOLS_ENABLED ? SELF_AUTHORED_TOOLS : []),
           ];
+      // The terminal's agent gets an ALLOW-LIST of the tools that work in the
+      // user's own folder (local-agent-tools.ts has why each is in or out).
+      const nativeDefs =
+        agentType === "local_agent"
+          ? allNativeDefs.filter((d) => LOCAL_AGENT_TOOLS.has(d.name))
+          : allNativeDefs;
       const mcpDefs = options.queryMode ? readToolDefs : [...writeProxyDefs, ...readToolDefs];
 
       let roundTools: typeof TOOL_DEFINITIONS | undefined;
@@ -1206,8 +1223,17 @@ export class AgentDispatcher {
           // an ABSENCE that a partial set cannot prove, and nothing here reads
           // the absence as anything (see analysis-source.ts for the version of
           // this argument that the tools needed).
+          //
+          // NOT for the terminal's agent (phase 2, M2). There this set is only
+          // what THIS turn wrote, inside a repository whose other files the
+          // record never held — so "nothing imports app/page.tsx" is an
+          // absence the set cannot prove, and the mock end-to-end run showed
+          // it nudging twice on a correct one-file change. On a real model
+          // that is money spent chasing a phantom. The same analysers are
+          // offered to that agent as tools, which read the whole project off
+          // the disk and say what they read.
           const freeFindings =
-            Object.keys(generatedFiles).length > 0
+            Object.keys(generatedFiles).length > 0 && agentType !== "local_agent"
               ? deterministicObjection(
                   currentProjectFiles(options.projectFiles, generatedFiles, deletedFiles),
                 )
@@ -1321,7 +1347,12 @@ export class AgentDispatcher {
           types: gateResults.checkTypes,
           tests: gateResults.checkTests,
         };
-        const result = await executeTool(tc.name, tc.arguments, {
+        // A model can name a tool it was not offered. On the user's own
+        // machine that is refused here, not left to a handler that assumes
+        // the web product's sandbox.
+        const result = agentType === "local_agent" && !LOCAL_AGENT_TOOLS.has(tc.name)
+          ? notOfferedLocally(tc.name)
+          : await executeTool(tc.name, tc.arguments, {
           contextFiles,
           sessionId,
           workspaceDir,

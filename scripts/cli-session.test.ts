@@ -274,8 +274,10 @@ async function main(): Promise<void> {
     );
     ok(
       "while the build keeps the project's own id, so history carries",
-      /runFastBuild\(\s*turn\.sessionId,\s*base\.projectId/.test(body),
-      body.slice(body.indexOf("runFastBuild("), body.indexOf("runFastBuild(") + 160),
+      // Through `runTurn` since phase 2 (M2), which is whichever loop the
+      // driver picks — the property is the arguments, not the loop's name.
+      /runTurn\(\s*turn\.sessionId,\s*base\.projectId/.test(body),
+      body.slice(body.indexOf("runTurn("), body.indexOf("runTurn(") + 160),
     );
     ok(
       "readline is paused around a build so its prompt does not redraw into the output",
