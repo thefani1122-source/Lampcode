@@ -33,6 +33,7 @@
  * from a CLI that has no server, no Redis and no socket.io (bite #9).
  */
 
+import { redactShellOutput } from "../verify/shell-policy.js";
 import { REPORTER_EVENT_NAMES } from "../websocket/build-reporter.js";
 import type { BuildReporter } from "../websocket/build-reporter.js";
 import type {
@@ -87,6 +88,42 @@ const ANSI = {
 } as const;
 
 type Colour = keyof typeof ANSI;
+
+/** The `command` of a shell call's arguments, which arrive as a JSON string
+ *  from the gateway or as an object from a test. "" when there is none. */
+export function shellCommandOf(args: unknown): string {
+  let parsed: unknown = args;
+  if (typeof args === "string") {
+    try {
+      parsed = JSON.parse(args);
+    } catch {
+      return "";
+    }
+  }
+  if (parsed === null || typeof parsed !== "object") return "";
+  const c = (parsed as Record<string, unknown>)["command"];
+  return typeof c === "string" ? c.trim() : "";
+}
+
+/** How much of a command one line shows. */
+export const COMMAND_DISPLAY_CHARS = 120;
+
+/**
+ * A command as one safe line. Redacted FIRST — known secret shapes, a bearer
+ * token, and the value of any NAME=value whose name says it is a secret — and
+ * only then collapsed and cut, so a cut can never leave half a key showing.
+ */
+export function commandForDisplay(command: string): string {
+  let text = redactShellOutput(command).text;
+  text = text.replace(/\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [redacted]");
+  text = text.replace(
+    /\b([A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CREDENTIALS?|AUTH)[A-Za-z0-9_]*)=("[^"]*"|'[^']*'|\S+)/gi,
+    "$1=[redacted]",
+  );
+  text = text.replace(/(^|\s)(--password|--token|--api-key|--secret)(=|\s+)\S+/gi, "$1$2$3[redacted]");
+  text = text.replace(/\s+/g, " ").trim();
+  return text.length > COMMAND_DISPLAY_CHARS ? `${text.slice(0, COMMAND_DISPLAY_CHARS - 1)}…` : text;
+}
 
 /**
  * JSON that cannot throw.
@@ -165,7 +202,11 @@ const RENDERERS: Record<string, (d: Record<string, unknown>) => Line[]> = {
     // dropped status line is how a working build looks hung — but they are
     // marked apart, because the recorder learned that weaving status text into
     // stored reasoning replays as though the model had thought it.
-    return d["internal"] === true ? [line(`· ${text}`, "dim")] : [line(text, null)];
+    // Reasoning is dim and marked with `┊`, so it cannot be read as the
+    // answer: the first real run printed a reasoning summary in the answer's
+    // own plain text, indistinguishable from it (2026-12-21, M5). The mark is
+    // what separates them where there is no colour.
+    return d["internal"] === true ? [line(`· ${text}`, "dim")] : [line(`  ┊ ${text}`, "dim")];
   },
   "build:token": (d) => RENDERERS["build:thinking"]!(d),
 
@@ -225,9 +266,16 @@ const RENDERERS: Record<string, (d: Record<string, unknown>) => Line[]> = {
   // printed through the fallback as `· build:message {"text":"Do",…}`, one raw
   // JSON line per fragment (measured 2026-12-20). The renderer sees one line.
   "build:message": (d) => (str(d, "text") ? [line(str(d, "text"))] : []),
-  // The label only. `args` is never printed: for write_files it is the whole
-  // file, and for shell or a connector call it can carry a credential.
-  "build:tool_call": (d) => [line(`  → ${str(d, "label") || str(d, "active") || str(d, "tool") || "a tool"}`, "dim")],
+  // The label, and for `shell` the command — "Ran a command" alone told the
+  // user nothing they could check (2026-12-21, M5). Any other tool's `args`
+  // is never printed: for write_files it is the whole file, and for a
+  // connector call it can carry a credential. The command goes through
+  // `commandForDisplay`, which redacts before it shortens.
+  "build:tool_call": (d) => {
+    const command = str(d, "tool") === "shell" ? shellCommandOf(d["args"]) : "";
+    if (command !== "") return [line(`  → Ran ${commandForDisplay(command)}`, "dim")];
+    return [line(`  → ${str(d, "label") || str(d, "active") || str(d, "tool") || "a tool"}`, "dim")];
+  },
   "build:mcp_tool_call": (d) => [
     line(
       `  → ${str(d, "tool") || "a connector tool"}${str(d, "server") ? ` (${str(d, "server")})` : ""}` +

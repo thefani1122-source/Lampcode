@@ -21,6 +21,9 @@ import {
   TerminalReporter,
   DELIBERATELY_QUIET,
   RENDERED_EVENTS,
+  COMMAND_DISPLAY_CHARS,
+  commandForDisplay,
+  shellCommandOf,
 } from "../src/cli/terminal-reporter.js";
 import type { BuildReporter } from "../src/websocket/build-reporter.js";
 
@@ -219,6 +222,53 @@ ok("DELIBERATELY_QUIET is empty today (every event says something)", DELIBERATEL
   ok("an app build still reports its preview, even when there is none", lines.some((l) => /preview: none/.test(l)), JSON.stringify(lines));
 }
 
+// ── 6f. reasoning is marked apart from the answer; a command is named (M5) ──
+{
+  const { r, lines } = capture();
+  r.emitToRoom(S, "build:thinking", { text: "**Finding dead code**\nI should check.\n", internal: false, sessionId: S });
+  r.emitToRoom(S, "build:message", { text: "Fixed it.\n", sessionId: S });
+  ok("every reasoning line carries the ┊ mark — the first real run printed it as if it were the answer",
+    lines[0] === "  ┊ **Finding dead code**" && lines[1] === "  ┊ I should check.", JSON.stringify(lines));
+  ok("and the answer does not", lines[2] === "Fixed it.", JSON.stringify(lines));
+  const coloured: string[] = [];
+  const rc = new TerminalReporter({ write: (l) => coloured.push(l), color: true });
+  rc.emitToRoom(S, "build:thinking", { text: "a thought\n", internal: false, sessionId: S });
+  ok("with colour on, reasoning is dim", coloured[0]?.startsWith("\u001b[2m") === true, JSON.stringify(coloured));
+}
+{
+  const call = (args: unknown, tool = "shell"): string[] => {
+    const { r, lines } = capture();
+    r.emitToRoom(S, "build:tool_call", { tool, args, label: "Ran a command", sessionId: S });
+    return lines;
+  };
+  ok("a shell call names its command — 'Ran a command' told the user nothing",
+    call(JSON.stringify({ command: "npm test 2>&1" }))[0] === "  → Ran npm test 2>&1", JSON.stringify(call(JSON.stringify({ command: "npm test" }))));
+  ok("arguments that arrive as an object work too", call({ command: "ls src" })[0] === "  → Ran ls src");
+  ok("unparsable arguments fall back to the label, not to raw JSON", call("{not json")[0] === "  → Ran a command");
+  ok("a command spread over lines is one line", call({ command: "cd a &&\n  npm test" })[0] === "  → Ran cd a && npm test");
+  const long = call({ command: `echo ${"x".repeat(400)}` })[0]!;
+  ok("a long command is cut, and says so", long.length <= "  → Ran ".length + COMMAND_DISPLAY_CHARS && long.endsWith("…"), long);
+  ok("another tool's arguments are never printed — for write_files they are the whole file",
+    !call({ files: [{ path: "a.ts", content: "SECRET_FILE_BODY" }] }, "write_files").join("").includes("SECRET_FILE_BODY"));
+  const leaks: Array<[string, string]> = [
+    ["curl -H 'Authorization: Bearer abcdefghijklmnop1234' https://x", "abcdefghijklmnop1234"],
+    ["API_KEY=supersecretvalue123 node app.js", "supersecretvalue123"],
+    ['export OPENAI_API_KEY="sk-proj-abcdefghijklmnopqrstuv"', "abcdefghijklmnopqrstuv"],
+    ["mysql -u root --password=hunter2hunter2", "hunter2hunter2"],
+    ["psql postgres://user:pa55word@db.example.com/x", "pa55word"],
+    ["git clone https://ghp_abcdefghijklmnopqrstuvwxyz0123@github.com/a/b", "ghp_abcdefghijklmnopqrstuvwxyz0123"],
+  ];
+  for (const [command, secret] of leaks) {
+    const shown = call({ command })[0]!;
+    ok(`a secret in a command is redacted before it is shown: ${secret.slice(0, 8)}…`, !shown.includes(secret) && shown.includes("[redacted]"), shown);
+  }
+  ok("redaction happens BEFORE the cut, so a cut cannot leave half a key showing",
+    !commandForDisplay(`${"a ".repeat(55)}TOKEN=abcdefghijklmnopqrstuvwxyz`).includes("abcdefgh"));
+  ok("an ordinary command is shown as it is — redaction is for secrets, not for everything with an =",
+    commandForDisplay("PORT=3000 npm run dev -- --host 0.0.0.0") === "PORT=3000 npm run dev -- --host 0.0.0.0");
+  ok("shellCommandOf reads only `command`", shellCommandOf({ cmd: "x" }) === "" && shellCommandOf(null) === "" && shellCommandOf('{"command":" ls "}') === "ls");
+}
+
 // ── 6b. reasoning arrives a token at a time and is printed a line at a time ──
 // Measured 2026-12-21 on a real model: 426 lines of `I| need| to| inspect…`.
 {
@@ -226,26 +276,26 @@ ok("DELIBERATELY_QUIET is empty today (every event says something)", DELIBERATEL
   for (const tok of ["I", " need", " to", " inspect", " the", " files", ".\n\nThen", " run", " it."]) {
     r.emitToRoom(S, "build:thinking", { text: tok, internal: false, sessionId: S });
   }
-  ok("reasoning deltas are joined into whole lines", lines[0] === "I need to inspect the files.", JSON.stringify(lines));
+  ok("reasoning deltas are joined into whole lines", lines[0] === "  ┊ I need to inspect the files.", JSON.stringify(lines));
   ok("a paragraph break is a blank line, not '(an empty thinking event)'",
     lines[1] === "" && !lines.some((l) => /empty thinking/.test(l)), JSON.stringify(lines));
   ok("the unfinished line is held, not printed early", lines.length === 2, JSON.stringify(lines));
   r.emitToRoom(S, "build:tool_call", { toolName: "read_file", sessionId: S });
   ok("and is printed BEFORE the next event, so order is kept",
-    lines.indexOf("Then run it.") >= 0 && lines.indexOf("Then run it.") === 2, JSON.stringify(lines));
+    lines.indexOf("  ┊ Then run it.") >= 0 && lines.indexOf("  ┊ Then run it.") === 2, JSON.stringify(lines));
 }
 {
   const { r, lines } = capture();
   r.emitToRoom(S, "build:thinking", { text: "half a thou", internal: false, sessionId: S });
   r.emitToRoom(S, "build:message", { text: "Answer.\n", sessionId: S });
   ok("reasoning is printed before the answer that follows it",
-    lines[0] === "half a thou" && lines[1] === "Answer.", JSON.stringify(lines));
+    lines[0] === "  ┊ half a thou" && lines[1] === "Answer.", JSON.stringify(lines));
 }
 {
   const { r, lines } = capture();
   r.emitToRoom(S, "build:thinking", { text: "the last thought", internal: false, sessionId: S });
   r.flush();
-  ok("flush() at the end of a build prints held reasoning", lines.includes("the last thought"), JSON.stringify(lines));
+  ok("flush() at the end of a build prints held reasoning", lines.includes("  ┊ the last thought"), JSON.stringify(lines));
 }
 {
   const { r, lines } = capture();
@@ -394,7 +444,7 @@ ok(
   // spell the event names out — and that proxy would have forced the fourth
   // copy back. So the rule is now: value imports are allowed only from modules
   // that are themselves runtime-free, and the proof is behavioural.
-  const VALUE_IMPORT_ALLOWED = ["../websocket/build-reporter.js"];
+  const VALUE_IMPORT_ALLOWED = ["../websocket/build-reporter.js", "../verify/shell-policy.js"];
   const imports = [...reporterCode.matchAll(/^import\s+(type\s+)?[^;]*?from\s+"([^"]+)"/gm)];
   ok("terminal-reporter.ts has imports (so the next check is not vacuous)", imports.length > 0);
   const valueImports = imports.filter((m) => m[1] === undefined).map((m) => m[2]!);
@@ -413,6 +463,11 @@ ok(
     seamImports.every((m) => m[1] !== undefined),
     seamCode.split("\n").filter((l) => l.startsWith("import")).join(" ; "),
   );
+  // shell-policy.ts lends the redaction used on a displayed command (M5). It
+  // is allowed for the same reason: it imports nothing at all.
+  const policyCode = stripComments(readFileSync("src/verify/shell-policy.ts", "utf8"));
+  ok("shell-policy.ts, the other allowed module, has no imports of any kind",
+    policyCode.length > 5_000 && !/^import\s/m.test(policyCode));
   ok("it does not import the socket server", !reporterCode.includes("websocket/server.js"));
   ok("it does not import socket.io", !reporterCode.includes("socket.io"));
 
