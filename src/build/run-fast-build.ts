@@ -1625,7 +1625,12 @@ export async function runFastBuild(
     }
     // All builds use E2B — emit loading immediately so the frontend switches to
     // E2BPreview and shows a spinner during code generation instead of blank screen.
-    server?.emitPreviewLoading(sessionId, { sessionId, timeoutMs: previewTimeoutMs(fullstackFramework) });
+    // In the user's own folder there is no template preview to wait for (phase
+    // 2, M1): announcing one would print "starting preview (up to 180s)" for a
+    // preview that is never started.
+    if (!inUserFolder) {
+      server?.emitPreviewLoading(sessionId, { sessionId, timeoutMs: previewTimeoutMs(fullstackFramework) });
+    }
 
     // ── Build task description ────────────────────────────────────────────
     // Priority: token-only > feature-addition > edit-existing > new build.
@@ -4223,7 +4228,21 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     // All builds use E2B — React/Vite via lampcode-vite template, fullstack via
     // nextjs/tanstack templates. isFullstackBuild still controls code generation
     // (Hono backend + DB vs pure React), but preview always goes to E2B.
-    const wantsE2BPreview = true;
+    //
+    // Except in the user's own folder (phase 2, M1). The preview path is the
+    // TEMPLATE's: it writes the template's shims (`components/ui/*`) into the
+    // project and waits up to 180 s for a dev server the template would have
+    // started — measured on the end-to-end run, both landed in a folder that is
+    // not a template. Until the project's own commands are the preview (M4),
+    // the honest answer is that none was started, said out loud.
+    const wantsE2BPreview = !inUserFolder;
+    if (inUserFolder) {
+      server?.thinking(sessionId, {
+        text: "No preview on this machine yet — the changes are in your project folder. Run the project's own dev command to see them.",
+        sessionId,
+        internal: true,
+      });
+    }
 
     // Agentic verify-and-fix: after the preview is live, check the real backend
     // actually started. If it crashed, capture the error, re-prompt the model to

@@ -113,6 +113,11 @@ ok("the user's .env is byte-identical", readFileSync(join(project, ".env"), "utf
 ok("no .env.local was written into the user's folder", !existsSync(join(project, ".env.local")));
 ok("no workspace/ folder at the top of the user's folder", !existsSync(join(project, "workspace")));
 ok("the records live under .lampcode/", existsSync(join(project, ".lampcode", "sessions")));
+// Phase 2, M1: the user's folder is the workspace.
+ok("the built file app/page.tsx is in the user's folder", existsSync(join(project, "app", "page.tsx")));
+ok("no template shims (components/) were written into it", !existsSync(join(project, "components")));
+ok("no template preview was started or waited for", !/starting preview/.test(t1.out));
+ok("and the terminal says there is no preview", /No preview on this machine yet/.test(t1.out));
 
 console.log("── turn 2: a question about turn 1 ──");
 ok("the question is answered and exits 0", t2.code === 0, `exit ${t2.code}`);
@@ -130,13 +135,12 @@ ok("both turns left a conversation record", messages.length >= 2, messages.join(
 // ── reported, not asserted: what phase 1 did not fix ──────────────────────
 const dbErrors = (t1.out + t2.out).match(/DATABASE_URL is not set/g)?.length ?? 0;
 const userFiles = readdirSync(project).filter((n) => n !== ".lampcode" && n !== ".env");
-console.log("\n── KNOWN GAPS (phase 2) — reported, not asserted ──");
+console.log("\n── KNOWN GAPS (phase 2, after M1) — reported, not asserted ──");
 console.log(`· turn 1 took ${t1.seconds}s; turn 2 took ${t2.seconds}s`);
 console.log(`· ${dbErrors} "DATABASE_URL is not set" line(s) still reach the terminal`);
 console.log(`· turn 1 printed ${t1.out.split("\n").length} lines for a one-file build — most of them server log lines`);
 console.log(`· a dev server that has already EXITED is still waited for in full (${/Process: DEAD/.test(t1.out) ? "seen on this run" : "not seen on this run"})`);
-console.log(`· the built file app/page.tsx is ${existsSync(join(project, "app", "page.tsx")) ? "" : "NOT "}in the user's folder`);
-console.log(`· other things written into the user's folder: ${userFiles.length ? userFiles.join(", ") : "none"}`);
+console.log(`· things in the user's folder after the build: ${userFiles.length ? userFiles.join(", ") : "none"}`);
 console.log(`\nfull output: ${join(home, "turn-1.log")} and ${join(home, "turn-2.log")}`);
 
 console.log(failures === 0 ? "\nAll terminal end-to-end checks passed" : `\n${failures} terminal end-to-end check(s) failed.`);

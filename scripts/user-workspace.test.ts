@@ -330,6 +330,11 @@ const prewarms = [...loop.matchAll(/prewarmSandbox\(/g)].length;
 const guarded = [...loop.matchAll(/if \(!inUserFolder\)[^\n]*\n?[^\n]*prewarmSandbox\(/g)].length;
 ok("every prewarm is guarded off in the user's folder", prewarms > 0 && prewarms === guarded, `${guarded}/${prewarms}`);
 
+ok("the template preview is not started in the user's folder",
+  /const wantsE2BPreview = !inUserFolder;/.test(loop));
+ok("and no preview is announced there either",
+  /if \(!inUserFolder\) \{\s*server\?\.emitPreviewLoading\(sessionId, \{ sessionId, timeoutMs: previewTimeoutMs\(fullstackFramework\) \}\);/.test(loop));
+
 const writeSrc = stripComments(readFileSync("src/agents/tools/write-files.ts", "utf8"));
 ok("write_files asks the ledger BEFORE recording",
   writeSrc.indexOf("refusedWorkspaceChanges(") > 0
