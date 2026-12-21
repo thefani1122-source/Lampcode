@@ -11439,3 +11439,90 @@ read and not refused. 191 lines of output against turn 3's 951.
 
 Not done and named: `tee file` is unrecognised (approval), which fails closed;
 a quoted redirect target (`> "out.txt"`) asks rather than reading the quotes.
+
+## 2026-12-21 — phase 2, M4: Lampcode runs the project's own checks
+
+**The gap.** A local turn that changed files was recorded `completed`, never
+`success`: the model may have run the tests, but that is its own account
+(`localTurnStatus`). The real-model run the same morning showed the model
+running `npm test` on every change — so the measurement was being taken and
+thrown away. M4 takes it on Lampcode's side.
+
+**What runs** (`src/agents/project-checks.ts`, import-safe, runner injected):
+only what the project declares — a `typecheck`/`type-check`/`check-types`/
+`types`/`tsc` script, else `npx --no tsc --noEmit` when the project has a
+tsconfig AND its own `node_modules/.bin/tsc`; then `lint`; then `test`,
+cheapest first because a type error is usually the cause of a test failure.
+Never a guessed runner: a check that fails because WE chose the command is a
+nudge the model cannot act on, paid for. Skipped, and the skip reported with
+its reason: npm's placeholder test; anything that changes files (`--fix`,
+`--write`, `-w`, `-u`, `--updateSnapshot` — these run after the turn's last
+change and outside the journal, so they would edit the user's code with no
+undo); anything that never exits (`--watch`, `watch`, `dev`, `serve`). Every
+run has a 180 s deadline and `CI=true`. A run that could not start or finish
+is `unavailable` — never `pass`, never `fail`, since the model cannot fix our
+timeout. Output is tail-bounded (1,500 chars) and redacted.
+
+**When.** Only once the turn has changed a file through the tools — read from
+the turn journal (`peekWorkspaceTurn`), not from the model. A turn that only
+ran commands is not measured: `npm test` is recorded as a command that MAY
+change the folder, and checking after a question that ran the tests would
+hand the model failures it never caused. At most once per state of the
+changed files (size + mtime key), so the in-loop run and the record's run do
+not run one suite twice on the same code.
+
+**At the model's "done".** A new dispatcher hook, `finishObjection(attempt)`,
+is asked when no gate objected, INSIDE the existing bounded block — it shares
+`MAX_GATE_NUDGES` (2), so it adds no rounds to the bound; a throw is logged
+and read as "no objection". The local agent's hook returns `checksNudge`: the
+failing command, its exit code and the end of its output, plus the sentence
+that a failure which predates the change is an acceptable answer — Lampcode
+cannot tell the difference on its own, and the alternative is the model
+spending rounds on a suite that was red before it arrived. The second nudge
+asks for the reason rather than another attempt.
+
+**The record.** After the dispatch, `measure()` again (free if unchanged).
+`checkTypes`/`checkTests` are folded from the results; `projectChecks` holds
+each command's verdict, exit code and time; `projectChecksNone` says why
+nothing ran. A changed turn is `success` only when every check ran and
+passed — `none` is NOT a pass (unknown vs none), and neither is a pass beside
+an unfinished check. The closing line says `Verified: the project's own
+checks pass.` or `NOT verified: …` with the reason.
+
+**Proof.** `scripts/project-checks.test.ts`, 75 cases, real processes in temp
+folders for the runner. The mock e2e gained turn 4: a project whose `npm test`
+fails until `fixed.txt` exists; the mock writes a feature, Lampcode runs the
+check, it fails, the model is handed the check's own output, writes the fix,
+the check passes, the record says `checkTests: "pass"` and `success`, and the
+closing line says Verified. Turn 1, in a folder with no package.json, now says
+`NOT verified: this project declares no check`. 22 canaries, 22 red — the one
+that first stayed green was a runner throw that crashed the suite instead of
+printing a red line; the case now catches it.
+
+The mock had its own bug, found by the e2e: after the nudge it wrote
+`fixed.txt` again on every round (the last USER message stays the nudge while
+tool results follow), and the turn ran to 12 rounds. Fixed by answering the
+nudge only when it is the last message.
+
+**Not done, named.** Python projects (`pytest`, `pyproject.toml`) declare no
+npm script and are reported as unchecked. A file changed by a shell command
+(`sed -i`) does not trigger the checks, because the journal records the
+command, not the file. A check failing on a dependency the user has not
+installed is reported as a failure; the nudge lets the model say so.
+
+**Real-model proof, $0.025** (gpt-6-sol, the same two-bug shop repo as the
+morning's run): 6 rounds — read three files, ran the suite, two edits, ran it
+again, looked for unused code — then Lampcode printed
+`· Checking your project with its own checks: npm test` and
+`· ✓ npm test passed (0.3 s)`, and the closing line read *"Changed:
+src/cart.js. Verified: the project's own checks pass."* The record:
+`status: "success"`, `checkTests: "pass"`, `projectChecks: [{ npm test, pass,
+exit 0, 298 ms }]`. That is the first local turn that changed files and was
+recorded a success — and it was, because something other than the model
+measured it. `lampcode undo` then restored all five files byte for byte.
+
+One run of the full suite stalled for 8 minutes inside
+`prompt-composition.test.ts` (idle, no sockets but tsx's own IPC), straight
+after the container resumed from a long suspension. Run alone it passed in
+1 s twice, and the next full run passed whole (7,843 / 0). Recorded as not
+reproduced, not as fixed.
