@@ -68,6 +68,8 @@ function importsOf(src: string): string[] {
   const code = stripComments(src);
   return [
     ...[...code.matchAll(/^\s*import\s[^;]*?from\s+"([^"]+)"/gm)].map((m) => m[1]!),
+    // A bare side-effect import has no `from` and still loads the module.
+    ...[...code.matchAll(/^\s*import\s+"([^"]+)"/gm)].map((m) => m[1]!),
     ...[...code.matchAll(/import\(\s*"([^"]+)"\s*\)/g)].map((m) => m[1]!),
   ];
 }
@@ -120,7 +122,11 @@ ok("the free in-loop checks do not run on the agent's partial slice of a reposit
 // ── 3. the prompt ───────────────────────────────────────────────────────────
 ok("the agent type exists and stays on the configured model",
   "local_agent" in MODEL_TIERS && !isSmallAgentType("local_agent"));
-const description = "REPOSITORY MAP — names only\nFolder: /x\n  src/a.ts\n\nUSER MESSAGE:\nrename foo to bar";
+// Worded to TRIGGER skill loading on a builder (database, RLS, auth, Stripe),
+// so "no reference material" is a decision and not an absence of keywords.
+const description =
+  "REPOSITORY MAP — names only\nFolder: /x\n  src/a.ts\n\nUSER MESSAGE:\n" +
+  "rename foo to bar, then add Supabase auth with row level security policies on the database tables and a Stripe checkout";
 const built = await new PromptBuilder().build(
   "local_agent",
   { description, outputFormat: "markdown", toolsEnabled: true, agenticBuild: true },
@@ -283,9 +289,10 @@ ok("the help text says local is the default", /local \(work in this folder, the 
 const printed: string[] = [];
 const term = new TerminalReporter({ write: (l: string) => printed.push(l) });
 term.emitToRoom("s", "build:message", { text: "I renamed foo to bar.\n", done: true });
-term.buildComplete("s", { sessionId: "s", files: {}, backendFiles: {}, backendFileCount: 0, previewUrl: null, totalFiles: 1, summary: "I renamed   foo to bar." });
+term.buildComplete("s", { sessionId: "s", files: {}, backendFiles: {}, backendFileCount: 0, previewUrl: null, totalFiles: 1, summary: "I renamed foo to bar." });
 ok("a summary that repeats the streamed answer is printed once",
   printed.filter((l) => l.includes("I renamed foo to bar.")).length === 1, printed.join(" | "));
+ok("…even when the two wrap differently", summaryAlreadySaid("I renamed\nfoo   to bar.\n", "I renamed foo to bar."));
 term.emitToRoom("s", "build:message", { text: "Working.\n", done: true });
 term.buildComplete("s", { sessionId: "s", files: {}, backendFiles: {}, backendFileCount: 0, previewUrl: null, totalFiles: 0, summary: "I ran out of rounds." });
 ok("a summary that says something new is printed", printed.some((l) => l.includes("I ran out of rounds.")));
