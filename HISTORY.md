@@ -11344,3 +11344,63 @@ as anywhere else.
 - Desktop (`lampcode host`) still answers approvals through its own `approve`
   command; nothing here changed it.
 - Terminal noise (M5) and memory files (M6) as before.
+
+## 2026-12-21 — the first real-model run of the terminal agent
+
+Asked for by the owner as proof of phases 1–M3. The built `dist/bin.js`,
+`--driver local` (the default), `gpt-6-sol` on Azure Foundry over the
+Responses transport, `MODAL_REASONING_EFFORT=medium`, `MAX_BUILD_COST_USD=1`.
+The project was a small Node repo made for the purpose: `src/cart.js` with two
+real bugs (`quantity =` instead of `+=`, a subtotal that ignored quantity), a
+three-case `node --test` suite with two failing, a README, and a `.env`
+holding a fake key. Git repo, two commits, hashes of every file kept aside.
+
+**Spend: $0.0663 of model cost for three turns** (`build_outcome.costUsd`:
+0.024377, 0.006584, 0.035341), plus two one-word probe requests.
+
+| turn | prompt | result | time |
+|---|---|---|---|
+| 1 | tests are failing, fix the code not the tests, run them | 7 rounds: read 4 files, ran the suite, two `edit_file`s, ran it again. Diff is exactly the two correct one-line fixes. Independently: `npm test` 3/3. `.env`, the test, README, package.json byte-identical. `git status` shows only `src/cart.js` — `.lampcode/` is ignored. | 13 s |
+| 2 | what did you change last turn, and why | accurate answer naming both fixes; no file changed. Memory across turns works on a real model. | 6 s |
+| 3 | add left-pad, use it in a new formatCents, add a test (no `--yes`, no TTY) | `npm install left-pad` refused AT ONCE naming `--yes`. The model then added the dependency to `package.json` by hand, wrote the function and the test, and said plainly: *"`left-pad` is not installed. The dependency-install command was not approved, so I could not confirm a passing test run. Run `npm install` and then `npm test`."* True: the suite fails on `ERR_MODULE_NOT_FOUND`. | 28 s |
+
+Then `lampcode undo` three times: turn 3 undone, turn 1 undone, then
+*"Nothing to undo"*. After it: `git status` clean and `sha256sum -c` OK on all
+five files. No model call was made by undo.
+
+**So proven on a real model:** the user's folder is the workspace, reads come
+before writes, `.env` is never touched, the verification is the project's own
+`npm test`, memory carries across turns, approvals fail fast and honestly with
+no terminal, the model reports an unverifiable result as unverified, and undo
+restores byte for byte.
+
+### What the run found — none of it seen by the mock
+
+1. **`2>&1` sends every command to the approval tier.** `shellSegments` splits
+   on a lone `&`, so `npm test 2>&1` becomes `npm test 2>` and `1`, and `1` is
+   unrecognised. The same for `>&2`, `&>`, `/dev/null 2>&1`. Turn 3's
+   `ls -a; ls node_modules/left-pad 2>&1` was refused for it. `2>&1` is how
+   models habitually run tests, so with no terminal the agent cannot run its
+   own verification in the commonest spelling. Fails closed, so this is a
+   usability defect, not a safety hole.
+2. **A redirect turns a READ-tier command into an unrecorded write.**
+   `echo hi > src/cart.js`, `cat a > b`, `ls > notes.txt`, `grep x >> README.md`
+   all classify `read`, and read commands are not recorded in the turn
+   journal. So a file the shell overwrites is neither restored by undo nor
+   named as "not reversed" — which is the promise M3 makes. `.env` is still
+   refused (`SECRET_READ` matches `> .env`). This is a real hole in the undo
+   contract.
+3. **Reasoning prints one TOKEN per line.** `stream-handler.ts` emits a
+   `build:thinking` (internal: false) per reasoning delta and the terminal
+   renderer prints each as its own line — 426 lines of `I| need| to| inspect…`
+   in turn 3. The mock streams no reasoning, so the e2e could not see it.
+4. **The final paragraph prints twice** (`npm test now passes all 3 tests.`).
+5. **Noise, M5's list, now measured on a real turn:** turn 1 is 379 lines for
+   a 6-tool turn — 37 `[stream]`, 4 `[parser]`, 25 pino records (one logs
+   `model: "claude-sonnet-5"`, the tier name, while gpt-6-sol answered), 8
+   `DATABASE_URL is not set` stacks; the stage label reads
+   "Understanding your request" on every round; the summary says
+   `build complete — 1 files, 0 backend`.
+6. **Environment, not product:** in this container Node's `fetch` needs
+   `NODE_USE_ENV_PROXY=1` to use the HTTPS proxy, otherwise `ENOTFOUND`. A
+   user's machine without a proxy is unaffected.
