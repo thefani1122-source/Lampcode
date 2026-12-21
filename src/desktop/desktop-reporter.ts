@@ -266,6 +266,7 @@ export class DesktopReporter implements BuildReporter {
       totalFiles: number;
       summary?: string;
       hint?: string;
+      kind?: "turn";
     },
   ): void {
     this.emit(REPORTER_EVENT_NAMES.buildComplete, { ...data });

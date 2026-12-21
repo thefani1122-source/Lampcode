@@ -140,7 +140,10 @@ ok("DELIBERATELY_QUIET is empty today (every event says something)", DELIBERATEL
   const silent: string[] = [];
   for (const event of RENDERED_EVENTS) {
     const { r, lines } = capture();
-    r.emitToRoom(S, event, generic);
+    // A SUCCESSFUL tool result is deliberately not printed (its `→` line
+    // already said it, M5) — so this table entry is driven with the payload
+    // it exists to show: a failure. The success case is pinned in 6c below.
+    r.emitToRoom(S, event, event === "build:tool_result" ? { ...generic, ok: false, result: "error" } : generic);
     // The answer arrives in fragments and is printed a whole line at a time,
     // so "renders something" means by the time the reporter is flushed — which
     // the CLI does when a build returns.
@@ -161,6 +164,61 @@ ok("DELIBERATELY_QUIET is empty today (every event says something)", DELIBERATEL
   ok("the typed method and the raw event render identically", a.lines.join("\n") === b.lines.join("\n"),
     `${JSON.stringify(a.lines)} vs ${JSON.stringify(b.lines)}`);
 }
+// ── 6c. tool results: a failure is news, a success is not (M5) ────────────
+{
+  const run = (payload: Record<string, unknown>): string[] => {
+    const { r, lines } = capture();
+    r.emitToRoom(S, "build:tool_result", { sessionId: S, tool: "edit_file", ...payload });
+    r.flush();
+    return lines;
+  };
+  ok("a successful tool result prints nothing — its → line already said it",
+    run({ result: "success", resultText: "Edited src/a.ts" }).length === 0, JSON.stringify(run({ result: "success" })));
+  const failed = run({ result: "error", resultText: "Error: old_text was not found in src/a.ts\nmore" });
+  ok("a tool that returned an ERROR is printed as failed — it used to print 'ok'",
+    failed.length === 1 && /✗ edit_file failed: old_text was not found in src\/a\.ts$/.test(failed[0]!), JSON.stringify(failed));
+  ok("the older ok:false flag still reads as a failure", /failed/.test(run({ ok: false }).join("")));
+  const cancelled = run({ result: "cancelled", ok: false, reason: "the cost ceiling was reached" });
+  ok("a call that never ran says so, with the reason, and not as a failure",
+    /edit_file was not run: the cost ceiling was reached/.test(cancelled.join("")) && !/failed/.test(cancelled.join("")),
+    JSON.stringify(cancelled));
+  ok("a failure's reason is bounded to one line", run({ result: "error", resultText: `Error: ${"x".repeat(900)}` })[0]!.length < 260);
+}
+
+// ── 6d. a repeated status is printed once (M5) ─────────────────────────────
+{
+  const { r, lines } = capture();
+  for (const t of ["Understanding your request", "Understanding your request"]) {
+    r.emitToRoom(S, "build:thinking", { text: t, internal: true, sessionId: S });
+  }
+  r.emitToRoom(S, "build:tool_call", { tool: "read_file", label: "Read a.ts", sessionId: S });
+  r.emitToRoom(S, "build:thinking", { text: "Understanding your request", internal: true, sessionId: S });
+  r.emitToRoom(S, "build:thinking", { text: "Checking your project", internal: true, sessionId: S });
+  r.emitToRoom(S, "build:thinking", { text: "Understanding your request", internal: true, sessionId: S });
+  const statuses = lines.filter((l) => l.startsWith("· "));
+  ok("a status identical to the last one printed is not printed again, even with other lines between",
+    JSON.stringify(statuses) === JSON.stringify(["· Understanding your request", "· Checking your project", "· Understanding your request"]),
+    JSON.stringify(lines));
+}
+
+// ── 6e. a turn of the local agent closes in its own words (M5) ─────────────
+{
+  const turn = (n: number): string[] => {
+    const { r, lines } = capture();
+    r.buildComplete(S, { sessionId: S, files: {}, backendFiles: {}, backendFileCount: 0, previewUrl: null, totalFiles: n, kind: "turn", hint: "Changed: a.ts." });
+    return lines;
+  };
+  ok("a turn that changed files says how many, in the singular when one",
+    turn(1)[0] === "✓ done — 1 file changed" && turn(3)[0] === "✓ done — 3 files changed", JSON.stringify(turn(1)));
+  ok("a turn that changed nothing says so", turn(0)[0] === "✓ done — no files changed");
+  ok("and talks about no backend and no preview, which a repository turn does not have",
+    !turn(2).some((l) => /backend|preview/.test(l)), JSON.stringify(turn(2)));
+  ok("its hint (verification and undo) is still printed", turn(2).some((l) => l.includes("Changed: a.ts.")));
+  const { r, lines } = capture();
+  r.buildComplete(S, { sessionId: S, files: {}, backendFiles: {}, backendFileCount: 0, previewUrl: null, totalFiles: 1 });
+  ok("an app build still reports its preview, even when there is none", lines.some((l) => /preview: none/.test(l)), JSON.stringify(lines));
+}
+
 // ── 6b. reasoning arrives a token at a time and is printed a line at a time ──
 // Measured 2026-12-21 on a real model: 426 lines of `I| need| to| inspect…`.
 {

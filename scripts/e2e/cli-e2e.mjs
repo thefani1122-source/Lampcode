@@ -28,7 +28,7 @@
  * printed, because a summary line is not evidence.
  */
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -226,14 +226,32 @@ ok("a second undo says there is nothing left", u2.code === 0 && /Nothing to undo
 ok("undo asked the model nothing", u1.requests.length === 0 && u2.requests.length === 0);
 ok(".lampcode/ keeps itself out of git", existsSync(join(project, ".lampcode", ".gitignore")));
 
-// ── reported, not asserted: what phase 1 did not fix ──────────────────────
-const dbErrors = (t1.out + t2.out).match(/DATABASE_URL is not set/g)?.length ?? 0;
+console.log("── a quiet terminal, and a log file (M5) ──");
+const allTurns = [t1, t2, t3, t4];
+const termText = allTurns.map((t) => t.out).join("\n");
+const debris = ["DATABASE_URL is not set", "[stream]", "[parser]", '"level":', "pino"]
+  .filter((needle) => termText.includes(needle));
+ok("no server log line reaches the terminal on any turn", debris.length === 0, `found: ${debris.join(", ")}`);
+const t1Lines = t1.out.split("\n").length;
+ok("a one-file turn prints a screenful, not hundreds of lines", t1Lines <= 40, `${t1Lines} lines`);
+ok("the turn closes in a repository's words, not an app builder's",
+  /✓ done — 1 file changed/.test(t1.out) && !/backend|preview: none/.test(t1.out), t1.out.slice(-800));
+const logs = existsSync(join(home, ".lampcode", "logs")) ? readdirSync(join(home, ".lampcode", "logs")) : [];
+const logBodies = logs.map((n) => readFileSync(join(home, ".lampcode", "logs", n), "utf8")).join("\n");
+ok("each invocation that logged anything has its own log file", logs.length >= 4, logs.join(", "));
+ok("the lines that left the terminal are in the log file, not lost",
+  logBodies.includes("[stream]") && logBodies.includes('"level":'), logBodies.slice(0, 400));
+ok("the log files are readable by their owner only",
+  logs.every((n) => (statSync(join(home, ".lampcode", "logs", n)).mode & 0o777) === 0o600));
+ok("`lampcode undo`, which logs nothing, left no empty log file", logs.length === 4, `${logs.length} files`);
+
+// ── reported, not asserted: what phase 2 has not fixed yet ────────────────
+const dbAttempts = logBodies.match(/DATABASE_URL is not set/g)?.length ?? 0;
 const userFiles = readdirSync(project).filter((n) => n !== ".lampcode" && n !== ".env");
-console.log("\n── KNOWN GAPS (phase 2, after M3) — reported, not asserted ──");
+console.log("\n── KNOWN GAPS (phase 2, after M5) — reported, not asserted ──");
 console.log(`· turn 1 took ${t1.seconds}s; turn 2 took ${t2.seconds}s; turn 3 took ${t3.seconds}s`);
-console.log(`· ${dbErrors} "DATABASE_URL is not set" line(s) still reach the terminal`);
-console.log(`· turn 1 printed ${t1.out.split("\n").length} lines for a one-file build — most of them server log lines`);
-console.log(`· a dev server that has already EXITED is still waited for in full (${/Process: DEAD/.test(t1.out) ? "seen on this run" : "not seen on this run"})`);
+console.log(`· ${dbAttempts} "DATABASE_URL is not set" record(s) in the log files — the ledger, tracker and Brain still try a database the terminal does not have`);
+console.log(`· turn 1 printed ${t1Lines} lines`);
 console.log(`· things in the user's folder after the turns and the undo: ${userFiles.length ? userFiles.join(", ") : "none"}`);
 console.log(`\nfull output: ${join(home, "turn-1.log")} and ${join(home, "turn-2.log")}`);
 

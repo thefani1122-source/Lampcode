@@ -88,6 +88,11 @@ export interface BuildReporter {
       totalFiles: number;
       summary?: string;
       hint?: string;
+      /** `"turn"`: a turn of the terminal's local agent in the user's own
+       *  repository (phase 2, M5). There is no app, no backend and no preview
+       *  there, so a closing line about them is about something that does not
+       *  exist. Absent means an app build, as before. */
+      kind?: "turn";
     },
   ): void;
 

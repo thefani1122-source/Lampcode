@@ -144,6 +144,18 @@ function line(text: string, colour: Colour | null = null): Line {
  * to be quiet — `DELIBERATELY_QUIET` is — and a case asserts no renderer here
  * returns nothing for a populated payload.
  */
+/**
+ * What a tool result says happened. The dispatcher's wire value is `result:
+ * "success" | "error" | "cancelled"` (bite 24); `ok`/`success` flags are the
+ * older shape and are still honoured. Until 2026-12-21 only the flags were
+ * read, so a tool that returned an error was printed "ok".
+ */
+export function toolResultState(d: Record<string, unknown>): "ok" | "failed" | "cancelled" {
+  if (d["result"] === "cancelled") return "cancelled";
+  if (d["result"] === "error" || d["ok"] === false || d["success"] === false) return "failed";
+  return "ok";
+}
+
 const RENDERERS: Record<string, (d: Record<string, unknown>) => Line[]> = {
   // ── the model's own voice ────────────────────────────────────────────────
   "build:thinking": (d) => {
@@ -195,8 +207,15 @@ const RENDERERS: Record<string, (d: Record<string, unknown>) => Line[]> = {
   "build:warning": (d) => [line(`! ${str(d, "message") || compact(d)}`, "yellow")],
   "build:tool_result": (d) => {
     const name = str(d, "tool") || str(d, "name") || "tool";
-    const okFlag = d["ok"] === false || d["success"] === false ? "failed" : "ok";
-    return [line(`  ${name}: ${okFlag}`, okFlag === "ok" ? "dim" : "yellow")];
+    if (toolResultState(d) === "cancelled") {
+      return [line(`  · ${name} was not run${str(d, "reason") ? `: ${str(d, "reason")}` : ""}`, "yellow")];
+    }
+    if (toolResultState(d) === "failed") {
+      const first = (str(d, "resultText") || str(d, "error") || "").split("\n").find((l) => l.trim() !== "") ?? "";
+      const why = first.replace(/^Error:\s*/, "").slice(0, 200);
+      return [line(`  ✗ ${name} failed${why ? `: ${why}` : ""}`, "yellow")];
+    }
+    return [line(`  ${name}: ok`, "dim")];
   },
   "build:preview_log": (d) => [line(`  ${str(d, "line")}`, "dim")],
 
@@ -242,6 +261,19 @@ const RENDERERS: Record<string, (d: Record<string, unknown>) => Line[]> = {
     ...(str(d, "note") ? [line(`  ${str(d, "note")}`, "dim")] : []),
   ],
   "build:complete": (d) => {
+    if (d["kind"] === "turn") {
+      // The local agent's turn (M5). Measured on a real turn: "✓ build
+      // complete — 1 files, 0 backend" and "preview: none", about an app that
+      // was never being built. What changed, then the answer, then the
+      // verification and undo line the turn's hint carries.
+      const n = num(d, "totalFiles") ?? 0;
+      const out: Line[] = [
+        line(n === 0 ? "✓ done — no files changed" : `✓ done — ${n} file${n === 1 ? "" : "s"} changed`, "green"),
+      ];
+      if (str(d, "summary")) out.push(line(`  ${str(d, "summary")}`));
+      if (str(d, "hint")) out.push(line(`  ${str(d, "hint")}`, "dim"));
+      return out;
+    }
     const out: Line[] = [
       line(
         `✓ build complete — ${num(d, "totalFiles") ?? fileCount(d["files"])} files` +
@@ -380,6 +412,9 @@ export class TerminalReporter implements BuildReporter {
    */
   private reasoningBuf = "";
 
+  /** The last pipeline status printed, so a repeat of it is not. */
+  private lastStatus = "";
+
   private flushReasoning(): void {
     const rest = this.reasoningBuf;
     this.reasoningBuf = "";
@@ -441,6 +476,17 @@ export class TerminalReporter implements BuildReporter {
     }
     this.flushReasoning();
 
+    // Pipeline status is a LIVE line in the browser — each one replaces the
+    // last — and an appended line here. So a status identical to the last one
+    // printed is not printed again: "Understanding your request" was emitted
+    // by every round's stream and printed once per round (M5, measured on a
+    // real turn). Only the status that CHANGED is news.
+    if ((event === "build:thinking" || event === "build:token") && data["internal"] === true) {
+      const text = str(data, "text") || str(data, "token");
+      if (text !== "" && text === this.lastStatus) return;
+      this.lastStatus = text;
+    }
+
     if (event === "build:message") {
       this.spoken += str(data, "text");
       this.messageBuf += str(data, "text");
@@ -471,6 +517,11 @@ export class TerminalReporter implements BuildReporter {
     // it too says the same thing twice and less clearly. Without one (a
     // reporter used on its own) it is the only record and is printed.
     if (event === "build:write_action_denied" && this.onApprovalRequired !== null) return;
+
+    // A tool that worked has already been shown by its `→` line; "write_files:
+    // ok" under it says the same thing again (M5). Only a failure or a call
+    // that never ran is news, and those are always printed.
+    if (event === "build:tool_result" && toolResultState(data) === "ok") return;
 
     if (renderer !== undefined) {
       for (const l of renderer(data)) this.out(this.paint(l.text, l.colour));
@@ -534,6 +585,7 @@ export class TerminalReporter implements BuildReporter {
       totalFiles: number;
       summary?: string;
       hint?: string;
+      kind?: "turn";
     },
   ): void {
     this.record(_sessionId, "completed");

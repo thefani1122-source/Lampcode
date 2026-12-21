@@ -64,6 +64,12 @@ if (/^\d+(\.\d+)*/.test(running) && tooOld(running)) {
   process.exit(1);
 }
 
+// Before main, because main's imports create the logger: the log file has to
+// be chosen by the time `src/server/logger.ts` reads LAMPCODE_LOG_FILE.
+// Phase 2, M5 — see log-file.ts.
+const { setUpLogFile } = await import("./log-file.js");
+setUpLogFile();
+
 const { runCli } = await import("./main.js");
 const code = await runCli(process.argv.slice(2));
 

@@ -239,7 +239,7 @@ async function main(): Promise<void> {
     ok("history is settled at all three places a build ends: build, session, host",
       settles === 3, `${settles} sites`);
     ok("the session settles BEFORE the next prompt can be typed",
-      /pieces\.reporter\.flush\(\);\s*await settleHistory\(\);\s*return exitCodeForBuild\(pieces\.reporter, turn\.sessionId/.test(mainSrc));
+      /pieces\.reporter\.flush\(\);\s*await settleHistory\(\);\s*const code = exitCodeForBuild\(pieces\.reporter, turn\.sessionId[^}]*\n\s*return code;/.test(mainSrc));
     ok("the settle is bounded, so a stuck write cannot hold the terminal",
       /Promise\.race\(\[\s*settleRecorder\(\)/.test(mainSrc));
   }

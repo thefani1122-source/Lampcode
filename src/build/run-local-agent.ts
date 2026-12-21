@@ -335,6 +335,7 @@ export async function runLocalAgent(
       backendFileCount: 0,
       previewUrl: null,
       totalFiles: changed.length,
+      kind: "turn",
       summary,
       ...(changed.length > 0 || undoable
         ? {

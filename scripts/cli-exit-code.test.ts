@@ -65,16 +65,16 @@ const main = readFileSync("src/cli/main.ts", "utf8")
   .join("\n");
 const after = (needle: string): string => {
   const i = main.indexOf(needle);
-  return i < 0 ? "" : main.slice(i, i + needle.length + 160);
+  return i < 0 ? "" : main.slice(i, i + needle.length + 320);
 };
 // Since phase 2 (M2) both call sites go through `runTurn`, the loop the
 // driver picked — the property is what follows the call, not the loop's name.
 const single = after("await runTurn(identity.sessionId, identity.projectId, ctx.prompt, identity.userId);");
 ok("`lampcode build` runs the build", single.length > 0);
-ok("`lampcode build` returns the reported outcome", single.includes("return exitCodeForBuild(pieces.reporter, identity.sessionId, io);"), single);
+ok("`lampcode build` returns the reported outcome", /const code = exitCodeForBuild\(pieces\.reporter, identity\.sessionId, io\);[^}]*\n\s*return code;/.test(single), single);
 const turn = after("await runTurn(turn.sessionId, base.projectId, prompt, base.userId);");
 ok("a session turn runs the build", turn.length > 0);
-ok("a session turn returns the reported outcome", turn.includes("return exitCodeForBuild(pieces.reporter, turn.sessionId, io);"), turn);
+ok("a session turn returns the reported outcome", /const code = exitCodeForBuild\(pieces\.reporter, turn\.sessionId, io\);[^}]*\n\s*return code;/.test(turn), turn);
 
 // The answer is printed a whole line at a time, so a build whose stream ended
 // without `done` would lose its last line unless the CLI flushes on return.

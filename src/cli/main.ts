@@ -448,11 +448,23 @@ async function settleHistory(): Promise<void> {
   if (timer) clearTimeout(timer);
 }
 
+/**
+ * Where this invocation's log is, as lines for the terminal — or none when
+ * the log is on the terminal already (LAMPCODE_DEBUG=1). Phase 2, M5: the log
+ * left the screen, so the screen has to say where it went, or a failure's
+ * reason is somewhere the user was never told about (bite 25).
+ */
+export function logLines(env: Readonly<Record<string, string | undefined>> = process.env): string[] {
+  const path = env["LAMPCODE_LOG_FILE"]?.trim();
+  return path ? [`Full log: ${path}`] : [];
+}
+
 /** The lines `/where` prints, and the ones a session opens with. */
 function whereLines(ctx: CommandContext, identity: LocalIdentity): string[] {
   return [
     ...describeIdentity(identity),
     "",
+    ...logLines().flatMap((l) => [l, ""]),
     `Driver ${ctx.driverName}`,
     ctx.driverName === "local"
       ? `  builds in ${ctx.projectDir} on this machine. Per-tool network limits cannot be applied here, so an approved-and-limited tool will refuse to run rather than run unlimited.`
@@ -573,10 +585,13 @@ async function buildInner(
     await runTurn(identity.sessionId, identity.projectId, ctx.prompt, identity.userId);
     pieces.reporter.flush();
     await settleHistory();
-    return exitCodeForBuild(pieces.reporter, identity.sessionId, io);
+    const code = exitCodeForBuild(pieces.reporter, identity.sessionId, io);
+    if (code !== 0) for (const l of logLines()) io.err(l);
+    return code;
   } catch (err) {
     io.err("");
     io.err(`The build stopped: ${err instanceof Error ? err.message : String(err)}`);
+    for (const l of logLines()) io.err(l);
     return 1;
   } finally {
     pieces.restore();
@@ -685,10 +700,13 @@ async function session(
           // Before the next prompt can be typed: the next turn reads this
           // one's rows back, and a row still in flight is a turn forgotten.
           await settleHistory();
-          return exitCodeForBuild(pieces.reporter, turn.sessionId, io);
+          const code = exitCodeForBuild(pieces.reporter, turn.sessionId, io);
+          if (code !== 0) for (const l of logLines()) io.err(l);
+          return code;
         } catch (err) {
           io.err("");
           io.err(`The build stopped: ${err instanceof Error ? err.message : String(err)}`);
+          for (const l of logLines()) io.err(l);
           return 1;
         } finally {
           process.stdin.setRawMode?.(true);
