@@ -152,9 +152,11 @@ const realRunner = (dir: string): import("../src/agents/project-checks.js").Chec
   const thrown: import("../src/agents/project-checks.js").CheckRunner = async () => { throw new Error("spawn failed"); };
   const plan = [{ kind: "test" as const, command: "npm test", source: "x" }];
   const a = await pc.runProjectChecks(plan, slow);
-  const b = await pc.runProjectChecks(plan, thrown);
+  // Caught HERE, so a runner throw that escapes runProjectChecks is a red
+  // line rather than a crash that prints no ✘ at all.
+  const b = await pc.runProjectChecks(plan, thrown).catch((err: unknown) => [{ verdict: `escaped: ${String(err)}` }]);
   ok("a check that did not finish is UNAVAILABLE, not a pass", a[0]?.verdict === "unavailable" && a[0].exitCode === null);
-  ok("a runner that throws is UNAVAILABLE, and the turn goes on", b[0]?.verdict === "unavailable");
+  ok("a runner that throws is UNAVAILABLE, and the turn goes on", b[0]?.verdict === "unavailable", JSON.stringify(b[0]));
   let seen = -1;
   await pc.runProjectChecks(plan, async (_c, t) => { seen = t; return { ran: true, exitCode: 0, stdout: "", stderr: "" }; });
   ok("every check has a deadline", seen === pc.CHECK_TIMEOUT_MS && seen > 0 && Number.isFinite(seen), `${seen}`);
