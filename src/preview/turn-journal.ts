@@ -131,7 +131,11 @@ async function readOrNull(full: string): Promise<Buffer | null> {
   try {
     return await readFile(full);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    // ENOTDIR is absence too: a parent of the path is now a file, so nothing
+    // can be at the path. Read as an error it crashed the whole undo with a
+    // raw errno instead of restoring what it could (found by its own case).
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
     throw err;
   }
 }
