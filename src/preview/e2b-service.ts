@@ -1,4 +1,5 @@
 import { sandboxDriver, isCommandExit, type SandboxHandle } from "./sandbox-driver.js";
+import { protectedPathReason } from "./user-paths.js";
 import { randomUUID } from "node:crypto";
 import { config } from "../server/config.js";
 import {
@@ -395,6 +396,209 @@ function rememberSandbox(projectId: string, sandbox: SandboxHandle, framework: F
 function forgetSandbox(projectId: string): void {
   sandboxes.delete(projectId);
   sandboxFrameworks.delete(projectId);
+}
+
+// ── The user's own folder as the workspace (phase 2, M1 — 2026-12-21) ──────
+//
+// On E2B the sandbox is a COPY the preview runs from, and it only exists once a
+// dev server is up — which is right there, because nothing else lives in it.
+// On the local driver the "sandbox" is the user's repository, and tying its
+// existence to a dev server meant every tool lost the disk whenever the
+// preview did: in an empty folder the dev server dies at once, so
+// `write_files` failed with "No live E2B sandbox" and the file never reached
+// the user (the first end-to-end run, 2026-12-20).
+//
+// So the folder is registered as a WORKSPACE, apart from any preview, in a Map
+// of its own: a preview that fails or is torn down cannot take the workspace
+// with it, and `sandboxes`/`sandboxFrameworks` stay the pair their pairing
+// test guards.
+const userWorkspaces = new Map<string, SandboxHandle>();
+
+/**
+ * What this session last saw of each file in the user's folder — by reading it
+ * or by writing it. The read-before-write rule below is only as good as this.
+ *
+ * On a user's repository the only safe overwrite is one made by something that
+ * saw the file AS IT IS NOW. Without this, three routes replace a user's file
+ * blind: the model writing a path it never read, a post-build sync replaying
+ * an older copy of the project, and the user editing a file mid-build which
+ * the build then writes over. Claude Code refuses an unread overwrite for the
+ * same reason.
+ */
+const seenInWorkspace = new Map<string, Map<string, string>>();
+
+/** The handle tools use: the user's folder when there is one, else the preview sandbox. */
+function workspaceFor(projectId: string): SandboxHandle | undefined {
+  return userWorkspaces.get(projectId) ?? sandboxes.get(projectId);
+}
+
+/** Whether this project's files live in the user's own folder. */
+export function isUserWorkspace(projectId: string): boolean {
+  return userWorkspaces.has(projectId);
+}
+
+/**
+ * Registers the user's folder as this project's workspace, WITHOUT starting
+ * anything. Returns false when the driver does not own the user's directory
+ * (E2B), in which case nothing changes.
+ */
+export async function attachUserWorkspace(projectId: string): Promise<boolean> {
+  const driver = sandboxDriver();
+  if (!driver.userOwnsDirectory) return false;
+  if (!userWorkspaces.has(projectId)) {
+    userWorkspaces.set(projectId, await driver.create(`${driver.name}:workspace`, {} as never));
+    seenInWorkspace.set(projectId, new Map());
+  }
+  return true;
+}
+
+/** Stops whatever the workspace's commands left running, and forgets it. */
+export async function detachUserWorkspace(projectId: string): Promise<void> {
+  const handle = userWorkspaces.get(projectId);
+  userWorkspaces.delete(projectId);
+  seenInWorkspace.delete(projectId);
+  await handle?.kill().catch(() => {});
+}
+
+function noteSeen(projectId: string, path: string, content: string | null): void {
+  const seen = seenInWorkspace.get(projectId);
+  if (!seen) return;
+  if (content === null) seen.delete(path);
+  else seen.set(path, content);
+}
+
+/**
+ * A file's content in the user's folder WITHOUT counting as having seen it —
+ * for a tool deciding whether a path exists, which must not satisfy the
+ * read-before-write rule on the model's behalf. Null when absent.
+ */
+export async function peekWorkspaceFile(projectId: string, path: string): Promise<string | null> {
+  const handle = userWorkspaces.get(projectId);
+  if (!handle) return null;
+  const full = `${handle.projectDir}/${workspacePath(path)}`;
+  if (!(await handle.files.exists(full))) return null;
+  return handle.files.read(full).catch(() => null);
+}
+
+function workspacePath(raw: string): string {
+  return raw.trim().replace(/^\.\//, "");
+}
+
+export interface WorkspaceRefusal {
+  readonly path: string;
+  readonly reason: string;
+}
+
+/**
+ * Which of these changes the user's folder would refuse, and why — asked
+ * BEFORE writing, so a tool can turn the whole batch down cleanly rather than
+ * write half of it. `null` content means a deletion.
+ *
+ * A change is allowed when the path is not protected and either nothing is
+ * there yet, the file already holds exactly this content, or what is on disk
+ * is what this session last saw. Everything else is refused with a reason the
+ * model can act on — read it first, or read it again.
+ */
+export async function refusedWorkspaceChanges(
+  projectId: string,
+  changes: Record<string, string | null>,
+): Promise<WorkspaceRefusal[]> {
+  const handle = userWorkspaces.get(projectId);
+  if (!handle) return [];
+  const seen = seenInWorkspace.get(projectId) ?? new Map<string, string>();
+  const refused: WorkspaceRefusal[] = [];
+  for (const [rawPath, content] of Object.entries(changes)) {
+    const path = workspacePath(rawPath);
+    if (!path || path.startsWith("/") || path.split(/[\\/]/).includes("..")) {
+      refused.push({ path: rawPath, reason: "it is not a path inside the project" });
+      continue;
+    }
+    const protectedReason = protectedPathReason(path);
+    if (protectedReason !== null) {
+      refused.push({ path, reason: protectedReason });
+      continue;
+    }
+    const full = `${handle.projectDir}/${path}`;
+    if (!(await handle.files.exists(full))) continue;
+    let onDisk: string;
+    try {
+      onDisk = await handle.files.read(full);
+    } catch {
+      refused.push({ path, reason: "it exists but could not be read, so it cannot be safely replaced" });
+      continue;
+    }
+    if (content !== null && onDisk === content) continue;
+    const last = seen.get(path);
+    if (last === undefined) {
+      refused.push({
+        path,
+        reason:
+          "it already exists in the user's folder and has not been read in this session. Call read_file on it first, so you change the file as it is now instead of replacing it blind",
+      });
+    } else if (last !== onDisk) {
+      refused.push({
+        path,
+        reason:
+          "it has changed on disk since you last read it (someone edited it). Call read_file on it again and work from what is there now",
+      });
+    }
+  }
+  return refused;
+}
+
+/** Thrown when a write reached the user's folder and some of it was refused. */
+export class WorkspaceRefusedError extends Error {
+  readonly refused: readonly WorkspaceRefusal[];
+  readonly written: readonly string[];
+  constructor(refused: readonly WorkspaceRefusal[], written: readonly string[]) {
+    super(
+      `${refused.length} file(s) were NOT written to the user's folder:\n` +
+        refused.map((r) => `- ${r.path}: ${r.reason}`).join("\n") +
+        (written.length > 0 ? `\nWritten: ${written.join(", ")}.` : "\nNothing was written."),
+    );
+    this.name = "WorkspaceRefusedError";
+    this.refused = refused;
+    this.written = written;
+  }
+}
+
+/**
+ * The local branch of `writeFilesToSandbox`: the files, and only the files.
+ *
+ * None of the template's repairs run here — no vite-config, stylesheet or
+ * websocket patches, no tsconfig rewrite, no shims, no `npm install`, no dev
+ * server. Each of those edits or installs something in the user's repository
+ * that nobody asked for (the shims wrote `components/` into it on the first
+ * end-to-end run), and `BAKED_FILES` does not apply: the template owns nothing
+ * here, and the user's `package.json` is theirs to change.
+ *
+ * Writes what is allowed, and throws `WorkspaceRefusedError` naming what was
+ * not. The tools ask `refusedWorkspaceChanges` first, so for them this is the
+ * backstop; for a post-build sync it is the only check.
+ */
+async function writeUserWorkspace(
+  projectId: string,
+  handle: SandboxHandle,
+  files: Record<string, string>,
+  log: PreviewLogCallback,
+): Promise<void> {
+  const refused = await refusedWorkspaceChanges(projectId, files);
+  const refusedPaths = new Set(refused.map((r) => r.path));
+  const written: string[] = [];
+  for (const [rawPath, content] of Object.entries(files)) {
+    const path = workspacePath(rawPath);
+    if (refusedPaths.has(path) || refusedPaths.has(rawPath)) continue;
+    const full = `${handle.projectDir}/${path}`;
+    const same =
+      (await handle.files.exists(full)) && (await handle.files.read(full).catch(() => null)) === content;
+    if (!same) {
+      await handle.files.write(full, content);
+      written.push(path);
+    }
+    noteSeen(projectId, path, content);
+  }
+  log(`Wrote ${written.length} file(s) to your project folder${refused.length ? `; ${refused.length} refused` : ""}.`);
+  if (refused.length > 0) throw new WorkspaceRefusedError(refused, written);
 }
 
 /**
@@ -2062,7 +2266,7 @@ export async function runShellCommand(
   timeoutMs = 60_000,
 ): Promise<{ ran: boolean; exitCode: number | null; stdout: string; stderr: string; secrets: string[] }> {
   await awaitWarming(projectId);
-  const sandbox = sandboxes.get(projectId);
+  const sandbox = workspaceFor(projectId);
   const secrets = [...(sandboxSecrets.get(projectId) ?? [])];
   if (!sandbox) {
     logger.warn({ projectId, gate: "runShellCommand" }, "[e2b] shell skipped — no live sandbox");
@@ -3093,20 +3297,28 @@ function safeProjectPath(raw: unknown): string | null {
 /** Read one project file out of the live sandbox. Throws with a readable reason. */
 export async function readProjectFile(projectId: string, path: string): Promise<string> {
   await awaitWarming(projectId);
-  const sandbox = sandboxes.get(projectId);
+  const sandbox = workspaceFor(projectId);
   if (!sandbox) throw new Error("no live sandbox for this project");
   const safe = safeProjectPath(path);
   if (!safe) throw new Error(`refused to read "${path}"`);
-  return sandbox.files.read(`${sandbox.projectDir}/${safe}`);
+  const content = await sandbox.files.read(`${sandbox.projectDir}/${safe}`);
+  // What was read is what a later write may replace — see seenInWorkspace.
+  noteSeen(projectId, safe, content);
+  return content;
 }
 
 /** Remove one validated project file from the live sandbox. */
 export async function deleteProjectFileFromSandbox(projectId: string, path: string): Promise<void> {
   await awaitWarming(projectId);
-  const sandbox = sandboxes.get(projectId);
+  const sandbox = workspaceFor(projectId);
   if (!sandbox) throw new Error("no live sandbox for this project");
   const safe = safeProjectPath(path);
   if (!safe) throw new Error(`refused to delete "${path}"`);
+  if (isUserWorkspace(projectId)) {
+    const refused = await refusedWorkspaceChanges(projectId, { [safe]: null });
+    if (refused.length > 0) throw new WorkspaceRefusedError(refused, []);
+    noteSeen(projectId, safe, null);
+  }
   const fullPath = `${sandbox.projectDir}/${safe}`;
   // E2B remove is not a no-op for missing paths; checking first keeps a retry idempotent.
   if (await sandbox.files.exists(fullPath)) await sandbox.files.remove(fullPath);
@@ -3115,7 +3327,7 @@ export async function deleteProjectFileFromSandbox(projectId: string, path: stri
 /** List the project's source files (excludes deps, build output and env files). */
 export async function listProjectFiles(projectId: string): Promise<string[]> {
   await awaitWarming(projectId);
-  const sandbox = sandboxes.get(projectId);
+  const sandbox = workspaceFor(projectId);
   if (!sandbox) throw new Error("no live sandbox for this project");
   const r = await sandbox.commands.run(
     "find . -type f " +
@@ -3400,16 +3612,25 @@ export async function writeFilesToSandbox(
   files: Record<string, string>,
   onLog?: PreviewLogCallback,
 ): Promise<string> {
+  const log = (line: string): void => {
+    onLog?.(line);
+    logger.debug({ projectId, line }, "[e2b]");
+  };
+
+  // The user's own folder: write the files and nothing else. There is no
+  // preview URL on this machine yet, and saying "" is honest where inventing
+  // one would not be.
+  const workspace = userWorkspaces.get(projectId);
+  if (workspace) {
+    await writeUserWorkspace(projectId, workspace, files, log);
+    return "";
+  }
+
   await awaitWarming(projectId);
   const sandbox = sandboxes.get(projectId);
   if (!sandbox) {
     throw new Error(`No live E2B sandbox for project ${projectId}`);
   }
-
-  const log = (line: string): void => {
-    onLog?.(line);
-    logger.debug({ projectId, line }, "[e2b]");
-  };
 
   // `resolveFramework`, not the raw `sandboxFrameworks.get(...) ?? "react"`
   // this line used to be. The in-memory Map is EMPTY after every restart of
@@ -3760,6 +3981,9 @@ export async function pauseSandbox(projectId: string): Promise<void> {
  * follow-up builds — those should reuse the existing sandbox.
  */
 export async function killSandbox(projectId: string): Promise<void> {
+  // The workspace's own commands (a server the model started with `shell`)
+  // are this project's processes too; an interrupt must not leave them behind.
+  await detachUserWorkspace(projectId);
   try {
     const existing = sandboxes.get(projectId);
     forgetSandbox(projectId);

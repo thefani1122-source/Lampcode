@@ -320,6 +320,7 @@ async function installPieces<R extends BuildReporter>(
   const restoreStore = setBuildStore(createLocalBuildStore({ root: ctx.storeDir }));
   const installed = await installSandboxDriver(ctx.driverName, "--driver", {
     projectDir: ctx.projectDir,
+    hiddenEnv: await hiddenFromCommands(ctx.config),
   });
 
   return {
@@ -330,6 +331,18 @@ async function installPieces<R extends BuildReporter>(
       restoreReporter();
     },
   };
+}
+
+/**
+ * What the model's commands must not inherit: every name Lampcode reads as its
+ * own setting, and every name this terminal took from `~/.lampcode/config.json`
+ * — that file is Lampcode's, whatever names it holds. A name the user's shell
+ * or the project's .env set for their own app is theirs and still passes.
+ */
+export async function hiddenFromCommands(config: Pick<LoadedConfig, "sources">): Promise<string[]> {
+  const { SETTING_NAMES } = await import("../server/config.js");
+  const fromUserConfig = [...config.sources].filter(([, source]) => source === "user-config").map(([name]) => name);
+  return [...new Set([...SETTING_NAMES, ...fromUserConfig])];
 }
 
 /** How long a finished build may wait for its conversation rows to land. */

@@ -358,6 +358,13 @@ const REQUIRED_VARS = [
 ] as const;
 
 /**
+ * Every name Lampcode reads as its own configuration. The local driver keeps
+ * these out of the commands the model runs on the user's machine (2026-12-21):
+ * they are this product's credentials and settings, not the user's project's.
+ */
+export const SETTING_NAMES: readonly string[] = Object.keys(envSchema.shape);
+
+/**
  * A variable whose value is empty — or only whitespace — is ABSENT, not the
  * string `""`. Values that are not empty are passed through byte for byte;
  * only the decision about emptiness trims.

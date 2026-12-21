@@ -369,9 +369,15 @@ async function main(): Promise<void> {
   const topLevelImports = [...localSrc.matchAll(/^import\s+(?:type\s+)?.*?from\s+"([^"]+)"/gm)]
     .filter((m) => !/^import\s+type\s/.test(m[0]))
     .map((m) => m[1]);
-  ok("the local driver imports only node builtins at runtime",
-    topLevelImports.every((m) => m?.startsWith("node:")),
+  // One sibling is allowed: the protected-path rule (phase 2, M1), which the
+  // service asks too, so it lives in one place. It must itself import NOTHING,
+  // or this exception becomes the door the hang comes back through.
+  ok("the local driver imports only node builtins at runtime, plus the import-free path rule",
+    topLevelImports.every((m) => m?.startsWith("node:") || m === "./user-paths.js"),
     `value imports: ${JSON.stringify(topLevelImports)}`);
+  const pathRuleSrc = readFileSync("src/preview/user-paths.ts", "utf8");
+  ok("and that path rule imports nothing at all",
+    !/^\s*import\s/m.test(pathRuleSrc) && /export function protectedPathReason/.test(pathRuleSrc));
   ok("it does not import e2b", !/from "e2b"/.test(localSrc));
 
   // ── 15. the timeout is read with ??, never with || ──────────────────────

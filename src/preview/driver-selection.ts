@@ -95,6 +95,9 @@ export interface SelectDriverOptions {
    * command happened to be run from.
    */
   readonly projectDir?: string | undefined;
+  /** Names the local driver keeps out of the model's commands, on top of its
+   *  own defaults. Ignored by E2B, whose VM never had them. */
+  readonly hiddenEnv?: Iterable<string> | undefined;
 }
 
 /**
@@ -122,7 +125,7 @@ export async function selectSandboxDriver(
     );
   }
   const { createLocalDriver } = await import("./local-driver.js");
-  return createLocalDriver(projectDir);
+  return createLocalDriver(projectDir, { hiddenEnv: options.hiddenEnv ?? [] });
 }
 
 /**

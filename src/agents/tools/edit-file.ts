@@ -1,5 +1,6 @@
 import { currentProjectFile, currentProjectFiles, deletedFileEditMessage } from "../file-deletion.js";
-import { writeFilesToSandbox, readProjectFile, isTemplateOwnedFile } from "../../preview/e2b-service.js";
+import { writeFilesToSandbox, readProjectFile, isTemplateOwnedFile, isUserWorkspace, refusedWorkspaceChanges } from "../../preview/e2b-service.js";
+import { USER_FOLDER_NO_PREVIEW, workspaceRefusalText } from "./shared.js";
 import { persistFilesAsWritten } from "../../storage/project-files.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
@@ -23,7 +24,8 @@ export const editFileHandler: ToolHandler = async (args: Record<string, unknown>
       if (oldString === newString) {
         return "Nothing was changed: `old_string` and `new_string` are identical.";
       }
-      if (isTemplateOwnedFile(path)) {
+      const inUserFolder = isUserWorkspace(projectId);
+      if (!inUserFolder && isTemplateOwnedFile(path)) {
         return (
           `${path} is owned by the project template and cannot be changed.\n` +
           `For custom CSS, create your own stylesheet — e.g. src/app.css — and import it from ` +
@@ -74,6 +76,12 @@ export const editFileHandler: ToolHandler = async (args: Record<string, unknown>
       // be used to edit. Verified: replacing with "[$&]" writes "[1]" the
       // naive way and "[$&]" this way.
       const updated = current.replace(oldString, () => newString);
+      // Before anything is recorded: a file that changed on disk since it was
+      // read must be read again, not edited from the old copy (phase 2, M1).
+      if (inUserFolder) {
+        const turnedDown = await refusedWorkspaceChanges(projectId, { [path]: updated });
+        if (turnedDown.length > 0) return workspaceRefusalText(turnedDown);
+      }
       // Exact here, unlike write_files: only the replaced span changed, so this
       // is the one measurement that cleanly answers whether an edit removed
       // anything or only added.
@@ -83,7 +91,9 @@ export const editFileHandler: ToolHandler = async (args: Record<string, unknown>
       // Write the WHOLE project, as write_files does: the sandbox may be a fresh
       // template, and checking one edited file dropped into it would tell the
       // model nothing about the real app.
-      const toWrite = currentProjectFiles(ctx.projectFiles, ctx.generatedFiles ?? { [path]: updated }, ctx.deletedFiles);
+      const toWrite = inUserFolder
+        ? { [path]: updated }
+        : currentProjectFiles(ctx.projectFiles, ctx.generatedFiles ?? { [path]: updated }, ctx.deletedFiles);
       let url: string | undefined;
       let writeError: string | undefined;
       try {
@@ -95,10 +105,13 @@ export const editFileHandler: ToolHandler = async (args: Record<string, unknown>
       // Same reason as write_files: store the edited file now, so a build that
       // dies later is still recoverable. Only this one file — uploads are
       // upserts keyed on path, so the stored project stays whole.
-      await persistFilesAsWritten(projectId, { [path]: updated });
+      if (!inUserFolder) await persistFilesAsWritten(projectId, { [path]: updated });
 
       if (writeError !== undefined) return `Error writing ${path}: ${writeError}`;
       const removed = newString === "";
+      if (inUserFolder) {
+        return `Edited ${path} — ${removed ? "removed" : "replaced"} 1 occurrence.\n${USER_FOLDER_NO_PREVIEW}`;
+      }
       return (
         `Edited ${path} — ${removed ? "removed" : "replaced"} 1 occurrence.\n` +
         `The app is running at ${url}.`

@@ -44,8 +44,9 @@
  */
 
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { isAbsolute, resolve as resolvePath, dirname, sep } from "node:path";
+import { access, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { isAbsolute, resolve as resolvePath, dirname, relative, sep } from "node:path";
+import { protectedPathReason } from "./user-paths.js";
 
 import type {
   SandboxCommandResult,
@@ -85,6 +86,65 @@ export class NetworkIsolationUnsupportedError extends Error {
 }
 
 /**
+ * Thrown when a write or removal would touch a path the user's tools own.
+ *
+ * Added 2026-12-21 (phase 2, M1). On E2B the template owns `.env` and nothing
+ * else lives in the VM; here the directory is the user's repository, and three
+ * kinds of path in it are not the model's to change:
+ *
+ *  - `.env` and `.env.*` — the user's secrets. Phase 1 already stopped the
+ *    preview writing one; this stops anything at all doing it, which is the
+ *    difference between a fixed caller and a closed door. The example files
+ *    (`.env.example`, `.env.sample`, `.env.template`) are documentation and
+ *    stay writable, because a model adding a variable SHOULD document it.
+ *  - anything under a `.git` directory — the history `/undo` will rely on.
+ *  - `.lampcode/` at the top — this product's own records.
+ *
+ * Enforced HERE, at the substrate, not only in the tools: a tool layer can be
+ * routed around (a new tool, a repair loop, a post-build sync), and this layer
+ * is the one every write passes through.
+ */
+export class ProtectedPathError extends Error {
+  readonly path: string;
+  constructor(path: string, reason: string) {
+    super(`refusing to change ${path}: ${reason}`);
+    this.name = "ProtectedPathError";
+    this.path = path;
+  }
+}
+
+/**
+ * The environment a command the model runs is given: this process's, minus
+ * every name in `hidden`, plus `extra`.
+ *
+ * Added 2026-12-21. The local driver handed commands `{ ...process.env }`,
+ * which on a terminal holds the model key the CLI itself is using — one
+ * `printenv` from the model's own shell and it is in the transcript. On E2B
+ * the VM never had it. The user's OTHER variables still pass: their nvm,
+ * proxy and registry token are what their own tools need, and stripping those
+ * would break the project instead of protecting it. `extra` is never filtered:
+ * it is what a caller chose to pass on purpose (the preview's variables).
+ */
+export function commandEnvironment(
+  base: NodeJS.ProcessEnv,
+  extra: Record<string, string> | undefined,
+  hidden: ReadonlySet<string>,
+): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(base)) {
+    if (!hidden.has(name)) out[name] = value;
+  }
+  return { ...out, ...(extra ?? {}) };
+}
+
+/**
+ * Hidden when the caller names nothing — never an empty set, so a driver built
+ * without the full list still does not hand out the credentials that matter
+ * most. The CLI passes Lampcode's whole configuration on top of these.
+ */
+export const DEFAULT_HIDDEN_ENV: readonly string[] = ["LLM_API_KEY", "ANTHROPIC_API_KEY", "E2B_API_KEY"];
+
+/**
  * Keeps file access inside the project directory.
  *
  * E2B does not need this: the sandbox IS the blast radius, and a path escaping
@@ -102,6 +162,28 @@ function containedPath(projectDir: string, path: string): string {
     throw new Error(`refusing to touch a path outside the project directory: ${path}`);
   }
   return abs;
+}
+
+/** The first protected path under a directory, or null. A file is not a
+ *  directory and contains nothing. */
+async function protectedInside(root: string, abs: string): Promise<string | null> {
+  let entries: string[];
+  try {
+    entries = await readdir(abs, { recursive: true });
+  } catch {
+    return null;
+  }
+  for (const entry of entries) {
+    const rel = relative(root, resolvePath(abs, entry));
+    if (protectedPathReason(rel) !== null) return rel;
+  }
+  return null;
+}
+
+function refuseProtected(root: string, abs: string): void {
+  const rel = relative(root, abs);
+  const reason = protectedPathReason(rel);
+  if (reason !== null) throw new ProtectedPathError(rel, reason);
 }
 
 /** Every descendant of `pid`, deepest first, read from `ps` — which Linux
@@ -145,7 +227,7 @@ async function killTree(child: ChildProcess): Promise<void> {
   child.kill("SIGKILL");
 }
 
-function makeHandle(projectDir: string, sandboxId: string): SandboxHandle {
+function makeHandle(projectDir: string, sandboxId: string, hidden: ReadonlySet<string>): SandboxHandle {
   const root = resolvePath(projectDir);
   /** Background children and the command each was started with, so `kill()`
    *  and `commands.stop()` act on what THIS driver started and nothing else. */
@@ -160,7 +242,7 @@ function makeHandle(projectDir: string, sandboxId: string): SandboxHandle {
     // (`cd x && npm run build`, pipes, `&&`), exactly as they do to E2B.
     const child = spawn("bash", ["-lc", command], {
       cwd,
-      env: { ...process.env, ...(opts.envs ?? {}) },
+      env: commandEnvironment(process.env, opts.envs, hidden),
       stdio: ["ignore", "pipe", "pipe"],
     });
 
@@ -249,6 +331,7 @@ function makeHandle(projectDir: string, sandboxId: string): SandboxHandle {
     files: {
       async write(path, content) {
         const abs = containedPath(root, path);
+        refuseProtected(root, abs);
         await mkdir(dirname(abs), { recursive: true });
         await writeFile(
           abs,
@@ -261,7 +344,18 @@ function makeHandle(projectDir: string, sandboxId: string): SandboxHandle {
       // because E2B throws on a path that is not there and both call sites in
       // `e2b-service.ts` are written for that (one `.catch(() => {})`, one
       // behind an `exists` check).
-      remove: (path) => rm(containedPath(root, path), { recursive: true }),
+      remove: async (path) => {
+        const abs = containedPath(root, path);
+        refuseProtected(root, abs);
+        // A directory removal is refused if anything protected is inside it:
+        // `rm -r src` is fine, `rm -r .` would take .git and .env with it.
+        if (abs === root) throw new ProtectedPathError(".", "it is the whole project");
+        const inside = await protectedInside(root, abs);
+        if (inside !== null) {
+          throw new ProtectedPathError(relative(root, abs), `it contains ${inside}, which ${protectedPathReason(inside) ?? "is protected"}`);
+        }
+        await rm(abs, { recursive: true });
+      },
       exists: async (path) => {
         try {
           await access(containedPath(root, path));
@@ -301,8 +395,15 @@ function makeHandle(projectDir: string, sandboxId: string): SandboxHandle {
  * is the caller's decision (the folder the user opened), and it is fixed for
  * the life of the driver.
  */
-export function createLocalDriver(projectDir: string): SandboxDriver {
+export interface LocalDriverOptions {
+  /** Names the model's commands must not inherit, ADDED to
+   *  `DEFAULT_HIDDEN_ENV`. The CLI passes Lampcode's whole configuration. */
+  readonly hiddenEnv?: Iterable<string>;
+}
+
+export function createLocalDriver(projectDir: string, options: LocalDriverOptions = {}): SandboxDriver {
   const root = resolvePath(projectDir);
+  const hidden: ReadonlySet<string> = new Set([...DEFAULT_HIDDEN_ENV, ...(options.hiddenEnv ?? [])]);
   const id = `local:${root}`;
 
   async function requireProject(): Promise<SandboxHandle> {
@@ -313,7 +414,7 @@ export function createLocalDriver(projectDir: string): SandboxDriver {
         `local sandbox directory does not exist: ${root}. This driver does not create or populate one — the E2B template is an OS image (apt, Node, Python, global tsx/typescript/vite), not a file set that can be copied here, so the toolchain has to be present already.`,
       );
     }
-    return makeHandle(root, id);
+    return makeHandle(root, id, hidden);
   }
 
   return {

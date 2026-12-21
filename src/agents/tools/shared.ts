@@ -391,3 +391,21 @@ export async function runPageSweep(
   return { text: out };
 }
 
+
+/**
+ * What a write in the user's own folder reports instead of a preview URL.
+ * There is no preview on this machine yet (phase 2, M1), and the honest answer
+ * names how to check the work instead of implying it was checked.
+ */
+export const USER_FOLDER_NO_PREVIEW =
+  "Written to the user's project folder. Nothing has opened or run it: there is no preview " +
+  "on this machine yet. Check the work with the project's own commands through `shell` — its " +
+  "tests, type check or build, whichever package.json or the project's tooling defines.";
+
+/** The model-facing refusal for changes the user's folder turned down. Nothing was written. */
+export function workspaceRefusalText(refused: ReadonlyArray<{ path: string; reason: string }>): string {
+  return (
+    "Nothing was written — the user's folder refused this change:\n" +
+    refused.map((r) => `- ${r.path}: ${r.reason}`).join("\n")
+  );
+}

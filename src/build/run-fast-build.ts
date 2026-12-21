@@ -51,7 +51,7 @@ import { buildStore } from "../server/build-store.js";
 import { logger } from "../server/logger.js";
 import { getUserPlan } from "../build/credits.js";
 import { recordUserPrompt } from "../websocket/message-recorder.js";
-import { capturePreviewScreenshot, captureStorage, checkInteractions, checkRender, runJourney, runTests, createPreviewSandbox, hasSandbox, writeFilesToSandbox, deleteProjectFileFromSandbox, prewarmSandbox, setProjectPreviewEnv, verifyPreview, runTypeCheck, verifyBrowserRender, isTemplateOwnedFile, sandboxCanStart } from "../preview/e2b-service.js";
+import { capturePreviewScreenshot, captureStorage, checkInteractions, checkRender, runJourney, runTests, createPreviewSandbox, hasSandbox, writeFilesToSandbox, deleteProjectFileFromSandbox, prewarmSandbox, setProjectPreviewEnv, verifyPreview, runTypeCheck, verifyBrowserRender, isTemplateOwnedFile, sandboxCanStart, attachUserWorkspace } from "../preview/e2b-service.js";
 import { getUserSupabasePreviewCreds, isUserSupabaseConnected, getUserSupabaseMcpAuth, getConnectedMcpServers, getConnectedServicesSummary, getUserVercelDeployToken, getUserVercelTeamId, getUserGitHubToken, getRestProviderCredentials } from "../server/routes/integrations.js";
 import { classifyPromptIntent } from "../agents/prompt-intent.js";
 import { loadProjectConversation } from "../websocket/message-recorder.js";
@@ -1006,6 +1006,12 @@ export async function runFastBuild(
   // Mark project building + session started (moved from handler hot-path)
   await buildStore().markBuildStarted(projectId, sessionId, prompt);
 
+  // On a driver that works in the USER'S folder, that folder is the workspace
+  // from the first tool call on — not once a preview has booted, which in an
+  // empty folder it never does (phase 2, M1). False on E2B, which changes
+  // nothing there.
+  const inUserFolder = await attachUserWorkspace(projectId);
+
   // ── Emit agent_start ──────────────────────────────────────────────────────
   // Use the actual tier-1 frontend model rather than a hardcoded name so the
   // displayed model stays in sync with MODEL_TIERS.
@@ -1060,7 +1066,12 @@ export async function runFastBuild(
     // `null` here means the same thing the old `lastRecoverableRow[0]`
     // absence meant: the query filters on `isNotNull(outputDir)`, so a row
     // existing and its outputDir being set were already one condition.
-    const recoveredOutputDir = await buildStore().lastRecoverableOutputDir(projectId, userId);
+    // In the user's own folder the folder IS the project. A previous build's
+    // outputDir is an older copy of it, and loading that as "the existing
+    // code" is how a follow-up writes a stale file back over the user's newer
+    // one — read_file and edit_file both prefer the in-memory copy. Empty
+    // here, so every read falls through to the disk (phase 2, M1).
+    const recoveredOutputDir = inUserFolder ? null : await buildStore().lastRecoverableOutputDir(projectId, userId);
 
     let existingFiles = recoveredOutputDir
       ? await loadProjectFiles(recoveredOutputDir)
@@ -1072,7 +1083,7 @@ export async function runFastBuild(
     // entrypoint; ten isolated security helper files must not turn a failed
     // first build into an "existing application" and bypass entrypoint checks.
     let restoredFromProjectStorage = false;
-    if (!recoveredOutputDir && Object.keys(existingFiles).length === 0) {
+    if (!inUserFolder && !recoveredOutputDir && Object.keys(existingFiles).length === 0) {
       const storedFiles = await downloadProjectFiles(projectId).catch((err) => {
         logger.warn({ sessionId, projectId, err }, "Could not recover failed build source from project storage");
         return {};
@@ -1567,10 +1578,14 @@ export async function runFastBuild(
       }
       if (userSupa) console.log(`[build] using owner's connected Supabase for preview project=${projectId}`);
       // Warm the preview sandbox NOW, in the background, so Vite is already
-      // running by the time the AI finishes generating.
-      prewarmSandbox(projectId, fullstackFramework, (line) =>
-        server?.emitToRoom(sessionId, "build:preview_log", { sessionId, line }),
-      );
+      // running by the time the AI finishes generating. Not in the user's own
+      // folder: there it starts a template's dev server in a repository that
+      // may not be that framework at all, and waits out its death (M1).
+      if (!inUserFolder) {
+        prewarmSandbox(projectId, fullstackFramework, (line) =>
+          server?.emitToRoom(sessionId, "build:preview_log", { sessionId, line }),
+        );
+      }
     }
 
     // Agentic build: hand the model the sandbox and let it verify its own work
@@ -1600,10 +1615,13 @@ export async function runFastBuild(
       console.log(`[build] agentic mode: model drives write/verify/repair for session=${sessionId}`);
       // All three agentic tools need a live sandbox, and a frontend-only build
       // wouldn't otherwise warm one until after generation. Idempotent — a
-      // no-op when the fullstack branch above already started it.
-      prewarmSandbox(projectId, fullstackFramework, (line) =>
-        server?.emitToRoom(sessionId, "build:preview_log", { sessionId, line }),
-      );
+      // no-op when the fullstack branch above already started it. In the
+      // user's folder the workspace is attached already and needs no preview.
+      if (!inUserFolder) {
+        prewarmSandbox(projectId, fullstackFramework, (line) =>
+          server?.emitToRoom(sessionId, "build:preview_log", { sessionId, line }),
+        );
+      }
     }
     // All builds use E2B — emit loading immediately so the frontend switches to
     // E2BPreview and shows a spinner during code generation instead of blank screen.

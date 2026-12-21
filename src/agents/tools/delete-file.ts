@@ -1,5 +1,5 @@
 import { commitFileDeletion, currentProjectFiles, planFileDeletions } from "../file-deletion.js";
-import { writeFilesToSandbox, isTemplateOwnedFile, deleteProjectFileFromSandbox } from "../../preview/e2b-service.js";
+import { writeFilesToSandbox, isTemplateOwnedFile, deleteProjectFileFromSandbox, isUserWorkspace, peekWorkspaceFile } from "../../preview/e2b-service.js";
 import { deletePersistedProjectFile } from "../../storage/project-files.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
@@ -13,7 +13,19 @@ export const deleteFileHandler: ToolHandler = async (args: Record<string, unknow
 
       if (!ctx.deletedFiles) ctx.deletedFiles = new Set<string>();
       const files = currentProjectFiles(ctx.projectFiles, ctx.generatedFiles, ctx.deletedFiles);
-      const decisions = planFileDeletions(paths, files, isTemplateOwnedFile);
+      // In the user's folder the disk decides what exists — the build's record
+      // only holds what this build wrote — and no template owns anything. The
+      // peek does NOT count as reading the file, so deleting one the model
+      // never looked at is still refused by the service (phase 2, M1).
+      const inUserFolder = isUserWorkspace(projectId);
+      if (inUserFolder) {
+        for (const path of paths) {
+          if (files[path] !== undefined) continue;
+          const onDisk = await peekWorkspaceFile(projectId, path);
+          if (onDisk !== null) files[path] = onDisk;
+        }
+      }
+      const decisions = planFileDeletions(paths, files, inUserFolder ? () => false : isTemplateOwnedFile);
       const lines: string[] = [];
     for (const decision of decisions) {
         if (decision.status === "missing") {
@@ -39,7 +51,7 @@ export const deleteFileHandler: ToolHandler = async (args: Record<string, unknow
           // either side fails, the path remains current and can be retried.
           await deleteProjectFileFromSandbox(projectId, decision.path);
           sandboxRemoved = true;
-          await deletePersistedProjectFile(projectId, decision.path);
+          if (!inUserFolder) await deletePersistedProjectFile(projectId, decision.path);
         } catch (err) {
           const reason = err instanceof Error ? err.message : String(err);
           if (sandboxRemoved && decision.before !== undefined) {
@@ -63,7 +75,11 @@ export const deleteFileHandler: ToolHandler = async (args: Record<string, unknow
         (before, after, kind) => noteChurn(ctx, before, after, kind),
         () => noteWrite(ctx),
       );
-      lines.push(`${decision.path}: deleted from the live project and stored copy.`);
+      lines.push(
+        inUserFolder
+          ? `${decision.path}: deleted from your project folder.`
+          : `${decision.path}: deleted from the live project and stored copy.`,
+      );
     }
 
     return lines.join("\n");

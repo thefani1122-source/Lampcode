@@ -1,6 +1,7 @@
 import { currentProjectFiles, recordProjectFileWrite } from "../file-deletion.js";
 import { autoCheckReason } from "../../verify/auto-check.js";
-import { writeFilesToSandbox, isTemplateOwnedFile } from "../../preview/e2b-service.js";
+import { writeFilesToSandbox, isTemplateOwnedFile, isUserWorkspace, refusedWorkspaceChanges } from "../../preview/e2b-service.js";
+import { USER_FOLDER_NO_PREVIEW, workspaceRefusalText } from "./shared.js";
 import { persistFilesAsWritten } from "../../storage/project-files.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
@@ -56,7 +57,10 @@ export const writeFilesHandler: ToolHandler = async (args: Record<string, unknow
         );
       }
 
-      const refused = Object.keys(files).filter((p) => isTemplateOwnedFile(p));
+      // In the user's own folder there is no template, and their package.json
+      // or tsconfig is theirs to change.
+      const inUserFolder = isUserWorkspace(projectId);
+      const refused = inUserFolder ? [] : Object.keys(files).filter((p) => isTemplateOwnedFile(p));
       for (const p of refused) delete files[p];
       if (Object.keys(files).length === 0) {
         return (
@@ -65,6 +69,13 @@ export const writeFilesHandler: ToolHandler = async (args: Record<string, unknow
           `For custom CSS, create your own stylesheet — e.g. src/app.css — and import it from ` +
           `src/App.tsx. It will be picked up normally. Do not put it in src/styles.css.`
         );
+      }
+
+      // Asked BEFORE anything is recorded, so a refused path never enters the
+      // build's own record as though it had been written (phase 2, M1).
+      if (inUserFolder) {
+        const turnedDown = await refusedWorkspaceChanges(projectId, files);
+        if (turnedDown.length > 0) return workspaceRefusalText(turnedDown);
       }
 
       // Measured before the merge, while the previous content is still
@@ -84,7 +95,12 @@ export const writeFilesHandler: ToolHandler = async (args: Record<string, unknow
       // and checking a template with three edited files dropped into it tells
       // the model nothing about the real app. Existing files first so this
       // turn's writes win on any path they both have.
-      const toWrite = currentProjectFiles(ctx.projectFiles, ctx.generatedFiles ?? files, ctx.deletedFiles);
+      // In the user's folder, ONLY this turn's files: the rest of the project is
+      // already on disk as the user left it, and rewriting it would replace
+      // their files with whatever this build happens to hold in memory.
+      const toWrite = inUserFolder
+        ? files
+        : currentProjectFiles(ctx.projectFiles, ctx.generatedFiles ?? files, ctx.deletedFiles);
 
       let url: string | undefined;
       let writeError: string | undefined;
@@ -100,7 +116,8 @@ export const writeFilesHandler: ToolHandler = async (args: Record<string, unknow
       // even when the sandbox write failed: the model authored this content,
       // and the same reasoning that records it in generatedFiles above applies
       // to keeping it.
-      await persistFilesAsWritten(projectId, files);
+      // Not in the user's folder: the folder IS the stored copy.
+      if (!inUserFolder) await persistFilesAsWritten(projectId, files);
 
       if (writeError !== undefined) return `Error writing files: ${writeError}`;
 
@@ -110,6 +127,7 @@ export const writeFilesHandler: ToolHandler = async (args: Record<string, unknow
         : "";
       const head =
         `Wrote ${Object.keys(files).length} file(s): ${Object.keys(files).join(", ")}.${note}`;
+      if (inUserFolder) return `${head}\n${USER_FOLDER_NO_PREVIEW}`;
 
       // The page check rides along rather than waiting to be asked.
       //
