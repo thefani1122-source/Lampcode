@@ -125,6 +125,40 @@ ok("splits on ;", shellSegments("ls; pwd").length === 2);
 ok("splits on a pipe", shellSegments("ls | wc -l").length === 2);
 ok("splits on a newline", shellSegments("ls\npwd").length === 2);
 ok("drops empty parts", shellSegments("ls ;; pwd").length === 2);
+
+// ── Redirections (2026-12-21, from the first real-model run) ─────────────────
+// `2>&1` is a redirection, not the background `&`; and a redirect into a file
+// is a WRITE, whatever the command in front of it only reads.
+console.log("\n— redirections —");
+ok("`2>&1` does not split a command in two", shellSegments("npm test 2>&1").length === 1);
+ok("nor do `>&2`, `<&0` or `>&-`", shellSegments("node x.js 1>&2 <&0 >&-").length === 1);
+ok("a lone `&` still splits: a background job is two commands", shellSegments("sleep 5 & ls").length === 2);
+expectTier("sandbox", "npm test 2>&1");
+expectTier("sandbox", "npm test > /dev/null 2>&1");
+expectTier("read", "ls -a; ls node_modules/left-pad 2>&1");
+expectTier("read", "ls 2>&1 | grep x");
+expectTier("read", "ls 2>/dev/null");
+expectTier("read", "grep '->' src");
+expectTier("read", "awk '$3 > 100' data.txt");
+expectTier("read", "sed -n '/where/p' notes.txt");
+expectTier("sandbox", "echo hi > src/cart.js");
+expectTier("sandbox", "cat a.js > b.js");
+expectTier("sandbox", "ls > notes.txt");
+expectTier("sandbox", "grep foo src >> README.md");
+expectTier("sandbox", "npm test &> out.txt");
+expectTier("sandbox", "npm test >& out.txt");
+expectTier("approval", "echo x > /etc/hosts");
+expectTier("approval", "ls > ../outside.txt");
+expectTier("approval", "ls > \"quoted.txt\"");
+expectTier("approval", "echo a > $HOME/x");
+expectTier("approval", "find . -name '*.tmp' -delete");
+expectTier("approval", "find . -name '*.tmp' -exec rm {} \\;");
+expectTier("approval", "awk '{print $1 > \"out.txt\"}' data.txt");
+expectTier("approval", "awk 'BEGIN { system(\"rm x\") }'");
+expectTier("approval", "sed -n 'w out.txt' notes.txt");
+expectTier("refused", "cat .env 2>&1");
+expectTier("refused", "ls &> .env");
+expectTier("refused", "sleep 5 & cat .env");
 ok("an empty command is refused", tier("") === "refused");
 ok("a 3000-character command is refused", tier("ls ".repeat(1200)) === "refused");
 

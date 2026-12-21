@@ -89,6 +89,9 @@ ok("all 14 members are driven below", drives.length === 14, `${drives.length} dr
 for (const [name, drive] of drives) {
   const { r, lines } = capture();
   drive(r);
+  // Streamed text (the answer, and since 2026-12-21 the reasoning) is printed a
+  // whole line at a time; the CLI flushes when a build returns.
+  r.flush();
   ok(`${name}() prints something`, lines.length > 0 && lines.join("").trim().length > 0, JSON.stringify(lines));
   ok(`${name}() is recognised by name, not by the fallback`, r.seen.every((s) => s.known), JSON.stringify(r.seen));
 }
@@ -152,11 +155,47 @@ ok("DELIBERATELY_QUIET is empty today (every event says something)", DELIBERATEL
 // Two renderers for one event is how the socket side ended up emitting
 // `build_failed` and `build:error` with different text in them.
 {
-  const a = capture(); a.r.thinking(S, { text: "same words", sessionId: S });
-  const b = capture(); b.r.emitToRoom(S, "build:thinking", { text: "same words", sessionId: S });
+  const a = capture(); a.r.thinking(S, { text: "same words", sessionId: S }); a.r.flush();
+  const b = capture(); b.r.emitToRoom(S, "build:thinking", { text: "same words", sessionId: S }); b.r.flush();
+  ok("(and the comparison is not of two empty outputs)", a.lines.length > 0, JSON.stringify(a.lines));
   ok("the typed method and the raw event render identically", a.lines.join("\n") === b.lines.join("\n"),
     `${JSON.stringify(a.lines)} vs ${JSON.stringify(b.lines)}`);
 }
+// ── 6b. reasoning arrives a token at a time and is printed a line at a time ──
+// Measured 2026-12-21 on a real model: 426 lines of `I| need| to| inspect…`.
+{
+  const { r, lines } = capture();
+  for (const tok of ["I", " need", " to", " inspect", " the", " files", ".\n\nThen", " run", " it."]) {
+    r.emitToRoom(S, "build:thinking", { text: tok, internal: false, sessionId: S });
+  }
+  ok("reasoning deltas are joined into whole lines", lines[0] === "I need to inspect the files.", JSON.stringify(lines));
+  ok("a paragraph break is a blank line, not '(an empty thinking event)'",
+    lines[1] === "" && !lines.some((l) => /empty thinking/.test(l)), JSON.stringify(lines));
+  ok("the unfinished line is held, not printed early", lines.length === 2, JSON.stringify(lines));
+  r.emitToRoom(S, "build:tool_call", { toolName: "read_file", sessionId: S });
+  ok("and is printed BEFORE the next event, so order is kept",
+    lines.indexOf("Then run it.") >= 0 && lines.indexOf("Then run it.") === 2, JSON.stringify(lines));
+}
+{
+  const { r, lines } = capture();
+  r.emitToRoom(S, "build:thinking", { text: "half a thou", internal: false, sessionId: S });
+  r.emitToRoom(S, "build:message", { text: "Answer.\n", sessionId: S });
+  ok("reasoning is printed before the answer that follows it",
+    lines[0] === "half a thou" && lines[1] === "Answer.", JSON.stringify(lines));
+}
+{
+  const { r, lines } = capture();
+  r.emitToRoom(S, "build:thinking", { text: "the last thought", internal: false, sessionId: S });
+  r.flush();
+  ok("flush() at the end of a build prints held reasoning", lines.includes("the last thought"), JSON.stringify(lines));
+}
+{
+  const { r, lines } = capture();
+  r.emitToRoom(S, "build:thinking", { text: "Reading your project", internal: true, sessionId: S });
+  ok("internal status is a whole line already and is printed at once",
+    lines.length === 1 && lines[0]!.includes("Reading your project"), JSON.stringify(lines));
+}
+
 ok(
   "every member delegates to the one table rather than writing its own line",
   (reporterCode.match(/this\.renderEvent\(/g) ?? []).length === 14,

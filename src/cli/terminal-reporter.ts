@@ -361,9 +361,37 @@ export class TerminalReporter implements BuildReporter {
    * happened, and by the CLI when a build returns.
    */
   flush(): void {
+    this.flushReasoning();
     const rest = this.messageBuf;
     this.messageBuf = "";
     if (rest.trim() !== "") this.printLines("build:message", rest.split("\n"));
+  }
+
+  /**
+   * The model's reasoning, held until a whole line of it has arrived.
+   *
+   * `stream-handler.ts` emits one `build:thinking` per reasoning DELTA — right
+   * for the browser, which appends each to the row it has open, and wrong
+   * here, where each event is a line. The first real-model run printed 426
+   * lines of `I| need| to| inspect…`, one token each (2026-12-21); the mock
+   * streams no reasoning, so nothing before it could see this. Internal
+   * pipeline status (`internal: true`) is a whole line already and is not
+   * held.
+   */
+  private reasoningBuf = "";
+
+  private flushReasoning(): void {
+    const rest = this.reasoningBuf;
+    this.reasoningBuf = "";
+    if (rest.trim() !== "") this.printReasoning(rest.split("\n"));
+  }
+
+  /** A blank line in reasoning is a paragraph break, not an empty event. */
+  private printReasoning(texts: string[]): void {
+    for (const t of texts) {
+      if (t.trim() === "") this.out("");
+      else this.printLines("build:thinking", [t]);
+    }
   }
 
   private printLines(event: string, texts: string[]): void {
@@ -400,6 +428,18 @@ export class TerminalReporter implements BuildReporter {
   private renderEvent(event: string, data: Record<string, unknown>): void {
     const renderer = RENDERERS[event];
     this.seen.push({ event, known: renderer !== undefined });
+
+    if ((event === "build:thinking" || event === "build:token") && data["internal"] !== true) {
+      this.reasoningBuf += str(data, "text") || str(data, "token");
+      const cut = this.reasoningBuf.lastIndexOf("\n");
+      if (cut >= 0) {
+        const whole = this.reasoningBuf.slice(0, cut);
+        this.reasoningBuf = this.reasoningBuf.slice(cut + 1);
+        this.printReasoning(whole.split("\n"));
+      }
+      return;
+    }
+    this.flushReasoning();
 
     if (event === "build:message") {
       this.spoken += str(data, "text");

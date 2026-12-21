@@ -199,6 +199,14 @@ const NEEDS_APPROVAL = [
   /\bchmod\b|\bchown\b/,
   /\b(?:truncate|shred)\b/,
   />\s*\/dev\/(?!null)/,
+  // Three commands READ_ONLY admits that can also write, delete or run
+  // something else. Measured 2026-12-21: `find . -delete` was a read, so on the
+  // user's own folder it ran without a prompt and without a line in the undo
+  // record. Each pattern matches only the writing form; `awk '$3 > 100'` is a
+  // comparison and stays a read.
+  /^find\b.*\s-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)\b/,
+  /^awk\b.*(?:\bsystem\s*\(|\bprintf?\b[^;}]*>)/,
+  /^sed\b(?!\s+-i).*['";{}\/\d$]\s*[wW]\s+\S/,
 ];
 
 /** Reading and looking. No prompt, and nothing changes. */
@@ -228,10 +236,61 @@ const SANDBOX_SAFE = [
  * be walked straight past.
  */
 export function shellSegments(command: string): string[] {
-  return command
+  return normaliseRedirects(command)
     .split(/\n|;|&&|\|\||\||&/)
     .map((part) => part.trim())
     .filter((part) => part.length > 0);
+}
+
+/**
+ * `2>&1`, `>&2` and `&>` are redirections, not the `&` that sends a command to
+ * the background, and the split above must not read them as one.
+ *
+ * Measured 2026-12-21 on a real model: `npm test 2>&1` split into `npm test 2>`
+ * and `1`, and `1` is unrecognised, so the commonest way a model runs a suite
+ * landed in the approval tier — refused outright with no terminal to ask.
+ *
+ * A file-descriptor duplication (`2>&1`, `<&0`, `>&-`) writes no file and is
+ * removed. `&>file` and `>&file` send both streams to a file and become
+ * `> file`, so the redirect rule below still sees the write. Nothing here can
+ * make a verdict looser than reading every part would: it only stops one
+ * command being read as two.
+ */
+function normaliseRedirects(command: string): string {
+  return command
+    .replace(/\d*[<>]&(?:\d+|-)(?![\w./])/g, " ")
+    .replace(/&>>/g, " >>")
+    .replace(/&>/g, " >")
+    .replace(/>&/g, ">");
+}
+
+/**
+ * The verdict a segment's own output redirection earns, or null for none.
+ *
+ * Without this, `echo hi > src/cart.js`, `cat a > b` and `ls > notes.txt` were
+ * READS — and a read is not recorded in the turn journal, so on the user's
+ * folder a file the shell overwrote was neither restored by undo nor named as
+ * "not reversed" (measured 2026-12-21). A write into the project is `sandbox`,
+ * which the journal records; a write anywhere else, or to a target this check
+ * cannot read (quoted, a variable, `~`, `..`), asks first. `/dev/null` and the
+ * standard streams are not files.
+ *
+ * Quoted text is blanked before looking, so `grep '->' x` is not a redirect;
+ * a quoted TARGET (`> "out.txt"`) is therefore unreadable and asks.
+ */
+function redirectVerdict(segment: string): ShellVerdict | null {
+  const bare = segment.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''");
+  let worst: ShellVerdict | null = null;
+  for (const m of bare.matchAll(/>>?\|?\s*([^\s<>|;&]*)/g)) {
+    const target = m[1] ?? "";
+    if (/^\/dev\/(?:null|stdout|stderr)$/.test(target)) continue;
+    const readable = /^[\w@%+=:,.\/-]+$/.test(target) && !target.startsWith("/") && !/(?:^|\/)\.\.(?:\/|$)/.test(target);
+    const verdict: ShellVerdict = readable
+      ? { tier: "sandbox", reason: "it writes its output into a file in the project" }
+      : { tier: "approval", reason: "it writes its output to a file outside the project, or to one this check cannot read" };
+    if (worst === null || STRICTNESS[verdict.tier] > STRICTNESS[worst.tier]) worst = verdict;
+  }
+  return worst;
 }
 
 /** `$(…)` and backticks can hide anything, including from this file. */
@@ -279,8 +338,11 @@ function classifyOne(segment: string): ShellVerdict {
   if (NEEDS_APPROVAL.some((re) => re.test(s))) {
     return { tier: "approval", reason: "it deletes, installs or changes something in the project" };
   }
-  if (READ_ONLY.some((re) => re.test(s))) return { tier: "read", reason: "reads only" };
-  if (SANDBOX_SAFE.some((re) => re.test(s))) return { tier: "sandbox", reason: "changes only this project" };
+  const written = redirectVerdict(s);
+  const stricter = (base: ShellVerdict): ShellVerdict =>
+    written !== null && STRICTNESS[written.tier] > STRICTNESS[base.tier] ? written : base;
+  if (READ_ONLY.some((re) => re.test(s))) return stricter({ tier: "read", reason: "reads only" });
+  if (SANDBOX_SAFE.some((re) => re.test(s))) return stricter({ tier: "sandbox", reason: "changes only this project" });
 
   // Unrecognised. Fail closed, exactly as tierFor(null) does: nothing proved it
   // safe, and "I have not seen this before" is not a reason to run it quietly.

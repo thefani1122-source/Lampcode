@@ -344,13 +344,16 @@ try {
       const shellOut = await call(shellHandler, { command: "touch made-by-shell.txt" }, ctx);
       ok("(setup) a changing command ran", existsSync(join(dir, "made-by-shell.txt")), shellOut);
       await call(shellHandler, { command: "ls" }, ctx);
+      const redirected = await call(shellHandler, { command: "echo by-redirect > redirected.txt" }, ctx);
+      ok("(setup) a read-looking command with a redirect ran", existsSync(join(dir, "redirected.txt")), redirected);
 
       const ended = await service.endWorkspaceTurn(projectId);
       ok("the turn's record names every file the tools changed",
         JSON.stringify([...(ended?.files ?? [])].sort()) === JSON.stringify(["src/app.ts", "src/new.ts", "src/old.ts"]),
         JSON.stringify(ended));
-      ok("and the changing command, but not the read-only one",
-        JSON.stringify(ended?.commands) === JSON.stringify(["touch made-by-shell.txt"]), JSON.stringify(ended?.commands));
+      ok("and the changing commands — a redirect into a file included — but not the read-only one",
+        JSON.stringify(ended?.commands) === JSON.stringify(["touch made-by-shell.txt", "echo by-redirect > redirected.txt"]),
+        JSON.stringify(ended?.commands));
       ok("ending twice is harmless and reports nothing", (await service.endWorkspaceTurn(projectId)) === null);
 
       const u = await journal.undoLastTurn(dir);
@@ -407,6 +410,10 @@ try {
       ok("the request line shows the command itself", denied.lines.some((l) => l.includes("? approval needed: $ rm -r junk")),
         denied.lines.join("\n"));
       ok("and nothing prints the payload as JSON", !denied.lines.some((l) => l.includes("{\"")), denied.lines.join("\n"));
+
+      const fd = await run("deny", "ls 2>&1");
+      ok("`2>&1` is not an approval: with no terminal a read with it still RUNS",
+        !/^Denied/.test(fd.out) && !fd.lines.some((l) => /approval needed/.test(l)), fd.out);
 
       const allowed = await run("allow", "rm -r junk");
       ok("--yes runs an approval command", !existsSync(join(dir, "junk")), allowed.out);
