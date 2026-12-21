@@ -11394,7 +11394,10 @@ restores byte for byte.
    `build:thinking` (internal: false) per reasoning delta and the terminal
    renderer prints each as its own line — 426 lines of `I| need| to| inspect…`
    in turn 3. The mock streams no reasoning, so the e2e could not see it.
-4. **The final paragraph prints twice** (`npm test now passes all 3 tests.`).
+4. ~~**The final paragraph prints twice.**~~ **Wrong, corrected the same day:**
+   the "second copy" was the continuation of the `[parser] first 500 chars`
+   debug line, which a filter dropping lines that START with `[` let through.
+   It is finding 5's noise, not a duplicate answer.
 5. **Noise, M5's list, now measured on a real turn:** turn 1 is 379 lines for
    a 6-tool turn — 37 `[stream]`, 4 `[parser]`, 25 pino records (one logs
    `model: "claude-sonnet-5"`, the tier name, while gpt-6-sol answered), 8
@@ -11404,3 +11407,35 @@ restores byte for byte.
 6. **Environment, not product:** in this container Node's `fetch` needs
    `NODE_USE_ENV_PROXY=1` to use the HTTPS proxy, otherwise `ENOTFOUND`. A
    user's machine without a proxy is unaffected.
+
+### Fixed the same day (commit 1bb90e3), and re-measured on the real model
+
+- **`2>&1`**: `normaliseRedirects` runs before `shellSegments` splits.
+  File-descriptor duplications (`2>&1`, `>&2`, `<&0`, `>&-`) write no file and
+  are removed; `&>`, `&>>` and `>&file` become `> file`. A lone `&` still
+  splits, so `sleep 5 & cat .env` is still refused.
+- **Redirects are writes**: `redirectVerdict` blanks quoted text, then reads
+  every `>`/`>>` target. Into the project → `sandbox` (recorded in the turn
+  journal); absolute, `~`, `$VAR`, `..`, or a quoted target it cannot read →
+  `approval`; `/dev/null` and the standard streams are not files. The same
+  hole in three READ_ONLY commands was closed: `find -delete/-exec/-ok/-fprint`,
+  awk `print > file` / `system()`, and `sed … w file` now ask. `awk '$3 > 100'`
+  and `sed -n '/where/p'` stay reads.
+- **Reasoning**: `TerminalReporter` holds reasoning deltas like it holds the
+  answer — whole lines, printed before the next event, flushed at the end; a
+  blank line is a paragraph break rather than "(an empty thinking event)".
+  Two existing reporter cases compared outputs before any flush and would
+  have passed on two empty arrays; both flush now, and one asserts non-empty.
+
+Tests: 31 new shell-policy cases, 6 reporter cases, 3 undo cases through the
+real shell tool. Canaries: 16 of 16 red. `npm test` 7,764 / 0, typecheck,
+build and the mock e2e all pass.
+
+**Real-model re-run, $0.006:** "Run the test suite exactly as `npm test 2>&1`
+and tell me how many fail" — no approval line, the command ran, the answer
+was right (2 fail, both causes named), and the turn journal records
+`["npm test 2>&1"]`, i.e. the command is now `sandbox` and recorded, not a
+read and not refused. 191 lines of output against turn 3's 951.
+
+Not done and named: `tee file` is unrecognised (approval), which fails closed;
+a quoted redirect target (`> "out.txt"`) asks rather than reading the quotes.
