@@ -136,6 +136,12 @@ ok("the system prompt is the repository agent's",
   built.systemPrompt.includes("working directly in the user's own repository"));
 ok("it is not the app builder's", !built.systemPrompt.includes("You build complete, production-ready web applications"));
 ok("it carries no skills or reference material", !built.systemPrompt.includes("BEGIN REFERENCE MATERIAL"));
+// The behavioural case above is held up by the skill INDEX skip; the skill
+// BODIES skip cannot be observed with any prompt today (this agent infers no
+// build type), so it is pinned at the source rather than left unguarded.
+const builderCode = stripComments(readFileSync("src/agents/prompt-builder.ts", "utf8"));
+ok("the builder skips skill bodies for this agent too",
+  /agentType === "query" \|\| agentType === "local_agent"\s*\?\s*Promise\.resolve\(""\)\s*:\s*this\.loadRelevantSkills\(/.test(builderCode));
 ok("the task reaches the model once, not twice",
   built.userMessage.split("rename foo to bar").length - 1 === 1, `${built.userMessage.split("rename foo to bar").length - 1}`);
 ok("the system prompt stays small", built.systemPrompt.length < 12_000, `${built.systemPrompt.length} chars`);
