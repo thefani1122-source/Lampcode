@@ -365,6 +365,7 @@ async function installPieces<R extends BuildReporter>(
   const { installSandboxDriver } = await import("../preview/driver-selection.js");
   const { setBuildStore } = await import("../server/build-store.js");
   const { setBuildReporter } = await import("../websocket/build-reporter.js");
+  const { setUsageLedger, unrecordedLedger } = await import("../agents/usage-ledger.js");
 
   // The seam gets the reporter WRAPPED so the conversation is recorded, as
   // the socket server records it on the web; the caller keeps the bare one,
@@ -372,6 +373,9 @@ async function installPieces<R extends BuildReporter>(
   const { recordEvent } = await import("../websocket/message-recorder.js");
   const restoreReporter = setBuildReporter(withRecording(reporter, recordEvent));
   const restoreStore = setBuildStore(createLocalBuildStore({ root: ctx.storeDir }));
+  // No database here, and the user was told no credits are checked or
+  // deducted (localStoreLimitations) — so nothing tries (M5, usage-ledger.ts).
+  const restoreLedger = setUsageLedger(unrecordedLedger);
   const installed = await installSandboxDriver(ctx.driverName, "--driver", {
     projectDir: ctx.projectDir,
     hiddenEnv: await hiddenFromCommands(ctx.config),
@@ -381,6 +385,7 @@ async function installPieces<R extends BuildReporter>(
     reporter,
     restore: () => {
       installed.restore();
+      restoreLedger();
       restoreStore();
       restoreReporter();
     },

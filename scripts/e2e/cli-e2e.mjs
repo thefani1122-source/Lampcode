@@ -245,12 +245,16 @@ ok("the log files are readable by their owner only",
   logs.every((n) => (statSync(join(home, ".lampcode", "logs", n)).mode & 0o777) === 0o600));
 ok("`lampcode undo`, which logs nothing, left no empty log file", logs.length === 4, `${logs.length} files`);
 
+const ledgerAttempts = logBodies.match(/Failed to record (usage deduction|agent task (start|completion))/g) ?? [];
+ok("no dispatch tried to write usage into a database the terminal does not have", ledgerAttempts.length === 0,
+  `${ledgerAttempts.length} attempt(s)`);
+
 // ── reported, not asserted: what phase 2 has not fixed yet ────────────────
 const dbAttempts = logBodies.match(/DATABASE_URL is not set/g)?.length ?? 0;
 const userFiles = readdirSync(project).filter((n) => n !== ".lampcode" && n !== ".env");
 console.log("\n── KNOWN GAPS (phase 2, after M5) — reported, not asserted ──");
 console.log(`· turn 1 took ${t1.seconds}s; turn 2 took ${t2.seconds}s; turn 3 took ${t3.seconds}s`);
-console.log(`· ${dbAttempts} "DATABASE_URL is not set" record(s) in the log files — the ledger, tracker and Brain still try a database the terminal does not have`);
+console.log(`· ${dbAttempts} "DATABASE_URL is not set" record(s) in the log files — engineering memory still tries a database the terminal does not have (M6)`);
 console.log(`· turn 1 printed ${t1Lines} lines`);
 console.log(`· things in the user's folder after the turns and the undo: ${userFiles.length ? userFiles.join(", ") : "none"}`);
 console.log(`\nfull output: ${join(home, "turn-1.log")} and ${join(home, "turn-2.log")}`);

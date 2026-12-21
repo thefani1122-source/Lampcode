@@ -66,7 +66,7 @@ import {
   type TestRunShape,
 } from "../verify/test-failure.js";
 import { config } from "../server/config.js";
-import { deductUsage } from "../build/credits.js";
+import { usageLedger } from "./usage-ledger.js";
 import { isFallbackCode, fallbackDelayMs, RATE_LIMIT_MAX_ATTEMPTS } from "./retry-policy.js";
 import type { UsageCategory } from "../db/schema.js";
 import type { ActiveMcpServer } from "../server/routes/integrations.js";
@@ -683,7 +683,7 @@ export class AgentDispatcher {
       }, workspaceDir, contextFiles, options.projectFiles, options.projectSkillDir);
 
     // Create DB row (don't block on failure — tracking is best-effort)
-    const taskId = await this.tracker
+    const taskId = await usageLedger()
       .begin(sessionId, agentType, model, tier, userId, projectId, usageCategory)
       .catch((err) => {
         logger.warn({ err }, "Failed to record agent task start");
@@ -1027,7 +1027,7 @@ export class AgentDispatcher {
           { sessionId, agentType, taskId, outputPath, wsServer: buildReporter(), usageCategory },
         );
       } catch (err) {
-        await this.tracker.fail(taskId, String(err)).catch(() => undefined);
+        await usageLedger().fail(taskId, String(err)).catch(() => undefined);
         throw err;
       }
 
@@ -1727,7 +1727,7 @@ export class AgentDispatcher {
       totalCachedInputTokens,
       totalCacheWriteTokens,
     );
-    await this.tracker.complete(taskId, usage).catch((e) => {
+    await usageLedger().complete(taskId, usage).catch((e) => {
       logger.warn({ err: e }, "Failed to record agent task completion");
     });
 
@@ -1738,7 +1738,7 @@ export class AgentDispatcher {
     // remember to deduct manually. No userId (e.g. internal/system dispatches)
     // means no billing to do.
     if (userId) {
-      await deductUsage(userId, usage.costUsd, usageCategory);
+      await usageLedger().deduct(userId, usage.costUsd, usageCategory);
     }
 
     return {
