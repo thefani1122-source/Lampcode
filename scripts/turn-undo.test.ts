@@ -116,7 +116,7 @@ try {
     ok("the record is ON DISK after recordChanges, before the caller writes", records(dir).length === 1);
     ok("the file itself is untouched by recording", read(join(dir, "src", "a.ts")) === "export const a = 1;\n");
     ok(".lampcode/.gitignore holding * is written, so copies of the user's files stay out of git",
-      read(join(dir, ".lampcode", ".gitignore")).split("\n").includes("*"));
+      existsSync(join(dir, ".lampcode", ".gitignore")) && read(join(dir, ".lampcode", ".gitignore")).split("\n").includes("*"));
 
     // Simulate the writes the caller makes after recording.
     writeFileSync(join(dir, "src", "a.ts"), "export const a = 2;\n");
@@ -296,13 +296,22 @@ try {
     // d/b.txt must fail — and it fails for root too, unlike a permission bit.
     await rm(join(dir, "d"), { recursive: true });
     writeFileSync(join(dir, "d"), "a file in the way");
-    const r = await journal.undoLastTurn(dir);
+    let r: Awaited<ReturnType<typeof journal.undoLastTurn>> | null = null;
+    let threwInstead: unknown = null;
+    try { r = await journal.undoLastTurn(dir); } catch (e) { threwInstead = e; }
+    ok("a path whose parent became a FILE is read as absent, not thrown as a raw errno", threwInstead === null, String(threwInstead));
+    r ??= { turn: null, restored: [], alreadyRestored: [], conflicts: [], commands: [], failure: null, refused: false };
     ok("a restore that fails partway reports where it stopped", r.failure?.path === "d/b.txt", JSON.stringify(r));
     ok("and what it had restored before that", JSON.stringify(r.restored) === JSON.stringify(["a.txt"]) &&
       read(join(dir, "a.txt")) === "A0");
     ok("the lines say it stopped partway and how to continue", /stopped partway/.test(journal.describeUndo(r).join("\n")));
     await rm(join(dir, "d"));
+    // The person edits a file the partial undo ALREADY restored. Continuing
+    // must not count that as a conflict: the file is no longer in the record.
+    writeFileSync(join(dir, "a.txt"), "the user's edit after the partial undo");
     const r2 = await journal.undoLastTurn(dir);
+    ok("a file the partial undo already restored is out of the record, so editing it does not block the rest",
+      r2.refused === false && read(join(dir, "a.txt")) === "the user's edit after the partial undo", JSON.stringify(r2));
     ok("and the next undo carries on with ONLY what is left", r2.failure === null && read(join(dir, "d", "b.txt")) === "B0" &&
       JSON.stringify(r2.restored) === JSON.stringify(["d/b.txt"]), JSON.stringify(r2));
     ok("after which there is nothing left to undo", (await journal.undoLastTurn(dir)).turn === null);
