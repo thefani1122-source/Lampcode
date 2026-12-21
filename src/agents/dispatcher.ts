@@ -198,6 +198,14 @@ export type DispatchOptions = z.infer<typeof dispatchOptionsSchema> & {
    *  site records nothing at all when this is missing, exactly as it does for
    *  an `unavailable` result. */
   runProjectTests?: (() => Promise<TestRunShape | null>) | undefined;
+  /** Asked when the model ends its turn and no gate objected: a sentence to
+   *  hand back, or null to let the turn end. The terminal agent supplies it to
+   *  run the project's OWN checks (phase 2, M4 — project-checks.ts). It shares
+   *  MAX_GATE_NUDGES with the gates, so it adds no rounds to the bound, and
+   *  `attempt` is 1-based so the last nudge can ask for a reason rather than
+   *  another attempt. A throw is logged and read as "no objection": a check
+   *  that could not run is not a reason to keep the model going. */
+  finishObjection?: ((attempt: number) => Promise<string | null>) | undefined;
   /** The project's current files on a follow-up edit. Lets the agentic tools
    *  serve reads from memory and keep the sandbox holding the whole project. */
   projectFiles?: Record<string, string> | undefined;
@@ -1238,13 +1246,19 @@ export class AgentDispatcher {
                   currentProjectFiles(options.projectFiles, generatedFiles, deletedFiles),
                 )
               : null;
-          const nudge = gateNudgeMessage(
+          let nudge = gateNudgeMessage(
             objections,
             gateResults.pageFailure,
             gateNudges + 1,
             freeFindings,
             gateResults.testFailure,
           );
+          if (nudge === null && options.finishObjection) {
+            nudge = await options.finishObjection(gateNudges + 1).catch((err: unknown) => {
+              logger.warn({ sessionId, round, err }, "Tool loop: the finish check could not run — the turn ends unverified");
+              return null;
+            });
+          }
           if (nudge) {
             gateNudges += 1;
             logger.warn(

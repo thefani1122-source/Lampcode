@@ -482,6 +482,16 @@ export function beginWorkspaceTurn(projectId: string, turnId: string, prompt: st
   return true;
 }
 
+/** What the open turn has changed so far, without finishing it. Null when no
+ *  turn is open. Read by the terminal agent's checks (M4), which run only
+ *  once the turn has changed a file. */
+export function peekWorkspaceTurn(
+  projectId: string,
+): { readonly files: readonly string[]; readonly commands: readonly string[] } | null {
+  const journal = turnJournals.get(projectId);
+  return journal ? { files: journal.changedPaths, commands: journal.commands } : null;
+}
+
 /** Finishes the turn's record and says what it covers. */
 export async function endWorkspaceTurn(
   projectId: string,

@@ -36,7 +36,26 @@ import { buildReporter } from "../websocket/build-reporter.js";
 import { loadProjectConversation } from "../websocket/message-recorder.js";
 import { getDispatcher } from "../agents/dispatcher.js";
 import { buildRepoMap } from "../agents/repo-map.js";
-import { attachUserWorkspace, beginWorkspaceTurn, endWorkspaceTurn, userWorkspaceDir } from "../preview/e2b-service.js";
+import {
+  attachUserWorkspace,
+  beginWorkspaceTurn,
+  endWorkspaceTurn,
+  peekWorkspaceTurn,
+  runShellCommand,
+  userWorkspaceDir,
+} from "../preview/e2b-service.js";
+import {
+  checksNudge,
+  checksVerdict,
+  describeCheckResult,
+  detectProjectChecks,
+  gateFieldsFrom,
+  runProjectChecks,
+  type ProjectCheckPlan,
+  type ProjectCheckResult,
+} from "../agents/project-checks.js";
+import { statSync } from "node:fs";
+import { join } from "node:path";
 import { costCeiling } from "../server/cost-ceiling.js";
 import { cancelledSessions, runningSessions } from "./cancel-registry.js";
 import type { BuildOutcome } from "../db/schema.js";
@@ -108,8 +127,52 @@ export function emptyAnswerText(result: { budgetExhausted: boolean; turnsExhaust
  * the model may well have run the tests, but Lampcode did not, and the record
  * must not claim a verification only the model's own account vouches for.
  */
-export function localTurnStatus(args: { answered: boolean; changed: number; cutShort: boolean }): "success" | "completed" {
-  return args.answered && args.changed === 0 && !args.cutShort ? "success" : "completed";
+/** One sentence on what verified the change, for the closing line. */
+export function verificationLine(verdict: "pass" | "fail" | "unverified" | "none" | null): string {
+  switch (verdict) {
+    case "pass":
+      return "Verified: the project's own checks pass.";
+    case "fail":
+      return "NOT verified: a project check still fails (above).";
+    case "unverified":
+      return "NOT verified: a project check could not finish (above).";
+    case "none":
+      return "NOT verified: this project declares no check Lampcode can run.";
+    default:
+      return "NOT verified: Lampcode ran no check on this change.";
+  }
+}
+
+export function localTurnStatus(args: {
+  answered: boolean;
+  changed: number;
+  cutShort: boolean;
+  /** The project's own checks, run by Lampcode after the last change (M4).
+   *  Only `"pass"` lets a turn that changed files be a success; `"none"` — the
+   *  project declares no check — is NOT a pass (unknown vs none). */
+  checks?: "pass" | "fail" | "unverified" | "none" | null | undefined;
+}): "success" | "completed" {
+  if (!args.answered || args.cutShort) return "completed";
+  if (args.changed === 0) return "success";
+  return args.checks === "pass" ? "success" : "completed";
+}
+
+/**
+ * What the folder's changed files look like now, as a key. The checks are run
+ * at most once per state: the in-loop run at the model's "done" and the record's
+ * run after the dispatch would otherwise run the same suite twice on the same
+ * code. A missing file is part of the state too.
+ */
+function workspaceStateKey(dir: string, files: readonly string[]): string {
+  const parts = [...files, "package.json"].sort().map((f) => {
+    try {
+      const st = statSync(join(dir, f));
+      return `${f}:${st.size}:${st.mtimeMs}`;
+    } catch {
+      return `${f}:gone`;
+    }
+  });
+  return parts.join("|");
 }
 
 export async function runLocalAgent(
@@ -142,6 +205,35 @@ export async function runLocalAgent(
     // made, so the turn can be undone (phase 2, M3 — turn-journal.ts).
     beginWorkspaceTurn(projectId, sessionId, prompt);
 
+    // The project's own checks (M4). Run only once this turn has changed a
+    // file through the tools, and at most once per state of those files. A
+    // turn that only ran commands is not measured: `npm test` is recorded as a
+    // command that MAY change the folder, and checking after a question that
+    // ran the tests would hand the model failures it never caused.
+    let measured: { key: string; plan: ProjectCheckPlan; results: ProjectCheckResult[] } | null = null;
+    const measure = async (): Promise<{ plan: ProjectCheckPlan; results: ProjectCheckResult[] } | null> => {
+      const activity = peekWorkspaceTurn(projectId);
+      if (activity === null || activity.files.length === 0) return null;
+      const key = workspaceStateKey(dir, activity.files);
+      if (measured !== null && measured.key === key) return measured;
+      const plan = detectProjectChecks(dir);
+      server?.thinking(sessionId, {
+        text:
+          plan.checks.length > 0
+            ? `Checking your project with its own checks: ${plan.checks.map((c) => c.command).join(", ")}`
+            : `Not checked: ${plan.noneReason}`,
+        sessionId,
+        internal: true,
+      });
+      for (const skip of plan.skipped) {
+        server?.thinking(sessionId, { text: `Skipped the "${skip.script}" script: ${skip.reason}`, sessionId, internal: true });
+      }
+      const results = await runProjectChecks(plan.checks, (command, timeoutMs) => runShellCommand(projectId, command, timeoutMs));
+      for (const r of results) server?.thinking(sessionId, { text: describeCheckResult(r), sessionId, internal: true });
+      measured = { key, plan, results };
+      return measured;
+    };
+
     server?.thinking(sessionId, { text: "Reading your project…", sessionId, internal: true });
     const [repoMap, history] = await Promise.all([
       buildRepoMap(dir),
@@ -170,6 +262,17 @@ export async function runLocalAgent(
       noPreview: true,
       userPrompt: prompt,
       costGuard: { cumulativeUsd: 0, maxUsd: MAX_TURN_COST_USD },
+      finishObjection: async (attempt) => {
+        const m = await measure();
+        return m === null ? null : checksNudge(m.results, attempt);
+      },
+    });
+
+    // The record's own measurement, after the model's last word. Free when the
+    // files are as the in-loop run left them; re-run when the model wrote after.
+    const checked = await measure().catch((err: unknown) => {
+      logger.warn({ sessionId, projectId, err }, "[local-agent] the project's checks could not run");
+      return null;
     });
 
     const changed = [...new Set([...Object.keys(result.generatedFiles), ...result.deletedFiles])];
@@ -187,13 +290,28 @@ export async function runLocalAgent(
       // and tests are whatever the model ran through `shell`, which is its
       // own account, not a measurement this record can stand behind.
       checkPage: "unavailable",
-      checkTypes: "never",
-      checkTests: "never",
+      // Types and tests are the project's OWN checks when this turn changed a
+      // file and the project declares them (M4); "never" otherwise. What the
+      // model ran through `shell` is still its own account and is not read.
+      ...(checked !== null
+        ? {
+            ...gateFieldsFrom(checked.results),
+            projectChecks: checked.results.map((r) => ({
+              kind: r.kind,
+              command: r.command,
+              verdict: r.verdict,
+              exitCode: r.exitCode,
+              ms: r.ms,
+            })),
+            ...(checked.plan.noneReason !== null ? { projectChecksNone: checked.plan.noneReason } : {}),
+          }
+        : { checkTypes: "never" as const, checkTests: "never" as const }),
       costUsd: result.costUsd,
       durationMs: Date.now() - startedMs,
     };
 
-    const status = localTurnStatus({ answered: answered !== "", changed: changed.length, cutShort });
+    const verdict = checked === null ? null : checksVerdict(checked.results);
+    const status = localTurnStatus({ answered: answered !== "", changed: changed.length, cutShort, checks: verdict });
     await buildStore().finishBuild(projectId, sessionId, {
       status,
       phase: 1,
@@ -223,7 +341,9 @@ export async function runLocalAgent(
             hint:
               (changed.length > 0
                 ? `Changed: ${changed.slice(0, 12).join(", ")}${changed.length > 12 ? `, …and ${changed.length - 12} more` : ""}. `
-                : "") + (undoable ? UNDO_HINT : ""),
+                : "") +
+              (changed.length > 0 ? `${verificationLine(verdict)} ` : "") +
+              (undoable ? UNDO_HINT : ""),
           }
         : {}),
     });

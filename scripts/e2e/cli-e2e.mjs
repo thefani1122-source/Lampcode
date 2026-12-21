@@ -32,7 +32,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BUILD_REPLY, INSTALL_COMMAND, INSTALL_REPLY, QUERY_REPLY, startMockModel } from "./mock-model.mjs";
+import { BUILD_REPLY, CHECK_FAILURE_TEXT, INSTALL_COMMAND, INSTALL_REPLY, QUERY_REPLY, startMockModel } from "./mock-model.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const BIN = join(REPO, "dist", "bin.js");
@@ -113,6 +113,18 @@ writeFileSync(join(home, "turn-3.log"), t3.out);
 const pageBeforeUndo = existsSync(join(project, "app", "page.tsx"));
 const u1 = await run(["undo", "--dir", project]);
 const u2 = await run(["undo", "--dir", project]);
+
+// Phase 2, M4: a project that declares its own check. Its own folder, so the
+// turns above keep a project with no package.json (which M4 must report as
+// unverified rather than skip silently).
+const checkedProject = mkdtempSync(join(tmpdir(), "lampcode-e2e-checked-"));
+writeFileSync(join(checkedProject, "package.json"), JSON.stringify({ name: "checked", private: true, scripts: { test: "node check.js" } }, null, 2));
+writeFileSync(
+  join(checkedProject, "check.js"),
+  `const fs = require("fs");\nif (!fs.existsSync("fixed.txt")) { console.error(${JSON.stringify(CHECK_FAILURE_TEXT)}); process.exit(1); }\nconsole.log("all good");\n`,
+);
+const t4 = await run(["build", "CHECKED: add the feature", "--dir", checkedProject, "--yes"]);
+writeFileSync(join(home, "turn-4.log"), t4.out);
 await mock.close();
 
 // ── asserted: what phase 1 fixed ──────────────────────────────────────────
@@ -178,6 +190,28 @@ const afterDenial = t3.requests.find((r) => r.toolResults > 0);
 ok("the model was told it was denied", afterDenial !== undefined && /Denied/.test(afterDenial.body));
 ok("its answer is printed", t3.out.includes(INSTALL_REPLY));
 ok("nothing was installed", !existsSync(join(project, "node_modules")));
+
+console.log("── turn 4: the project's own check, run by Lampcode (M4) ──");
+ok("the turn finishes and exits 0", t4.code === 0, `exit ${t4.code}\n${t4.out.slice(-2000)}`);
+ok("Lampcode ran the project's declared check", t4.out.includes("Checking your project with its own checks: npm test"), t4.out.slice(-3000));
+ok("it failed first, and the terminal says so", /✗ npm test failed \(exit 1/.test(t4.out));
+const nudged = t4.requests.find((r) => r.body.includes("do not agree"));
+ok("the model was handed the failure with the check's own output",
+  nudged !== undefined && nudged.body.includes(CHECK_FAILURE_TEXT) && nudged.body.includes("npm test"));
+ok("after the model's fix it passed", /✓ npm test passed/.test(t4.out));
+ok("and the closing line says the change is verified", t4.out.includes("Verified: the project's own checks pass."));
+ok("the check's fix is on disk", existsSync(join(checkedProject, "fixed.txt")));
+ok("the model was asked a bounded number of times", t4.requests.length <= 6, `${t4.requests.length} requests`);
+const sessionsDir = join(checkedProject, ".lampcode", "sessions");
+const records = existsSync(sessionsDir)
+  ? readdirSync(sessionsDir).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(sessionsDir, f), "utf8")))
+  : [];
+const rec = records.find((r) => JSON.stringify(r).includes("projectChecks"));
+const recText = JSON.stringify(rec ?? {});
+ok("the record holds the check's verdict, and the turn is a SUCCESS because it was measured",
+  rec !== undefined && /"checkTests":"pass"/.test(recText) && /"status":"success"/.test(recText), recText.slice(0, 600));
+ok("turn 1, in a folder with no package.json, says it is NOT verified rather than passing quietly",
+  t1.out.includes("NOT verified: this project declares no check"), t1.out.slice(-1500));
 
 console.log("── undo ──");
 ok("turn 1 said how to undo it", /\/undo/.test(t1.out));

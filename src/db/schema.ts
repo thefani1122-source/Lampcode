@@ -232,6 +232,20 @@ export type BuildOutcome = {
    *  tests. Kept apart from "pass" on purpose — an agent that writes no tests
    *  and is told they passed has proof of correctness it never earned. */
   checkTests: "pass" | "fail" | "unavailable" | "none" | "never";
+  /** The terminal agent only (phase 2, M4): the project's OWN checks, run by
+   *  Lampcode in the user's folder after the turn's last change. Absent on
+   *  every other build and on every row older than 2026-12-21 — absent means
+   *  the feature did not exist, not that nothing ran (bite 28). An EMPTY
+   *  array means the project declares no check, and `projectChecksNone` says
+   *  why. */
+  projectChecks?: Array<{
+    kind: "typecheck" | "lint" | "test";
+    command: string;
+    verdict: "pass" | "fail" | "unavailable";
+    exitCode: number | null;
+    ms: number;
+  }>;
+  projectChecksNone?: string;
   /** A gate verdict is only evidence about the code that existed when it ran.
    *  These count the writes that landed AFTER each gate, so a non-zero value
    *  means the verdict above describes code the build no longer has. Measured

@@ -20,6 +20,11 @@ export const QUERY_REPLY = "Last time I built a counter page.";
 export const INSTALL_REPLY = "I could not install left-pad, so I left it out.";
 export const INSTALL_COMMAND = "npm install left-pad";
 
+// Phase 2, M4: a turn whose first change fails the project's own check, so
+// Lampcode hands the failure back, and whose second change makes it pass.
+export const CHECKED_REPLY = "I added the feature and the project's check passes.";
+export const CHECK_FAILURE_TEXT = "fixed.txt is missing";
+
 const FILES = [
   {
     path: "app/page.tsx",
@@ -53,6 +58,29 @@ function reply(j, requests) {
         persistence: "none", needsAuth: false, requiredTools: ["filesystem"], reason: "mock decision for test",
       }),
     };
+  }
+  if (toolNames.includes("write_files") && all.includes("CHECKED")) {
+    // Only straight after the nudge: once the fix's tool result is back, the
+    // last message is that result, not the nudge, and the model answers.
+    if (msgs[msgs.length - 1]?.role === "user" && lastUser.includes("do not agree")) {
+      return {
+        tool_calls: [{
+          index: 0, id: "call_fix", type: "function",
+          function: { name: "write_files", arguments: JSON.stringify({ files: [{ path: "fixed.txt", content: "ok\n" }] }) },
+        }],
+        finish: "tool_calls",
+      };
+    }
+    if (toolResults === 0) {
+      return {
+        tool_calls: [{
+          index: 0, id: "call_feature", type: "function",
+          function: { name: "write_files", arguments: JSON.stringify({ files: [{ path: "src/feature.js", content: "module.exports = 1;\n" }] }) },
+        }],
+        finish: "tool_calls",
+      };
+    }
+    return { content: CHECKED_REPLY };
   }
   // Checked before QUESTION: a later turn carries the earlier prompts in its
   // history, so "QUESTION" is in the body of every turn after the second.
