@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { runShellCommand } from "../../preview/e2b-service.js";
+import { isUserWorkspace, noteWorkspaceCommand, runShellCommand } from "../../preview/e2b-service.js";
 import { classifyShellCommand, redactShellOutput } from "../../verify/shell-policy.js";
 import { createPendingApproval, resolveApproval, APPROVAL_TIMEOUT_MS } from "../pending-approvals.js";
 import { buildReporter, requireReporter } from "../../websocket/build-reporter.js";
@@ -90,6 +90,18 @@ export const shellHandler: ToolHandler = async (
         });
       } catch { /* ws unavailable */ }
       return "Denied: the user did not approve that command. Carry on without it, or do the same thing with a tool that does not need approval.";
+    }
+  }
+
+  // In the user's own folder, a command that may change something is written
+  // into the turn's undo record BEFORE it runs, so `/undo` can name it as the
+  // one thing it did not reverse (turn-journal.ts, rule 3). If that record
+  // cannot be saved, the command does not run — the same rule as a file.
+  if (verdict.tier !== "read" && isUserWorkspace(projectId)) {
+    try {
+      await noteWorkspaceCommand(projectId, command);
+    } catch (err) {
+      return `Not run: ${err instanceof Error ? err.message : String(err)}.`;
     }
   }
 

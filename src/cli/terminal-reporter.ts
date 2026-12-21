@@ -68,6 +68,12 @@ export interface TerminalReporterOptions {
    * in CI than on a laptop for reasons the caller never chose.
    */
   color?: boolean;
+  /**
+   * Called after an approval request is printed, with its payload. Without it
+   * the request is printed and nobody answers it — the shell tool then times
+   * it out as a denial. `src/cli/approvals.ts` is what the CLI passes here.
+   */
+  onApprovalRequired?: (data: Record<string, unknown>) => void;
 }
 
 /** Kept small and local on purpose: a colour library is not worth a dependency. */
@@ -213,10 +219,20 @@ const RENDERERS: Record<string, (d: Record<string, unknown>) => Line[]> = {
 
   // ── the approval conversation — never quiet, this one blocks a human ─────
   "build:question_asked": (d) => [line(`? ${str(d, "question") || compact(d)}`, "yellow")],
-  "build:write_action_approval_required": (d) => [
-    line(`? approval needed: ${str(d, "summary") || str(d, "tool") || compact(d)}`, "yellow"),
-  ],
-  "build:write_action_denied": (d) => [line(`✗ write action denied: ${str(d, "reason") || compact(d)}`, "red")],
+  // The command itself, when it is one: that IS the question. Any other
+  // tool's input is not printed — for a connector it can carry a credential.
+  "build:write_action_approval_required": (d) => {
+    const input = d["toolInput"];
+    const command =
+      input && typeof input === "object" && typeof (input as Record<string, unknown>)["command"] === "string"
+        ? String((input as Record<string, unknown>)["command"])
+        : "";
+    const what = command !== "" ? `$ ${command}` : str(d, "summary") || str(d, "toolName") || str(d, "tool") || "a tool";
+    return [line(`? approval needed: ${what}`, "yellow")];
+  },
+  // The approver prints the decision and its reason; this line only confirms
+  // the tool saw it, so it stays short and never dumps the payload.
+  "build:write_action_denied": (d) => [line(`✗ not done: ${str(d, "reason") || str(d, "toolName") || "the request was denied"}`, "red")],
   "build:write_action_declined": (d) => [line(`✗ write action declined: ${str(d, "reason") || compact(d)}`, "red")],
   "build:write_action_cancelled": (d) => [line(`✗ write action cancelled: ${str(d, "reason") || compact(d)}`, "red")],
 
@@ -316,6 +332,7 @@ export type ReportedOutcome = "completed" | "failed" | "cancelled";
 export class TerminalReporter implements BuildReporter {
   private readonly out: (line: string) => void;
   private readonly colour: boolean;
+  private readonly onApprovalRequired: ((data: Record<string, unknown>) => void) | null;
 
   /**
    * The terminal outcome each session reported. The CLI's exit code is read
@@ -368,6 +385,7 @@ export class TerminalReporter implements BuildReporter {
   constructor(options: TerminalReporterOptions = {}) {
     this.out = options.write ?? ((l: string) => process.stdout.write(`${l}\n`));
     this.colour = options.color ?? false;
+    this.onApprovalRequired = options.onApprovalRequired ?? null;
   }
 
   private paint(text: string, colour: Colour | null): string {
@@ -410,6 +428,8 @@ export class TerminalReporter implements BuildReporter {
 
     if (renderer !== undefined) {
       for (const l of renderer(data)) this.out(this.paint(l.text, l.colour));
+      // After the line, so the question follows what it is about.
+      if (event === "build:write_action_approval_required") this.onApprovalRequired?.(data);
       return;
     }
     if (DELIBERATELY_QUIET.has(event)) return;

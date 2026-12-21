@@ -20,7 +20,7 @@
  *    something unrelated.
  */
 
-export type Command = "build" | "doctor" | "config" | "session" | "host" | "help" | "version";
+export type Command = "build" | "doctor" | "config" | "session" | "host" | "undo" | "help" | "version";
 
 export interface ParsedArgs {
   readonly command: Command;
@@ -54,6 +54,9 @@ export const USAGE = `lampcode — build an app from a prompt, on this machine o
   lampcode doctor                  check whether this machine can build
   lampcode config                  show which settings are in force, and from where
   lampcode build "<prompt>"        build once from a prompt, then exit
+  lampcode undo                    reverse the last turn's file changes in this
+                                   folder; refused if you edited them since
+  lampcode undo force              the same, restoring your later edits away too
   lampcode host                    serve one build at a time over stdin/stdout as
                                    JSON lines — what the desktop window talks to,
                                    not meant to be typed
@@ -66,7 +69,8 @@ Options
                       sandbox that builds a new app from Lampcode's template)
   --store <path>      where build records are kept (default: <dir>/.lampcode)
   --color             colour the output (off by default, including on a terminal)
-  --yes               do not stop to confirm anything
+  --yes               run commands that would otherwise ask first (installs,
+                      deletes). Commands that are refused stay refused.
 `;
 
 export function parseArgs(argv: readonly string[]): ParsedArgs {
@@ -118,7 +122,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
 
     if (
       command === null &&
-      (arg === "build" || arg === "doctor" || arg === "config" || arg === "session" || arg === "host")
+      (arg === "build" || arg === "doctor" || arg === "config" || arg === "session" || arg === "host" || arg === "undo")
     ) {
       command = arg;
       continue;
@@ -148,6 +152,14 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     throw new ArgumentError(
       `\`lampcode build\` needs something to build. Put the prompt in quotes:\n` +
         `  lampcode build "a recipe app with a shopping list"\n\n${USAGE}`,
+    );
+  }
+
+  // `undo` takes one optional word. Anything else is refused by name: an
+  // undo that guessed what an unknown word meant could restore files away.
+  if (command === "undo" && prompt !== "" && prompt !== "force") {
+    throw new ArgumentError(
+      `\`lampcode undo\` takes nothing, or the word "force". "${prompt}" is neither.\n\n${USAGE}`,
     );
   }
 

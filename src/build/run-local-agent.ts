@@ -36,7 +36,7 @@ import { buildReporter } from "../websocket/build-reporter.js";
 import { loadProjectConversation } from "../websocket/message-recorder.js";
 import { getDispatcher } from "../agents/dispatcher.js";
 import { buildRepoMap } from "../agents/repo-map.js";
-import { attachUserWorkspace, userWorkspaceDir } from "../preview/e2b-service.js";
+import { attachUserWorkspace, beginWorkspaceTurn, endWorkspaceTurn, userWorkspaceDir } from "../preview/e2b-service.js";
 import { costCeiling } from "../server/cost-ceiling.js";
 import { cancelledSessions, runningSessions } from "./cancel-registry.js";
 import type { BuildOutcome } from "../db/schema.js";
@@ -56,6 +56,9 @@ function countToolCalls(calls: Array<{ name: string }>): Record<string, number> 
  * read a terminal does not have; a terminal user brings their own credential,
  * and `buildPreflight` has already checked the one this mode needs.
  */
+/** Said wherever a turn that changed the folder ends. */
+export const UNDO_HINT = "/undo (or `lampcode undo`) reverses this turn's file changes.";
+
 export function localProvider(mode: string): "anthropic" | "modal" {
   return mode === "anthropic" ? "anthropic" : "modal";
 }
@@ -135,6 +138,10 @@ export async function runLocalAgent(
       );
     }
 
+    // Every change this turn makes to the folder is recorded before it is
+    // made, so the turn can be undone (phase 2, M3 — turn-journal.ts).
+    beginWorkspaceTurn(projectId, sessionId, prompt);
+
     server?.thinking(sessionId, { text: "Reading your project…", sessionId, internal: true });
     const [repoMap, history] = await Promise.all([
       buildRepoMap(dir),
@@ -198,6 +205,9 @@ export async function runLocalAgent(
       buildOutcome: outcome,
     });
 
+    const recorded = await endWorkspaceTurn(projectId);
+    const undoable = recorded !== null && (recorded.files.length > 0 || recorded.commands.length > 0);
+
     server?.buildComplete(sessionId, {
       sessionId,
       // Never the files' contents: they are on disk, and this event is
@@ -208,7 +218,14 @@ export async function runLocalAgent(
       previewUrl: null,
       totalFiles: changed.length,
       summary,
-      ...(changed.length > 0 ? { hint: `Changed: ${changed.slice(0, 12).join(", ")}${changed.length > 12 ? `, …and ${changed.length - 12} more` : ""}` } : {}),
+      ...(changed.length > 0 || undoable
+        ? {
+            hint:
+              (changed.length > 0
+                ? `Changed: ${changed.slice(0, 12).join(", ")}${changed.length > 12 ? `, …and ${changed.length - 12} more` : ""}. `
+                : "") + (undoable ? UNDO_HINT : ""),
+          }
+        : {}),
     });
     logger.info(
       { sessionId, projectId, status, changed: changed.length, rounds: result.rounds, costUsd: result.costUsd },
@@ -221,6 +238,15 @@ export async function runLocalAgent(
     }
     const reason = err instanceof Error ? err.message : String(err);
     logger.error({ sessionId, projectId, err: reason }, "[local-agent] turn failed");
+    // A turn that stopped partway may still have changed files, and that is
+    // exactly when the person most needs to know they can be taken back.
+    const recorded = await endWorkspaceTurn(projectId).catch(() => null);
+    if (recorded !== null && recorded.files.length > 0) {
+      server?.thinking(sessionId, {
+        text: `This turn changed ${recorded.files.length} file(s) before it stopped. ${UNDO_HINT}`,
+        sessionId,
+      });
+    }
     await buildStore()
       .failBuild(projectId, sessionId, {
         error: reason,
@@ -236,6 +262,8 @@ export async function runLocalAgent(
       timestamp: new Date().toISOString(),
     });
   } finally {
+    // Idempotent: closes the record if neither path above did (a cancel).
+    await endWorkspaceTurn(projectId).catch(() => null);
     runningSessions.delete(sessionId);
   }
 }

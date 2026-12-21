@@ -1,5 +1,6 @@
 import { sandboxDriver, isCommandExit, type SandboxHandle } from "./sandbox-driver.js";
 import { protectedPathReason } from "./user-paths.js";
+import { TurnJournal } from "./turn-journal.js";
 import { randomUUID } from "node:crypto";
 import { config } from "../server/config.js";
 import {
@@ -462,7 +463,43 @@ export async function detachUserWorkspace(projectId: string): Promise<void> {
   const handle = userWorkspaces.get(projectId);
   userWorkspaces.delete(projectId);
   seenInWorkspace.delete(projectId);
+  await endWorkspaceTurn(projectId).catch(() => {});
   await handle?.kill().catch(() => {});
+}
+
+/**
+ * The undo record of the turn now running in the user's folder (phase 2, M3).
+ * Every change below goes through it BEFORE it reaches a file; see
+ * `turn-journal.ts` for why a change that cannot be recorded is not made.
+ */
+const turnJournals = new Map<string, TurnJournal>();
+
+/** Starts recording a turn. Returns false when no user folder is attached. */
+export function beginWorkspaceTurn(projectId: string, turnId: string, prompt: string): boolean {
+  const dir = userWorkspaceDir(projectId);
+  if (dir === null) return false;
+  turnJournals.set(projectId, new TurnJournal(dir, turnId, prompt));
+  return true;
+}
+
+/** Finishes the turn's record and says what it covers. */
+export async function endWorkspaceTurn(
+  projectId: string,
+): Promise<{ readonly files: readonly string[]; readonly commands: readonly string[] } | null> {
+  const journal = turnJournals.get(projectId);
+  if (!journal) return null;
+  turnJournals.delete(projectId);
+  await journal.close();
+  return { files: journal.changedPaths, commands: journal.commands };
+}
+
+/**
+ * A command about to run in the user's folder that may change it. Recorded so
+ * `/undo` can say it was not reversed. A command whose record cannot be saved
+ * is not run, for the same reason a file is not written.
+ */
+export async function noteWorkspaceCommand(projectId: string, command: string): Promise<void> {
+  await turnJournals.get(projectId)?.noteCommand(command);
 }
 
 function noteSeen(projectId: string, path: string, content: string | null): void {
@@ -589,19 +626,30 @@ async function writeUserWorkspace(
 ): Promise<void> {
   const refused = await refusedWorkspaceChanges(projectId, files);
   const refusedPaths = new Set(refused.map((r) => r.path));
-  const written: string[] = [];
+  // Decided first, written second: the undo record has to hold every change
+  // before ANY of them reaches the folder (turn-journal.ts, rule 1).
+  const changes: Array<[string, string, string]> = [];
+  const unchanged: Array<[string, string]> = [];
   for (const [rawPath, content] of Object.entries(files)) {
     const path = workspacePath(rawPath);
     if (refusedPaths.has(path) || refusedPaths.has(rawPath)) continue;
     const full = `${handle.projectDir}/${path}`;
     const same =
       (await handle.files.exists(full)) && (await handle.files.read(full).catch(() => null)) === content;
-    if (!same) {
-      await handle.files.write(full, content);
-      written.push(path);
-    }
+    if (same) unchanged.push([path, content]);
+    else changes.push([path, full, content]);
+  }
+  const journal = turnJournals.get(projectId);
+  if (journal && changes.length > 0) {
+    await journal.recordChanges(Object.fromEntries(changes.map(([path, , content]) => [path, content])));
+  }
+  const written: string[] = [];
+  for (const [path, full, content] of changes) {
+    await handle.files.write(full, content);
+    written.push(path);
     noteSeen(projectId, path, content);
   }
+  for (const [path, content] of unchanged) noteSeen(projectId, path, content);
   log(`Wrote ${written.length} file(s) to your project folder${refused.length ? `; ${refused.length} refused` : ""}.`);
   if (refused.length > 0) throw new WorkspaceRefusedError(refused, written);
 }
@@ -3319,12 +3367,14 @@ export async function deleteProjectFileFromSandbox(projectId: string, path: stri
   if (!sandbox) throw new Error("no live sandbox for this project");
   const safe = safeProjectPath(path);
   if (!safe) throw new Error(`refused to delete "${path}"`);
+  const fullPath = `${sandbox.projectDir}/${safe}`;
   if (isUserWorkspace(projectId)) {
     const refused = await refusedWorkspaceChanges(projectId, { [safe]: null });
     if (refused.length > 0) throw new WorkspaceRefusedError(refused, []);
+    // Recorded before the removal, and only if there is something to remove.
+    if (await sandbox.files.exists(fullPath)) await turnJournals.get(projectId)?.recordChanges({ [safe]: null });
     noteSeen(projectId, safe, null);
   }
-  const fullPath = `${sandbox.projectDir}/${safe}`;
   // E2B remove is not a no-op for missing paths; checking first keeps a retry idempotent.
   if (await sandbox.files.exists(fullPath)) await sandbox.files.remove(fullPath);
 }

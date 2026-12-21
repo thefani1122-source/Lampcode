@@ -45,7 +45,7 @@ export type SessionInput =
   | { readonly kind: "prompt"; readonly text: string };
 
 /** The commands a session understands. An allow-list, deliberately (bite #34). */
-export const SESSION_COMMANDS = ["help", "exit", "quit", "config", "doctor", "where"] as const;
+export const SESSION_COMMANDS = ["help", "exit", "quit", "config", "doctor", "where", "undo"] as const;
 export type SessionCommand = (typeof SESSION_COMMANDS)[number];
 
 export const SESSION_HELP = `In a session:
@@ -54,6 +54,8 @@ export const SESSION_HELP = `In a session:
   /where            the project, the directory, the driver and where records go
   /config           which settings are in force, and from where
   /doctor           check whether this machine can build
+  /undo             reverse the last turn's file changes; refused if you have
+                    edited those files since. /undo force restores them anyway.
   /exit             leave (Ctrl-D does the same)
 
 Ctrl-C during a build ends the session. It cannot cancel one build and keep the
@@ -99,6 +101,8 @@ export interface SessionDeps {
   readonly runDoctor: () => Promise<number>;
   /** `/where`. */
   readonly describeWhere: () => readonly string[];
+  /** `/undo` and `/undo force`. Returns the lines to print. */
+  readonly undo: (force: boolean) => Promise<readonly string[]>;
   /** The opening lines, including what a build costs. */
   readonly banner: readonly string[];
 }
@@ -160,6 +164,18 @@ export async function runSession(deps: SessionDeps): Promise<SessionResult> {
       }
       if (input.name === "config") {
         deps.showConfig();
+        continue;
+      }
+      if (input.name === "undo") {
+        if (input.rest !== "" && input.rest !== "force") {
+          io.err(`/undo takes nothing, or the word "force". "${input.rest}" is neither, so nothing was undone.`);
+          continue;
+        }
+        try {
+          for (const l of await deps.undo(input.rest === "force")) io.out(l);
+        } catch (err) {
+          io.err(`Undo failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
         continue;
       }
       // doctor

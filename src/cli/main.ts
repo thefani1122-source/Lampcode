@@ -173,6 +173,10 @@ export async function runCli(argv: readonly string[], io: CliIo = stdio): Promis
     return doctor({ io, projectDir, storeDir, driverName, config });
   }
 
+  if (args.command === "undo") {
+    return undo(io, projectDir, args.prompt === "force");
+  }
+
   if (args.command === "host") {
     const { host } = await import("./host.js");
     return host(
@@ -225,6 +229,51 @@ export async function runCli(argv: readonly string[], io: CliIo = stdio): Promis
     config,
     prompt: args.prompt,
     color: args.color,
+    assumeYes: args.assumeYes,
+  });
+}
+
+/**
+ * Answers approval requests from this terminal (phase 2, M3 — approvals.ts).
+ * `rl` is the session's readline when there is one; a one-shot build makes a
+ * short-lived one per question, and only when stdin is a terminal.
+ */
+async function terminalApprover(
+  ctx: CommandContext & { readonly assumeYes: boolean },
+  rl: import("node:readline/promises").Interface | null,
+): Promise<ReturnType<typeof import("./approvals.js").createApprover>> {
+  const { approvalPolicy, createApprover } = await import("./approvals.js");
+  const { resolveApproval } = await import("../agents/pending-approvals.js");
+  const interactive = process.stdin.isTTY === true;
+  return createApprover({
+    policy: approvalPolicy({ assumeYes: ctx.assumeYes, interactive }),
+    resolve: resolveApproval,
+    out: ctx.io.out,
+    ask: async (question, signal) => {
+      const { createInterface } = await import("node:readline/promises");
+      const own = rl === null;
+      const reader = rl ?? createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+      // readline swallows Ctrl-C while it holds the terminal; without this a
+      // Ctrl-C at the question would close the reader and leave the build
+      // running. Forwarded, it is the same interrupt as anywhere else.
+      const forward = (): void => {
+        process.kill(process.pid, "SIGINT");
+      };
+      reader.once("SIGINT", forward);
+      try {
+        process.stdin.setRawMode?.(true);
+        return await reader.question(question, { signal });
+      } catch {
+        return null;
+      } finally {
+        reader.off("SIGINT", forward);
+        if (own) reader.close();
+        else reader.pause();
+        // Back to cooked mode, so a Ctrl-C during the rest of the build
+        // reaches the process as SIGINT (see session()).
+        process.stdin.setRawMode?.(false);
+      }
+    },
   });
 }
 
@@ -457,8 +506,27 @@ function registerCleanup(
   });
 }
 
+/**
+ * Reverses the last turn's file changes in this folder (phase 2, M3). Reads
+ * only the undo record beside the project — no model, no store, no network —
+ * so it works with no configuration at all, which is when it is most needed.
+ * Exit 1 when it refused or stopped partway, so a script does not read a
+ * folder that was NOT put back as one that was.
+ */
+async function undo(io: CommandContext["io"], projectDir: string, force: boolean): Promise<number> {
+  const { undoLastTurn, describeUndo } = await import("../preview/turn-journal.js");
+  try {
+    const result = await undoLastTurn(projectDir, { force });
+    for (const line of describeUndo(result)) io.out(line);
+    return result.refused || result.failure !== null ? 1 : 0;
+  } catch (err) {
+    io.err(`Undo failed: ${err instanceof Error ? err.message : String(err)}`);
+    return 1;
+  }
+}
+
 async function build(
-  ctx: CommandContext & { readonly prompt: string; readonly color: boolean },
+  ctx: CommandContext & { readonly prompt: string; readonly color: boolean; readonly assumeYes: boolean },
 ): Promise<number> {
   const { io } = ctx;
 
@@ -477,7 +545,7 @@ async function build(
 }
 
 async function buildInner(
-  ctx: CommandContext & { readonly prompt: string; readonly color: boolean },
+  ctx: CommandContext & { readonly prompt: string; readonly color: boolean; readonly assumeYes: boolean },
   interrupt: ReturnType<typeof installInterruptHandler>,
 ): Promise<number> {
   const { io } = ctx;
@@ -486,7 +554,11 @@ async function buildInner(
   if (notReady !== null) return notReady;
 
   const identity = localIdentity(ctx.projectDir);
-  const pieces = await installPieces(ctx, new TerminalReporter({ write: ctx.io.out, color: ctx.color }));
+  const approver = await terminalApprover(ctx, null);
+  const pieces = await installPieces(
+    ctx,
+    new TerminalReporter({ write: ctx.io.out, color: ctx.color, onApprovalRequired: approver.onApprovalRequired }),
+  );
 
   try {
     for (const line of describeIdentity(identity)) io.out(line);
@@ -537,7 +609,6 @@ async function session(
   if (notReady !== null) return notReady;
 
   const interrupt = installInterruptHandler({ io, exit: (code) => process.exit(code) });
-  const pieces = await installPieces(ctx, new TerminalReporter({ write: ctx.io.out, color: ctx.color }));
 
   // One identity for the project; one fresh session id per turn.
   const base = localIdentity(ctx.projectDir);
@@ -545,6 +616,11 @@ async function session(
 
   const { createInterface } = await import("node:readline/promises");
   const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+  const approver = await terminalApprover(ctx, rl);
+  const pieces = await installPieces(
+    ctx,
+    new TerminalReporter({ write: ctx.io.out, color: ctx.color, onApprovalRequired: approver.onApprovalRequired }),
+  );
 
   try {
     const runTurn = await turnRunner(ctx.driverName);
@@ -564,6 +640,10 @@ async function session(
         `Every prompt you type runs a REAL build and spends real money, up to the`,
         `configured ceiling per build (MAX_BUILD_COST_USD, default $1.00).`,
         "",
+        ctx.assumeYes
+          ? `--yes: installs, deletes and other asking commands run without asking. Refused ones stay refused.`
+          : `Installs, deletes and other changing commands ask you first (y/N). /undo reverses a turn's file changes.`,
+        "",
         `/help for commands. Ctrl-D or /exit to leave.`,
         "",
       ],
@@ -577,6 +657,10 @@ async function session(
         }
       },
       describeWhere: () => whereLines(ctx, base),
+      undo: async (force) => {
+        const { undoLastTurn, describeUndo } = await import("../preview/turn-journal.js");
+        return describeUndo(await undoLastTurn(ctx.projectDir, { force }));
+      },
       showConfig: () => {
         for (const line of describeConfig(ctx.config, [...PREFLIGHT_VARS])) io.out(line);
       },
@@ -588,6 +672,13 @@ async function session(
         // readline and the reporter both write to stdout; without this the
         // prompt redraws itself in the middle of the build's output.
         rl.pause();
+        // And the terminal goes back to COOKED mode for the build. readline
+        // leaves it raw when paused, and in raw mode Ctrl-C is a byte in a
+        // paused stream, not a signal: measured 2026-12-21 in a pty, a Ctrl-C
+        // during a build reached no handler at all, so the interrupt cleanup
+        // this file's banner promises never ran — and the ^C then closed the
+        // session the moment the prompt came back.
+        process.stdin.setRawMode?.(false);
         try {
           await runTurn(turn.sessionId, base.projectId, prompt, base.userId);
           pieces.reporter.flush();
@@ -600,6 +691,7 @@ async function session(
           io.err(`The build stopped: ${err instanceof Error ? err.message : String(err)}`);
           return 1;
         } finally {
+          process.stdin.setRawMode?.(true);
           rl.resume();
         }
       },

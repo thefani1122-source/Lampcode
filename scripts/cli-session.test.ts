@@ -45,6 +45,7 @@ interface Harness {
   readonly doctored: () => number;
   readonly configured: () => number;
   readonly wheres: () => number;
+  readonly undos: boolean[];
 }
 
 /** A session fed a fixed script of lines, then end of input. */
@@ -58,6 +59,7 @@ function harness(
   let doctored = 0;
   let configured = 0;
   let wheres = 0;
+  const undos: boolean[] = [];
   let i = 0;
 
   const deps: SessionDeps = {
@@ -72,9 +74,10 @@ function harness(
     showConfig: () => { configured += 1; },
     runDoctor: async () => { doctored += 1; return 0; },
     describeWhere: () => { wheres += 1; return ["WHERE-LINE"]; },
+    undo: async (force) => { undos.push(force); return [`UNDO-LINE force=${force}`]; },
   };
 
-  return { deps, out, err, built, doctored: () => doctored, configured: () => configured, wheres: () => wheres };
+  return { deps, out, err, built, doctored: () => doctored, configured: () => configured, wheres: () => wheres, undos };
 }
 
 async function main(): Promise<void> {
