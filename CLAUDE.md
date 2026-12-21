@@ -1276,6 +1276,12 @@ callers use. Nothing imports a concrete implementation across a seam.
 | `src/preview/sandbox-driver.ts` | `SandboxHandle`, 14 members | E2B v2 | `local-driver.ts` |
 | `src/websocket/build-reporter.ts` | `BuildReporter` | `WebSocketServer` | `TerminalReporter`, and `src/desktop/desktop-reporter.ts` for the window |
 | `src/server/build-store.ts` | `BuildStore`, 17 operations | Drizzle + Postgres | `src/cli/local-build-store.ts` |
+| `src/agents/usage-ledger.ts` (2026-12-21) | `UsageLedger` — task rows and credit deduction | `databaseLedger`, the default when nothing is registered | `unrecordedLedger`; only `src/cli/` may install it, or the server stops charging |
+
+**The terminal's logs are in `~/.lampcode/logs/`, not on the screen** (2026-12-21,
+M5). `bin.ts` routes pino and `console.*` to one file per invocation before
+`main` is imported; `LAMPCODE_DEBUG=1` puts them back on the terminal. A failed
+build prints the path. HISTORY, "phase 2, M5".
 
 **`BuildStore` is the one that mattered most, and the reason is the absent
 outcome.** Five of its seventeen operations are read-modify-write, and two of
@@ -1671,7 +1677,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 7,843 cases across 184 suites, costs nothing, needs no credentials
+npm test             # 7,921 cases across 186 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

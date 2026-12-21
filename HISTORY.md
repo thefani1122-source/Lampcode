@@ -11526,3 +11526,79 @@ One run of the full suite stalled for 8 minutes inside
 after the container resumed from a long suspension. Run alone it passed in
 1 s twice, and the next full run passed whole (7,843 / 0). Recorded as not
 reproduced, not as fixed.
+
+## 2026-12-21 — phase 2, M5: a quiet terminal, a log file, and a fourth seam
+
+**The terminal was a server's log with an answer buried in it.** The morning's
+real-model turn printed 379 lines for a one-file fix — 25 pino records, 8
+`DATABASE_URL is not set` stacks, and every `[stream]`/`[parser]` debug line
+the build loop writes for Railway. The mock e2e's turn 1 printed ~930. The
+same records landed on STDOUT in `lampcode host`, which is the desktop's
+JSON-lines protocol, so the window was resynchronising past log lines.
+
+**Where the lines went, not deleted.** `bin.ts` calls `setUpLogFile()` after
+the Node floor check and before `main` is imported (main's imports create the
+logger). It picks `~/.lampcode/logs/<stamp>-<pid>.log`, sets
+`LAMPCODE_LOG_FILE` for `src/server/logger.ts` — which writes there at debug
+level instead of pretty-printing — and routes `console.*` to the same file.
+Routing `console` rather than editing ~100 call sites is deliberate: those
+sites are shared with the server, where the lines belong in its log.
+`src/lib/lazy-append.ts` opens the file on the FIRST write, so `--version` and
+`undo` leave nothing behind; it writes synchronously so the `process.exit` at
+the end of `bin.ts` cannot drop the last line, which is the one that says why;
+it creates the file 600 in a 700 directory, because it holds the user's
+prompts; and a write that fails is dropped, never thrown — a full disk must
+not become a failed build. Twenty files are kept; only names this module
+writes are ever pruned. `LAMPCODE_DEBUG=1` puts everything back on the
+terminal. A failed build, and `/where`, print `Full log: <path>` — a log the
+user was never told about is a reason the product does not have (bite 25).
+
+**A real bug the noise was hiding: a failed tool printed as `ok`.** The
+renderer read `ok`/`success` flags the dispatcher never sends; it sends
+`result: "error" | "success" | "cancelled"`. So `edit_file` failing to find
+its text read `edit_file: ok`. `toolResultState()` reads `result` first and the
+old flags second. A failure prints `✗ <tool> failed: <first line>`, a call that
+never ran prints `· <tool> was not run: <reason>`, and a success prints
+nothing — its `→` line already said it. That silence is asserted, not
+inferred: the reporter's "every table entry renders a line" case drives
+`build:tool_result` with a failure, and a separate case pins that a success is
+quiet. A local turn closes `✓ done — N files changed` instead of talking about
+a backend and a preview it does not have, and a status repeated with nothing
+new between is printed once.
+
+**The fourth seam: `src/agents/usage-ledger.ts`.** Every dispatch wrote an
+`agent_tasks` row (begin, complete/fail) and deducted credits, both straight
+into Postgres; in a terminal all three threw and were caught as best-effort,
+three warnings per dispatch. The dispatcher now calls `usageLedger()`. Unlike
+`buildStore()` it does not throw when nothing is registered: the server
+registers nothing and keeps the database ledger it always had. The CLI
+installs `unrecordedLedger` with its other pieces. A no-op is honest here by
+bite 37's rule — the terminal never promised either write;
+`localStoreLimitations()` already tells the user no credits are checked or
+deducted on this machine, and a turn's cost is on its own record.
+`scripts/usage-ledger.test.ts` fails if anything outside `src/cli/` installs a
+ledger, because a server that did would stop charging, and pins that the
+database ledger really calls `deductUsage` rather than being a stub that also
+says "database". Engineering memory's insert still tries the database — at
+debug level, with an in-memory fallback — and belongs to M6.
+
+**Measured.** Mock e2e turn 1: ~930 lines → **13**. Database attempts in the
+logs of one e2e run: 28 → 4 (engineering memory only). Real model, same shop
+repo, one turn, **$0.0154**: **22 lines** in the terminal, against 379 that
+morning; 61 lines in the log file, mode 600; zero `Failed to record` lines;
+`status: success`, `checkTests: pass`; `lampcode undo` restored all five files
+byte for byte.
+
+Two things that run showed, NOT fixed: the model's reasoning summary prints in
+full as plain text, indistinguishable from its answer (Claude Code dims it);
+and `→ Ran a command` does not say which command.
+
+Tests: `scripts/log-file.test.ts` (39, behavioural — pino in a child process
+writes to the file and not stdout; without the variable the server's JSON on
+stdout is unchanged; `--version` leaves no file), `scripts/usage-ledger.test.ts`
+(20), 11 new reporter cases, 8 new e2e checks (61 total). Two older cases
+pinned the literal `return exitCodeForBuild(...)` line and went red on a change
+that kept the property — the fifth case this month to pin HOW instead of WHAT —
+and were rewritten to the property. Canaries: 21 reverts, 21 red, including the
+e2e with `setUpLogFile()` removed (5 red). `npm test` 7,921 / 0 across 186
+suites, typecheck 0, build 0.
