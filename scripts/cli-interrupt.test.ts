@@ -402,9 +402,14 @@ async function main(): Promise<void> {
       /BILLING/.test(src) && /idle timeout/.test(src),
       "expected the e2b ifUnfinished text to mention billing and the idle timeout",
     );
+    // Per platform since 2026-12-22 (local-shell.ts portHint): lsof on POSIX,
+    // netstat and taskkill on Windows. The property is the PORT, not the tool.
+    const { portHint } = await import("../src/preview/local-shell.js");
     ok(
       "the local remedy names the port to look at",
-      /lsof -i :5173/.test(src),
+      /portHint\(process\.platform, \[5173, 3001\]\)/.test(src) &&
+        /lsof -i :5173/.test(portHint("linux", [5173, 3001])) &&
+        /:5173/.test(portHint("win32", [5173, 3001])),
     );
     ok("an interrupt records the build rather than leaving the row open", /markBuildFailed\(/.test(src));
   }

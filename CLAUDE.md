@@ -1459,8 +1459,23 @@ every live group is killed when Lampcode exits — detached groups would
 otherwise outlive it. `web_fetch` reads over HTTPS through `secureMcpFetch` on
 this surface. These tools are `LOCAL_ONLY_TOOLS`, offered to `local_agent`
 alone, and `LOCAL_TOOL_DESCRIPTIONS` replaces `shell`'s web wording there.
-Not done: no browser look at a page on this machine, and the end-of-turn
-project checks read only `package.json`. HISTORY, "P1, the local build pipeline".
+Not done: no browser look at a page on this machine. HISTORY, "P1, the local
+build pipeline".
+
+**Checks, command edits and Windows (2026-12-22).** The end-of-turn checks
+read more than `package.json` now: pytest (configured, or declared with tests
+present), `cargo test`, `go test ./...`, `make test` — only on the project's
+own evidence, and a toolchain that is not installed reads `unavailable`, never
+`fail`. pytest runs with a fresh `PYTHONPYCACHEPREFIX`, because a same-size
+edit inside one second is otherwise tested as the OLD code. A folder snapshot
+(`src/agents/folder-snapshot.ts`) taken before the turn sees files a COMMAND
+changed (`sed -i`, a generator), so such a turn is measured too, and its hint
+says undo cannot reverse them. The local driver's shell is
+`src/preview/local-shell.ts`: `bash -lc` on POSIX, **Git Bash on Windows and
+never WSL's `System32\bash.exe`**, a refusal naming the remedy otherwise —
+not a cmd.exe fallback, because `grep`/`glob` and the prompt are bash and a
+wrong shell makes them return nothing rather than fail. Windows trees stop
+with `taskkill /T /F`. **None of this has run on a real Windows machine.**
 
 **The package ships `dist` and nothing else.** `npm pack --dry-run` before the
 `files` field: **551 files, 3.1 MB** — all of `src/`, `scripts/`, the skills,
@@ -1717,7 +1732,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 8,177 cases across 178 suites, costs nothing, needs no credentials
+npm test             # 8,264 cases across 180 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

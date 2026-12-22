@@ -11865,3 +11865,74 @@ cannot see a page on this machine yet, which is the gap named above.
 
 The suite-count line in CLAUDE.md said 187; counting `tsx scripts/` entries in
 the chain gives 177 before this work and 178 after, so it now says 178.
+
+## 2026-12-22 — checks beyond package.json, changes made by commands, Windows
+
+Three gaps P1 left named, closed the same day, plus two defects found while
+closing them.
+
+**Checks for other toolchains.** `project-checks.ts` planned only from
+`package.json`, so a Python project's turn could never be measured and could
+never be `success`. It now also plans pytest, `cargo test`, `go test ./...` and
+`make test` — each only on the project's own evidence: pytest when it is
+CONFIGURED (pytest.ini, conftest.py, `[tool.pytest…]`, `[tool:pytest]`,
+`[pytest]`) or DECLARED as a dependency while test files exist; a bare `.py`
+file plans nothing. `make test` only when nothing else tests. A check that
+could not RUN is `unavailable` with its reason, never `fail`: exit 127 and
+Windows' "is not recognized" (not installed), pytest's `No module named
+pytest`, and pytest's exit 5 (collected nothing — which is also not a pass).
+The model is not nudged for any of them; it cannot install a toolchain.
+
+**Defect found: stale Python bytecode.** The suite's own real pytest case went
+green on a broken file, intermittently. Python reuses a `.pyc` when the
+source's mtime (whole seconds) and size match what it recorded, and the test
+rewrote `a + b` as `a - b` inside one second. An agent can do exactly that —
+two edits in one round — and Lampcode's check would then test the OLD code and
+report a pass. The check now runs with `PYTHONPYCACHEPREFIX` pointed at a fresh
+directory (kept out of the displayed command), which redirects both the read
+and the write. The case now forces the collision (same size, `utimes` back to
+the old mtime), so it is deterministic; the canary that removes the prefix
+turns it red.
+
+**Changes made by commands.** A file changed through `sed -i`, a generator or
+a formatter was invisible to the turn journal, so the checks never ran and the
+turn could be recorded unmeasured. `folder-snapshot.ts` takes size+mtime of
+every project file before the dispatch (the repo map's own listing, so
+gitignored output and Lampcode's records are out) and diffs after; test
+artefacts (`.pyc`, `.coverage`, logs) are not counted, so running the tests in
+a question turn is not a change. It is a detector, not a record: those files
+are named in the hint as not reversible by undo.
+
+**Windows.** The driver spawned `bash -lc` unconditionally and stopped trees
+with process groups and `ps`. `local-shell.ts` decides per platform: POSIX
+keeps `bash -lc`; Windows uses Git Bash (`LAMPCODE_GIT_BASH_PATH`, then the
+Program Files and LocalAppData installs, then derived from `git` on PATH) and
+never WSL's bash, which runs inside Linux against a different view of the
+files. No Git Bash is a refusal naming the remedy, reported by `doctor` and
+enforced before a build spends anything. Not cmd.exe: every tool command is a
+bash line, and the wrong shell makes `grep`/`glob` return nothing rather than
+fail. Trees stop with `taskkill /PID n /T /F`, synchronously in the exit hook.
+The leftover-port hint is `netstat`/`taskkill` there, and the model's task now
+carries a MACHINE line (Windows: POSIX syntax, `python`; macOS: BSD `sed -i ''`).
+**Not run on a real Windows machine** — every branch is driven through pure
+functions with a doctored environment.
+
+**Defect found: search returned the undo journal.** `glob` and `grep` pruned
+`node_modules`, `.git` and build output but not `.lampcode/`, where the
+journal keeps COPIES of the user's files. Reproduced: `glob **/*.ts` returned
+`.lampcode/checkpoints/t1/a.ts` beside `src/a.ts`, and `grep` found the stale
+`oldName` there. Pruned in both; results also name "your project folder"
+rather than "the sandbox filesystem" on this surface.
+
+**Real-model proof** (gpt-6-sol, $0.021, 5 rounds): a pytest project with a
+sign bug, asked to fix it with one `sed -i`. The model read, ran the sed and
+pytest; Lampcode saw the command-made change, ran `python3 -m pytest -q`
+itself (pass) and recorded `success`; the hint said "Changed by commands,
+which undo cannot reverse: pricing.py". `lampcode undo` then reversed nothing
+and named the sed command — honest, as designed.
+
+Tests: `project-checks-ecosystems.test.ts` (34, with real pytest and real
+`go test`), `local-shell.test.ts` (39). Canaries 13/13 red. Two older cases
+were pinned to a string rather than the property (`lsof -i :5173`, the
+tools-only trigger) and were rewritten to it. `npm test` 8,264 pass, 0 fail;
+typecheck, build, `e2e:cli` 72/72.
