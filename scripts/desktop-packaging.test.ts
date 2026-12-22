@@ -482,6 +482,47 @@ ok("  with the hardened runtime off, which ad-hoc signing needs to launch", desk
   ok("the e2e can drive a packaged engine", /process\.env\.LAMPCODE_E2E_EXEC/.test(e2e) && /spawn\(EXEC, \[BIN/.test(e2e));
 }
 
+// ---------------------------------------------------------------------------
+// 11. Found by the first real run (2026-12-22): what only another OS shows.
+// ---------------------------------------------------------------------------
+// The root lockfile held rollup's Linux binaries and none of the other 23 —
+// npm's optional-dependency bug (npm/cli#4828) when a lock is rewritten on one
+// platform. `npm ci` on Windows then installed no rollup binary at all, and
+// `npm run build` died on "Cannot find module @rollup/rollup-win32-x64-msvc".
+// Nothing on Linux can see this, so it is checked from the lock itself: every
+// optional dependency a locked package declares must be locked too.
+for (const lockPath of ["package-lock.json", "desktop/package-lock.json"]) {
+  const packages = (JSON.parse(readFileSync(join(ROOT, lockPath), "utf8")) as { packages: Record<string, { optionalDependencies?: Record<string, string> }> }).packages;
+  const resolves = (from: string, dep: string): boolean => {
+    let base = from;
+    for (;;) {
+      if (packages[`${base ? `${base}/` : ""}node_modules/${dep}`]) return true;
+      if (base === "") return false;
+      const i = base.lastIndexOf("/node_modules/");
+      base = i < 0 ? "" : base.slice(0, i);
+    }
+  };
+  const missing: string[] = [];
+  let declared = 0;
+  for (const [key, entry] of Object.entries(packages)) {
+    if (key === "") continue;
+    for (const dep of Object.keys(entry.optionalDependencies ?? {})) {
+      declared += 1;
+      if (!resolves(key, dep)) missing.push(`${dep} (for ${key})`);
+    }
+  }
+  ok(`${lockPath}: the optional dependencies were found (so the next case is not vacuous)`, declared > 0, String(declared));
+  ok(`${lockPath}: every optional platform package is locked, for every OS`, missing.length === 0,
+    `${missing.length} missing: ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? " …" : ""}`);
+}
+
+// electron-builder refuses to make a .deb without a homepage and a maintainer
+// (the author has no email, and none is invented here).
+ok("the desktop package names a homepage — the .deb target refuses to build without one",
+  typeof (desktopPkg as { homepage?: unknown }).homepage === "string");
+ok("and a Linux maintainer, since the author carries no email",
+  typeof (desktopPkg.build?.linux as { maintainer?: unknown } | undefined)?.maintainer === "string");
+
 if (failures > 0) {
   console.log(`\n${failures} desktop-packaging checks FAILED`);
   process.exit(1);

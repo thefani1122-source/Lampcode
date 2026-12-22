@@ -4,6 +4,7 @@
   "private": true,
   "description": "The Lampcode window. Runs the same build engine as the terminal, over a pipe.",
   "author": "Lampcode",
+  "homepage": "https://github.com/thefani1122-source/Lampcode",
   "type": "module",
   "main": "main.mjs",
   "scripts": {
@@ -64,7 +65,8 @@
         "deb"
       ],
       "category": "Development",
-      "synopsis": "Build web apps by describing them"
+      "synopsis": "Build web apps by describing them",
+      "maintainer": "Lampcode"
     },
     "mac": {
       "target": [
