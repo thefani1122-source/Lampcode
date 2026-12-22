@@ -559,9 +559,13 @@ ok(
   r.emitToRoom(S, "build:message", { text: "first\nsec", sessionId: S });
   ok("a whole line prints as soon as it is complete", lines.length === 1 && lines[0] === "first", JSON.stringify(lines));
   r.emitToRoom(S, "build:tool_call", { tool: "write_files", label: "Wrote 1 file", args: '{"files":[{"content":"SECRET_FILE_BODY"}]}', sessionId: S });
+  // Since 2026-12-22 an unfinished line is HELD across a tool line rather than
+  // cut by it (a real MCP turn split a sentence in two); it is not lost, and
+  // any other event still flushes it first — see the approval case below.
+  r.emitToRoom(S, "build:message", { text: "ond line\n", sessionId: S });
   ok(
-    "an unfinished line is printed BEFORE the next event, so the order holds",
-    lines[1] === "sec" && (lines[2] ?? "").includes("Wrote 1 file"),
+    "an unfinished line is not lost across a tool line, and prints whole",
+    (lines[1] ?? "").includes("Wrote 1 file") && lines[2] === "second line",
     JSON.stringify(lines),
   );
   ok("a tool call's arguments are never printed", !lines.join("\n").includes("SECRET_FILE_BODY"), JSON.stringify(lines));
@@ -578,6 +582,28 @@ ok(
   const { r, lines } = capture();
   r.phaseComplete(S, { sessionId: S, phase: "BUILD", nextPhase: "", creditsUsed: 12, timestamp: "t" } as never);
   ok("no credit figure is printed where nothing is billed", !lines.join("\n").includes("credit"), JSON.stringify(lines));
+}
+
+{
+  // A real MCP turn, 2026-12-22: the tool call arrived mid-sentence and cut it.
+  const { r, lines } = capture();
+  r.emitToRoom(S, "build:message", { text: "Note 5 says “buy milk.", sessionId: S });
+  r.emitToRoom(S, "build:tool_call", { tool: "notes__delete_note", label: "Ran delete note on notes", sessionId: S });
+  r.emitToRoom(S, "build:message", { text: "” I will ask first.\n", sessionId: S });
+  r.flush();
+  const text = lines.join("\n");
+  ok("a tool line in the middle of a sentence does not cut the sentence",
+    lines.includes("Note 5 says “buy milk.” I will ask first.") && lines.some((l) => /delete note on notes/.test(l)), text);
+}
+{
+  // The other direction: anything that is not a tool line still flushes first,
+  // so an approval question follows the text that led to it.
+  const { r, lines } = capture();
+  r.emitToRoom(S, "build:message", { text: "I need to delete note 9", sessionId: S });
+  r.emitToRoom(S, "build:write_action_approval_required", { toolName: "delete_note", toolCallId: "t", sessionId: S });
+  const i = lines.findIndex((l) => l.includes("I need to delete note 9"));
+  const j = lines.findIndex((l) => l.includes("approval needed"));
+  ok("an approval question still comes AFTER the text before it", i >= 0 && j > i, JSON.stringify(lines));
 }
 
 console.log(failures === 0 ? "\nAll terminal-reporter cases passed" : `\n${failures} failure(s)`);

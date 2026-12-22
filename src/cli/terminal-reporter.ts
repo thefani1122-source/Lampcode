@@ -587,7 +587,16 @@ export class TerminalReporter implements BuildReporter {
       if (data["done"] === true) this.flush();
       return;
     }
-    this.flush();
+    // A tool line arriving in the MIDDLE of a sentence does not cut it: the
+    // half-sentence stays held and prints whole after the tool line. Measured
+    // on a real MCP turn (2026-12-22): "Note 5 says “buy milk." / → tool /
+    // "” I'll request approval…". Every other event still flushes first, so an
+    // approval question never appears before the text that led to it.
+    if (event === "build:tool_call" || event === "build:tool_result") {
+      this.flushReasoning();
+    } else {
+      this.flush();
+    }
 
     // A summary that is the answer the user has just watched stream past is
     // printed once, not twice. Only an EXACT repeat is dropped: a summary that
