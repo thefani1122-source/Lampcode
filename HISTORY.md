@@ -12033,3 +12033,63 @@ printed whole, while every other event still flushes it first so an approval
 question never precedes the text that led to it. One older reporter case
 asserted the cutting order itself and was rewritten to the property (text is
 not lost, prints whole). `npm test` 8,329 pass; `e2e:cli` 80/80.
+
+## 2026-12-22 — P3: self-authored tools on the user's own machine
+
+**Before:** the three tools were not offered to `local_agent` at all, and
+could not have worked if they were — `self-tools.ts` read the catalogue and
+the secrets from Postgres and ran every tool through `runSelfAuthoredTool`,
+which needs an E2B sandbox and applies the network with `updateNetwork`, which
+the local driver deliberately THROWS for (bite 37).
+
+**The decision that mattered: what a machine run may claim.** The web's rule
+is that an approval is a limit, and a run whose limit cannot be applied does
+not run. On a user's machine no per-process egress limit exists for Lampcode
+to apply. Two dishonest answers were available — refuse every tool (the
+feature does not exist here), or run and print the sandbox's "Outbound network
+was denied" (a lie). The answer taken: enforce what CAN be enforced here — the
+environment, more tightly than the sandbox (a minimal base plus the named
+secrets, where E2B's `envs` only adds), and the timeout on the process tree —
+and say, on the card the user approves and in every run result, that internet
+and file writes are what the code was CHECKED against, not limits in force. A
+tool declaring hosts or keys still asks every run. `onMachine` on the outcome
+carries this, and such a run is not counted in `unverifiedRuns`, which means
+"a sandbox limit failed to apply".
+
+**Built:** `SelfToolBackend` seam (`src/agents/self-tool-backend.ts`); the
+database backend moved inside `self-tools.ts` as the default; the machine
+backend in `src/cli/local-self-tools.ts` (catalogue `~/.lampcode/tools/<slug>/`
+with `record.json` written last; run in a fresh temp folder, removed after;
+`scratch/output.json` returned; `path` inputs made absolute and contained;
+`ELECTRON_RUN_AS_NODE` passed inside the window; Node tools on Node's own type
+stripping rather than `npx tsx`, which would not exist in a tools folder);
+`locallyAllowed` for offer and execution; `formatToolCard` and
+`formatToolScreen` worded per place.
+
+**Real model, `gpt-6-sol`, $0.20 over three turns.** Turn 1 ($0.127) wrote a
+TODO-lister and found `src/config.js:2` — after three failed attempts, each a
+finding: a description where `inputs` wants a type word (the local
+description now spells the format), a `subprocess` in a Python test (refused,
+correctly), and a first run that failed because the tool resolved its path
+against its working folder, which here is a temp folder (the description now
+says a `path` arrives absolute). Turn 2 ($0.019), a new process: `search_tools`
+found the tool, `run_tool` ran it, and it picked up a TODO added in between.
+Turn 3 ($0.056), fresh catalogue, after the description fix: the manifest was
+accepted and the run passed first time; the one refusal was the screen reading
+Python's `re.compile(` as the builtin `compile(` — a false positive on the web
+too, now fixed with a lookbehind (and `.eval(` likewise). No turn changed a
+project file.
+
+**Tests:** `scripts/local-self-tools.test.ts`, 68 checks through the real
+handlers and real node/python processes; three cases in older suites updated
+to the new offer line. Canaries 20/20 red after three holes were closed: the
+store's own secret filter and its damaged-record guard were unreachable
+through the handlers (now driven directly), and removing the timeout HUNG the
+suite instead of failing it (now raced against a sentinel). Mock e2e 85/85,
+including a tool saved in one process and found in the next. `npm test`
+8,399 pass, 0 fail, 182 suites.
+
+**Not done:** never run in the real Electron window or on Windows; the CLI's
+`--driver e2b` path has no database for the catalogue, so self tools there
+report that the catalogue could not be queried.
+

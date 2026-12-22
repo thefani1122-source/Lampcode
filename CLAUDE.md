@@ -1501,6 +1501,28 @@ every value hid the error that said why a server failed. Every command awaits
 browser OAuth sign-in for remote MCP servers here (a token goes in `headers`),
 and the desktop window has no approve button for `.mcp.json`.
 
+**Self-authored tools on this machine (2026-12-22, P3).** `search_tools`,
+`author_tool` and `run_tool` work on the terminal and the window, ON by
+default there (`SELF_TOOLS_ENABLED=false` turns them off; the web's default is
+still off) and decided by one function, `locallyAllowed`, for both the offer
+and the call. Storage and the runner sit behind `src/agents/self-tool-backend.ts`;
+the web's database-and-sandbox backend is the default and only `src/cli/`
+installs `src/cli/local-self-tools.ts`, so the server is unchanged. Every rule
+stays one copy in `self-tools.ts`: passing self-test before save, hash checked
+before every run (the record is written LAST, so a torn save fails closed), the
+static screen, the approval gate. The catalogue is `~/.lampcode/tools/<slug>/`,
+per user across projects; a run copies the hash-checked files into a fresh temp
+folder and removes it after, returning `scratch/output.json` in the result.
+Node tools run on Node's own type stripping (no `tsx`), Python on `python3`.
+**What is enforced here:** the environment — a minimal base plus exactly the
+named secrets, from the project's `.env` or the shell, and never one of
+Lampcode's own settings (refused by name) — and the timeout on the whole tree.
+**What is not:** internet and file writes. So nothing a machine run prints says
+the network was denied or limited, the card says so before the user approves,
+and a tool that declares hosts or keys still asks every run. A `path` input is
+made absolute and contained to the project. Not run in the real Electron window
+or on Windows.
+
 **The package ships `dist` and nothing else.** `npm pack --dry-run` before the
 `files` field: **551 files, 3.1 MB** — all of `src/`, `scripts/`, the skills,
 `.env.example`, and `HISTORY.md` at 597.9 kB. After: **20 files, 988 kB**.
@@ -1756,7 +1778,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 8,329 cases across 181 suites, costs nothing, needs no credentials
+npm test             # 8,399 cases across 182 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json
