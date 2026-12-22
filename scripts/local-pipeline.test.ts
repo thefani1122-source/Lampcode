@@ -101,7 +101,7 @@ try {
     let t = Date.now();
     let err: any = null;
     try {
-      await handle.commands.run("sleep 8; echo done", { timeoutMs: 1000 });
+      await handle.commands.run("sleep 8.31; echo done", { timeoutMs: 1000 });
     } catch (e) {
       err = e;
     }
@@ -109,6 +109,13 @@ try {
     ok("a command past its deadline returns at the deadline, not at its own end", took < 4000, `${took} ms`);
     ok("and is REPORTED as timed out, not as a plain failure",
       err !== null && err.timedOut === true && /timed out/.test(String(err.message)), String(err?.message));
+    let orphan = "";
+    try {
+      orphan = execFileSync("pgrep", ["-f", "sleep 8.31"], { encoding: "utf8" }).trim();
+    } catch {
+      orphan = "";
+    }
+    ok("and what it was running is stopped with it, not left behind", orphan === "", orphan);
 
     t = Date.now();
     const r = await handle.commands.run("sleep 47 & echo started", { timeoutMs: 20_000 });
@@ -132,18 +139,27 @@ try {
       script,
       `import { createLocalDriver } from ${JSON.stringify(join(process.cwd(), "src/preview/local-driver.ts"))};\n` +
         `const h = await createLocalDriver(${JSON.stringify(dir)}).create("x", {} as never);\n` +
-        `await h.commands.run("sleep 53; # lampcode-outlive", { background: true, timeoutMs: 0 });\n` +
-        `await new Promise((r) => setTimeout(r, 400));\n` +
+        // A plain `sleep` with a duration nothing else uses: bash replaces
+        // itself with a last simple command, so a "# marker" comment would
+        // vanish from the process table and pgrep would find nothing either
+        // way — which is how this case first passed with the hook deleted.
+        `await h.commands.run("sleep 53.217", { background: true, timeoutMs: 0 });\n` +
+        `const { execFileSync } = await import("node:child_process");\n` +
+        `let seen = ""; try { seen = execFileSync("pgrep", ["-f", "sleep 53.217"], { encoding: "utf8" }).trim(); } catch {}\n` +
+        `console.log(seen === "" ? "NOT-RUNNING" : "RUNNING");\n` +
         `process.exit(0);\n`,
     );
-    await new Promise<void>((resolve) => {
-      const c = spawn(process.execPath, ["--import", "tsx", script], { stdio: "ignore" });
-      c.on("exit", () => resolve());
+    const said = await new Promise<string>((resolve) => {
+      let out = "";
+      const c = spawn(process.execPath, ["--import", "tsx", script], { stdio: ["ignore", "pipe", "ignore"] });
+      c.stdout.on("data", (d) => (out += String(d)));
+      c.on("exit", () => resolve(out));
     });
+    ok("the background process really was running before Lampcode exited", said.includes("RUNNING") && !said.includes("NOT-RUNNING"), said);
     await new Promise((r) => setTimeout(r, 300));
     let left = "";
     try {
-      left = execFileSync("pgrep", ["-f", "lampcode-outlive"], { encoding: "utf8" }).trim();
+      left = execFileSync("pgrep", ["-f", "sleep 53.217"], { encoding: "utf8" }).trim();
     } catch {
       left = "";
     }
@@ -191,7 +207,11 @@ try {
       `http.createServer((q, s) => { console.log("GET " + q.url); s.end("hello from the game"); })` +
       `.listen(${port}, () => console.log("ready on http://localhost:${port}/"));\n`,
   );
+  const tStart = Date.now();
   const started = await call(procs.startProcessHandler, { name: "game", command: "node server.js" }, ctx);
+  const startMs = Date.now() - tStart;
+  ok("start_process answers as soon as the server prints its URL, not at the end of its watch",
+    startMs < procs.START_WATCH_MS / 2, `${startMs} ms of ${procs.START_WATCH_MS}`);
   ok("start_process returns, with the URL the server printed", started.includes(`http://localhost:${port}/`), started);
   ok("and says it is running", /game: running/.test(started), started);
   const body = await fetch(`http://localhost:${port}/`).then((r) => r.text()).catch((e) => `ERR ${e}`);

@@ -11765,3 +11765,85 @@ start is a fresh host), no streaming of the answer word by word (it gets whole
 lines, as the terminal prints them), and the macOS/Windows packages are still
 unbuilt and unsigned.
 
+
+## 2026-12-22 — P1, the local build pipeline: run it, see it, plan it
+
+The question was why Claude Code can build a game or an app from an empty
+folder and Lampcode's terminal agent could not. Measured, not guessed; the
+answer was five gaps, one of them a hang.
+
+**The hang (local driver).** `run()` waited for `close`, which fires only when
+every holder of the child's stdout has gone — so `sleep 8; echo done` with a
+1 s deadline returned after **8,021 ms**, `sleep 47 & echo started` held the
+call for 47 s, and a dev server held it for ever. The deadline sent SIGKILL to
+`bash` alone and the grandchild ran on. The failure then read "exited with 1".
+Now every command runs in its own process group, a deadline kills the group,
+the call waits on `exit` plus a 250 ms drain, and the error says **timed out**
+(`timedOut: true`). Measured after: 1,016 ms; 267 ms with no leftover process.
+Because groups are detached they no longer die with Lampcode, so the driver
+kills every live group on `process.exit` — `local-pipeline.test.ts` starts a
+background `sleep` in a child Lampcode and checks it is gone after exit.
+
+**`runShellCommand` reported a timeout as "the sandbox is not available".** It
+caught the error and read `exitCode`/`stdout` off it; now a timeout comes back
+as `ran: true, timedOut: true`, and `shell` tells the model it TIMED OUT and
+that a server belongs in `start_process`. `shell` takes `timeout_seconds`
+(default 120 s in the user's folder, 60 s in the sandbox, cap 600). Any value
+that is not a positive number is the default, never "no limit" (bite 26).
+
+**No way to run a server.** `start_process` / `process_output` /
+`stop_process` (`src/agents/tools/processes.ts`, local only). Same
+`classifyShellCommand`, same approval flow — `askForCommandApproval`, now
+shared with `shell` — and an undo-record note before a command that may change
+the folder. A second door into the shell with weaker rules would be the door
+everyone used. At most four at once; a 64 kB tail of output each, redacted;
+the loopback URL a server prints is found and reported; a process that dies at
+once is reported `EXITED with code N`, not "started". Processes keep running
+between turns of a session (so the person can open the game), every turn's
+hint says what is still running and where, and a one-shot `lampcode build`
+stops them in its `finally`. `stop` waits (bounded, 3 s) for the process to
+exit: a signal is delivered, not obeyed, when `kill()` returns, and a
+restarted server on the same port failed `EADDRINUSE` in between — the suite
+caught this as a flake before it was understood.
+
+The approval wait's `setTimeout` was never cleared, which kept the event loop
+alive for up to two minutes after a quick answer. Cleared now.
+
+**The shell policy did not know other languages.** `node server.js`,
+`python3 main.py`, `pytest`, `cargo run`, `go test`, `make`, `npx vite`,
+`git init` all fell to *"approval: this command is not one the policy
+recognises"* — so every run of a Python game was a `[y/N]`, and with no
+terminal it was a refusal. They run now, like `npm run dev` always has; inline
+code (`node -e`, `python3 -c`) is still asked. Project generators
+(`npm create`, `npx create-*`) and installs beyond npm (`pip`, `uv`, `cargo
+add`, `go get`) are asked with a reason that says what they are. Sending data
+out is still refused whatever it is chained to.
+
+**No plan.** `update_plan` keeps a checklist (each step pending / in_progress
+/ done, at most one in progress, a call replaces the whole list), emits
+`build:plan`, and the terminal prints it as `✓ ▸ ·` — the window gets it
+through the same line frames.
+
+**`web_fetch` did not work on this surface.** It read pages through the
+sandbox's Chromium, so it was excluded locally — while the shell policy's
+refusal of `curl https://…` told the model to use it. On the user's machine it
+now reads over HTTPS through `secureMcpFetch`, which checks the resolved
+address at connect time, and a redirect to a private or loopback address is not
+followed. HTML becomes text without a DOM (script, style, nav, comments
+dropped).
+
+**The prompt told the model not to run servers, and `shell`'s description
+talked about a preview that does not exist here.** `LOCAL_TOOL_DESCRIPTIONS`
+replaces `shell`'s wording for the local agent; the prompt has a "BUILDING
+SOMETHING NEW" section — any toolchain the machine has, official generators,
+small running steps, `start_process` plus `curl` to check, a test script for
+logic, and telling the person how to run it.
+
+**What is still not done.** No browser look at a page on this machine
+(`look_at_page` needs Playwright, which is not a dependency). Project checks
+still read only `package.json` scripts, so a Python project's `pytest` is not
+run by Lampcode at the end of a turn. Windows has no `bash` — the next item.
+No real-model run of an app-from-nothing yet.
+
+Proof: `scripts/local-pipeline.test.ts` (101 checks, real processes and a real
+HTTP server), `npm test` 8,177 / 0, typecheck, build, `e2e:cli` 72/72.
