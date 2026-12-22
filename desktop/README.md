@@ -152,10 +152,35 @@ manifest it happened to land on; the staged one was named `lampcode-engine`. The
 and the name was wrong. `scripts/desktop-packaging.test.ts` now pins both halves, so renaming
 either one goes red.
 
-### What is still untested here
+### On real Windows and macOS machines — `.github/workflows/desktop-release.yml`
 
-**macOS and Windows targets have never been built**, because this is a Linux container with no
-such machine. The configuration for them exists and is asserted; the artifacts are not.
+Each installer is built on GitHub's own runner for its platform, on every push that touches the
+window, its packaging, the end-to-end runs or the engine, and by hand. The artifacts are uploaded
+for 14 days; nothing is published. After the upload, each job proves what it built, on that
+machine:
+
+```bash
+node scripts/check-packaged.mjs   # in desktop/, after npm run package:*
+```
+
+runs the engine INSIDE the unpacked app with the app's own Electron as node — its esbuild binary,
+`--version`, `doctor`, and the `ready` frame of `host`, which is what the window talks to. Then
+the terminal end-to-end run (`scripts/e2e/cli-e2e.mjs`, free mock model) runs twice, on the
+checkout's `dist/` and through the packaged engine (`LAMPCODE_E2E_EXEC` + `LAMPCODE_E2E_BIN`),
+and the window's smoke runs with a real display.
+
+The first real runs found four things nothing on Linux could:
+
+* the workflow had never run at all — a job-level `if` read `matrix`, which GitHub rejects;
+* `npm run build` failed on Windows, because the root lockfile held rollup's Linux binaries only;
+* the Windows stage could not start `npm.cmd` without a shell;
+* `doctor` on Windows reported npm and npx as **not installed**, so every Windows build was
+  refused before it began.
+
+**The Mac app is ad-hoc signed** (`"identity": "-"`, `hardenedRuntime: false`). Unsigned, Apple
+silicon refuses a downloaded app as "damaged", with no override. Ad-hoc is not an identity: macOS
+says it cannot verify the developer, and the user opens it from System Settings → Privacy &
+Security → Open Anyway. Two Mac jobs, because esbuild's binary is per cpu: `macos-latest` (Apple silicon) and `macos-15-intel`.
 
 The packager's own tree carries **11 moderate npm advisories** (0 high, 0 critical after
 overriding `tar` to 8.x and `minimatch` to 11.x — both verified by re-running the package).
@@ -164,6 +189,6 @@ production tree is clean. `glob` is deliberately left alone — the patched line
 `@electron/asar` uses the glob@7 API, so forcing it would break the packager to silence an
 advisory in a tool that never reaches a user.
 
-**There is no code signing and no notarisation.** An unsigned `.dmg` is refused by Gatekeeper and
-an unsigned `.exe` warns through SmartScreen, so a real release needs an Apple Developer ID and a
+**There is no code signing with a certificate and no notarisation.** An ad-hoc `.dmg` needs Open
+Anyway and an unsigned `.exe` warns through SmartScreen, so a real release needs an Apple Developer ID and a
 Windows certificate. Neither exists, and neither is a thing a container can supply.

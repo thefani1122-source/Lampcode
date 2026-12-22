@@ -53,7 +53,7 @@
 # repackaging breaks the signature Electron's own binary arrived with. Ad-hoc
 # is not identity: it gets "Apple could not verify", which the user can
 # override in System Settings → Privacy & Security. macos-latest is arm64, so
-# the dmg is for Apple silicon only; an Intel build needs an Intel runner.
+# so the dmg it makes is for Apple silicon; the macos-15-intel job makes the Intel one.
 #
 # It also does not publish a release or touch npm. It uploads artifacts and
 # stops. Deciding what to publish, and under which name (`lampcode` on npm
@@ -101,10 +101,19 @@ jobs:
             os: ubuntu-latest
             script: package:linux
             key: linux
-          - label: macOS (dmg)
+          - label: macOS, Apple silicon (dmg)
             os: macos-latest
             script: package:mac
             key: mac
+          # Intel Macs need their own build (esbuild's binary is per cpu), and
+          # GitHub queues arm64 macOS jobs under capacity limits — twice on
+          # 2026-12-22 one waited 15 minutes and was dropped unrun ("not
+          # acquired by Runner … even after multiple attempts"). So the Intel
+          # runner is also the Mac proof that does not depend on that queue.
+          - label: macOS, Intel (dmg)
+            os: macos-15-intel
+            script: package:mac
+            key: mac-intel
           - label: Windows (nsis exe)
             os: windows-latest
             script: package:win

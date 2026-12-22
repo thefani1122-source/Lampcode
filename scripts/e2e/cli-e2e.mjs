@@ -266,8 +266,17 @@ ok("the turn finishes and exits 0", t4.code === 0, `exit ${t4.code}\n${t4.out.sl
 ok("Lampcode ran the project's declared check", t4.out.includes("Checking your project with its own checks: npm test"), t4.out.slice(-3000));
 ok("it failed first, and the terminal says so", /✗ npm test failed \(exit 1/.test(t4.out));
 const nudged = t4.requests.find((r) => r.body.includes("do not agree"));
+// What the check said, for the failure detail: a red here on another OS is
+// otherwise one sentence with nothing to act on (bite 32).
+const t4Checks = (() => {
+  const dir = join(checkedProject, ".lampcode", "sessions");
+  if (!existsSync(dir)) return "no records";
+  return readdirSync(dir).filter((f) => f.endsWith(".json"))
+    .map((f) => JSON.stringify(JSON.parse(readFileSync(join(dir, f), "utf8")).buildOutcome?.projectChecks ?? null)).join("\n");
+})();
 ok("the model was handed the failure with the check's own output",
-  nudged !== undefined && nudged.body.includes(CHECK_FAILURE_TEXT) && nudged.body.includes("npm test"));
+  nudged !== undefined && nudged.body.includes(CHECK_FAILURE_TEXT) && nudged.body.includes("npm test"),
+  `checks: ${t4Checks.slice(0, 1500)}\nterminal: ${t4.out.slice(-1500)}`);
 ok("after the model's fix it passed", /✓ npm test passed/.test(t4.out));
 ok("and the closing line says the change is verified", t4.out.includes("Verified: the project's own checks pass."));
 ok("the check's fix is on disk", existsSync(join(checkedProject, "fixed.txt")));

@@ -354,10 +354,10 @@ if (existsSync(releaseWorkflowPath)) {
   // Read as PAIRS, from the matrix entries, so a wrong pairing is what fails —
   // not the mere presence of the words "macos-latest" and "package:mac"
   // somewhere in a 150-line file, which a comment would satisfy (bite 27).
-  const pairs = [...wf.matchAll(/os:\s*([a-z-]+)\s*\n\s*script:\s*(package:[a-z]+)/g)]
+  const pairs = [...wf.matchAll(/os:\s*([a-z0-9-]+)\s*\n\s*script:\s*(package:[a-z]+)/g)]
     .map((m) => `${m[1]}=${m[2]}`);
-  ok("the matrix declares three os/script pairs", pairs.length === 3, pairs.join(" "));
-  for (const expected of ["ubuntu-latest=package:linux", "macos-latest=package:mac", "windows-latest=package:win"]) {
+  ok("the matrix declares an os/script pair per installer, Intel Macs included", pairs.length === 4, pairs.join(" "));
+  for (const expected of ["ubuntu-latest=package:linux", "macos-latest=package:mac", "macos-15-intel=package:mac", "windows-latest=package:win"]) {
     const [os, script] = expected.split("=");
     ok(`the workflow builds ${script} on ${os}`, pairs.includes(expected), pairs.join(" "));
   }
