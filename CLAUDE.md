@@ -1445,6 +1445,23 @@ possibly stale. A damaged file is reported and never overwritten; `/undo`
 forgets the reversed turn's findings; `/memory` and `/forget` in the session.
 `src/agents/project-memory.ts`; HISTORY, "phase 2, M6".
 
+**Running, seeing and planning (2026-12-22, P1).** The local agent can build
+something from an empty folder in any toolchain the machine has, not only a
+Next.js template. `start_process` / `process_output` / `stop_process`
+(`src/agents/tools/processes.ts`) run servers and games in the background under
+the SAME shell policy and approval flow as `shell` (`askForCommandApproval`);
+at most four, output tail-bounded and redacted, still-running ones named at the
+end of every turn and stopped by a one-shot `lampcode build`. `update_plan`
+keeps a checklist the terminal prints. `shell` takes `timeout_seconds` (120 s
+default locally, cap 600) and a timeout is REPORTED as one. The local driver
+runs every command in its own process group: a deadline kills the group, and
+every live group is killed when Lampcode exits — detached groups would
+otherwise outlive it. `web_fetch` reads over HTTPS through `secureMcpFetch` on
+this surface. These tools are `LOCAL_ONLY_TOOLS`, offered to `local_agent`
+alone, and `LOCAL_TOOL_DESCRIPTIONS` replaces `shell`'s web wording there.
+Not done: no browser look at a page on this machine, and the end-of-turn
+project checks read only `package.json`. HISTORY, "P1, the local build pipeline".
+
 **The package ships `dist` and nothing else.** `npm pack --dry-run` before the
 `files` field: **551 files, 3.1 MB** — all of `src/`, `scripts/`, the skills,
 `.env.example`, and `HISTORY.md` at 597.9 kB. After: **20 files, 988 kB**.
@@ -1700,7 +1717,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 8,073 cases across 187 suites, costs nothing, needs no credentials
+npm test             # 8,177 cases across 178 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

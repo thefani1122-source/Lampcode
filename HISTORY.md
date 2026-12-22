@@ -11847,3 +11847,21 @@ No real-model run of an app-from-nothing yet.
 
 Proof: `scripts/local-pipeline.test.ts` (101 checks, real processes and a real
 HTTP server), `npm test` 8,177 / 0, typecheck, build, `e2e:cli` 72/72.
+
+**The real-model proof (gpt-6-sol, $0.16, 12 rounds, one turn).** An empty
+folder and one prompt: a browser Snake game, plain HTML/CSS/JS, rules in their
+own module with `node --test` tests, served and checked before finishing. The
+model kept a three-step plan the terminal printed as it changed, checked the
+toolchain, wrote seven files, ran `npm test` and `node --check`, started
+`npm start` with `start_process`, curled the page and every asset for a 200,
+read the process's output, and marked the plan done only after that. Lampcode
+then ran `npm test` itself (6/6) and recorded `success`; the turn's hint named
+the server still running at `http://localhost:3000`, and the one-shot build
+stopped it on exit. Checked independently afterwards: `npm test` 6/6, all four
+files served 200 with the right types, and in Chromium the page loads with
+**zero** console errors, the Start button starts the game and the snake runs
+into the wall. The model's own check of the page was status codes only — it
+cannot see a page on this machine yet, which is the gap named above.
+
+The suite-count line in CLAUDE.md said 187; counting `tsx scripts/` entries in
+the chain gives 177 before this work and 178 after, so it now says 178.
