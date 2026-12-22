@@ -1256,19 +1256,6 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
 ];
 
 /**
- * Self-authored tools, behind SELF_TOOLS_ENABLED.
- *
- * Three tools, and the descriptions are kept deliberately short because every
- * one of them is sent on every request of every build where the flag is on.
- * The long version of each decision is in docs/self-evolving-tools.md; what
- * belongs here is only what the model needs in order to choose correctly.
- *
- * `search_tools` comes FIRST on purpose. The order a model reads definitions
- * in is not a guarantee, but the wording can be: every description points back
- * to searching before writing, because the failure mode of this whole feature
- * is a catalogue that fills up with six slightly different spreadsheet parsers.
- */
-/**
  * Tools that exist only when working in the user's own folder (the terminal
  * and the window), added 2026-12-22. Offered by the dispatcher to `local_agent`
  * alone; each handler also refuses anywhere else.
@@ -1339,6 +1326,19 @@ export const LOCAL_ONLY_TOOLS: ToolDefinition[] = [
   },
 ];
 
+/**
+ * Self-authored tools, behind SELF_TOOLS_ENABLED.
+ *
+ * Three tools, and the descriptions are kept deliberately short because every
+ * one of them is sent on every request of every build where the flag is on.
+ * The long version of each decision is in docs/self-evolving-tools.md; what
+ * belongs here is only what the model needs in order to choose correctly.
+ *
+ * `search_tools` comes FIRST on purpose. The order a model reads definitions
+ * in is not a guarantee, but the wording can be: every description points back
+ * to searching before writing, because the failure mode of this whole feature
+ * is a catalogue that fills up with six slightly different spreadsheet parsers.
+ */
 export const SELF_AUTHORED_TOOLS: ToolDefinition[] = [
   {
     name: "search_tools",

@@ -272,13 +272,24 @@ export interface ToolRunOutcome {
    * telling a person the wrong reason is worse than telling them none.
    */
   notRunReason?: NotRunReason;
+  /** The specific cause behind `notRunReason`, in words, when there is one. */
+  notRunDetail?: string;
+  /**
+   * The run was on the user's own machine (the terminal and the window), where
+   * nothing limits a program's network. `networkEnforced` is then always
+   * false, and that is the truth, not a fault — so it is worded as a fact of
+   * the place rather than as a limit that failed to apply.
+   */
+  onMachine?: boolean;
 }
 
 export type NotRunReason =
   | "no-sandbox"
   | "materialise-failed"
   | "path-refused"
-  | "network-refused";
+  | "network-refused"
+  /** On a machine: the interpreter for the tool's runtime is not installed. */
+  | "interpreter-missing";
 
 /**
  * What the model is told after a run.
@@ -306,7 +317,11 @@ export function formatToolRun(
       case "path-refused":
         return `${manifest.slug} did NOT run: it asked to write outside its own folder. Nothing was written.`;
       case "materialise-failed":
-        return `${manifest.slug} did NOT run: its files could not be written into the sandbox. Nothing was changed.`;
+        return outcome.onMachine
+          ? `${manifest.slug} did NOT run: its files could not be put in a temporary folder on this machine${outcome.notRunDetail ? ` (${outcome.notRunDetail})` : ""}. Nothing was changed.`
+          : `${manifest.slug} did NOT run: its files could not be written into the sandbox. Nothing was changed.`;
+      case "interpreter-missing":
+        return `${manifest.slug} did NOT run: ${outcome.notRunDetail ?? `its ${manifest.runtime} interpreter is not installed on this machine`}. Nothing was changed.`;
       case "no-sandbox":
       default:
         return "The sandbox was not available, so the tool did not run. Nothing was changed.";
@@ -321,7 +336,19 @@ export function formatToolRun(
     lines.push(`${what}: exit ${outcome.exitCode ?? "unknown"}`);
   }
 
-  if (!outcome.networkEnforced) {
+  if (outcome.onMachine) {
+    // Nothing on a user's machine limits a program's network, so nothing here
+    // may read as though something did. What is true: what the code was
+    // checked against, and that a self-test is given no credentials.
+    const hosts = manifest.capabilities.network;
+    lines.push(
+      mode === "test"
+        ? "Ran on the user's machine with no credentials. Lampcode cannot limit a program's internet here, so a pass shows the tool works on the input its test carries — not that any live call works. Say that when reporting it."
+        : hosts.length === 0
+          ? "Ran on the user's machine. Its code was checked and declares no internet use; Lampcode cannot enforce that here."
+          : `Ran on the user's machine. Its code was checked to reach ${hosts.join(", ")}; Lampcode cannot limit its internet here, and the user was told so before approving.`,
+    );
+  } else if (!outcome.networkEnforced) {
     lines.push(
       "WARNING: the sandbox's outbound network could not be set for this run, so the limit this tool " +
       "was approved under was NOT in force. Treat the result as unverified and say so — do not report " +

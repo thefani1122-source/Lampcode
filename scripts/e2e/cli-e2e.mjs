@@ -28,12 +28,12 @@
  * printed, because a summary line is not evidence.
  */
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  BUILD_REPLY, CHECK_FAILURE_TEXT, FINDING_TEXT, INSTALL_COMMAND, INSTALL_REPLY, MCP_ABSENT_REPLY, MCP_PROMPT, MCP_REPLY, NOTE_PROMPT,
+  BUILD_REPLY, CHECK_FAILURE_TEXT, FINDING_TEXT, INSTALL_COMMAND, INSTALL_REPLY, MCP_ABSENT_REPLY, MCP_PROMPT, MCP_REPLY, NOTE_PROMPT, TOOL_ABSENT_REPLY, TOOL_AGAIN_PROMPT, TOOL_PROMPT, TOOL_REPLY,
   QUERY_REPLY, RECALL_PROMPT, startMockModel,
 } from "./mock-model.mjs";
 
@@ -156,6 +156,18 @@ const mApprove = await run(["mcp", "approve", "notes", "--dir", mcpProject], mcp
 const mList2 = await run(["mcp", "--dir", mcpProject], mcpEnv);
 const m2 = await run(["build", MCP_PROMPT, "--dir", mcpProject, "--yes"], mcpEnv);
 const notesCalls = existsSync(notesLog) ? readFileSync(notesLog, "utf8") : "";
+// P3: a tool written and kept in one turn, found and run again in the next —
+// two separate processes, so the second can only know it from the disk.
+const toolHome = mkdtempSync(join(tmpdir(), "lampcode-e2e-toolhome-"));
+const toolProject = mkdtempSync(join(tmpdir(), "lampcode-e2e-tool-"));
+mkdirSync(join(toolProject, "src"), { recursive: true });
+writeFileSync(join(toolProject, "src", "a.js"), "a\nb\n");
+writeFileSync(join(toolProject, "src", "b.js"), "c\nd\ne\n");
+const toolEnv = { ...env, HOME: toolHome };
+const st1 = await run(["build", TOOL_PROMPT, "--dir", toolProject], toolEnv);
+const st2 = await run(["build", TOOL_AGAIN_PROMPT, "--dir", toolProject], toolEnv);
+const stOff = await run(["build", TOOL_PROMPT, "--dir", toolProject], { ...toolEnv, SELF_TOOLS_ENABLED: "false" });
+const toolRecord = join(toolHome, ".lampcode", "tools", "count-lines", "record.json");
 await mock.close();
 
 // ── asserted: what phase 1 fixed ──────────────────────────────────────────
@@ -326,6 +338,17 @@ ok("the server process was stopped when the turn ended", (() => {
   const pids = [...notesCalls.matchAll(/start pid=(\d+)/g)].map((m) => Number(m[1]));
   return pids.length > 0 && pids.every((p) => { try { process.kill(p, 0); return false; } catch { return true; } });
 })(), notesCalls);
+
+console.log("── self-authored tools on this machine (P3) ──");
+ok("a tool the model wrote is tested, saved and run in one turn",
+  st1.code === 0 && st1.out.includes(TOOL_REPLY) && /self-test ok/.test(st1.out) && /Saved count-lines at revision 1/.test(st1.out) && /lines=5/.test(st1.out),
+  st1.out.slice(-900));
+ok("it is kept in ~/.lampcode/tools, outside the project", existsSync(toolRecord) && !existsSync(join(toolProject, "count-lines")));
+ok("the next turn — a new process — finds it with search_tools and runs it",
+  st2.code === 0 && /count-lines \(r1\)/.test(st2.out) && /lines=5/.test(st2.out), st2.out.slice(-900));
+ok("the run says the network was not limited here, never that it was denied",
+  /Lampcode cannot enforce that here/.test(st2.out) && !/Outbound network was denied/.test(st1.out + st2.out), st2.out.slice(-900));
+ok("SELF_TOOLS_ENABLED=false takes the tools away", stOff.code === 0 && stOff.out.includes(TOOL_ABSENT_REPLY), stOff.out.slice(-400));
 
 // ── reported, not asserted: what phase 2 has not fixed yet ────────────────
 const dbAttempts = logBodies.match(/DATABASE_URL is not set/g)?.length ?? 0;

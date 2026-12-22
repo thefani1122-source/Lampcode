@@ -78,7 +78,7 @@ import type { Exchange } from "../verify/http-shape.js";
 import type { JourneyReport, JourneyStep } from "../verify/journey.js";
 import type { Checkpoint } from "../verify/checkpoints.js";
 import { WORKSPACE_BASE } from "../server/workspace-base.js";
-import { LOCAL_AGENT_TOOLS, LOCAL_TOOL_DESCRIPTIONS, notOfferedLocally } from "./local-agent-tools.js";
+import { LOCAL_TOOL_DESCRIPTIONS, locallyAllowed, notOfferedLocally } from "./local-agent-tools.js";
 
 // Workspace root: one directory per project.
 //
@@ -947,10 +947,13 @@ export class AgentDispatcher {
       // user's own folder (local-agent-tools.ts has why each is in or out).
       // The local list also carries the tools that exist only there, and the
       // local wording for a tool whose web description would be false here.
+      // Self-authored tools are added for the local agent whatever the web's
+      // flag says — on by default on the user's machine — and `locallyAllowed`
+      // decides, so the off switch and the allow-list are one test.
       const nativeDefs =
         agentType === "local_agent"
-          ? [...allNativeDefs, ...LOCAL_ONLY_TOOLS]
-              .filter((d) => LOCAL_AGENT_TOOLS.has(d.name))
+          ? [...allNativeDefs, ...LOCAL_ONLY_TOOLS, ...(options.queryMode ? [] : SELF_AUTHORED_TOOLS.filter((d) => !allNativeDefs.some((n) => n.name === d.name)))]
+              .filter((d) => locallyAllowed(d.name))
               .map((d) => (LOCAL_TOOL_DESCRIPTIONS[d.name] ? { ...d, description: LOCAL_TOOL_DESCRIPTIONS[d.name]! } : d))
           : allNativeDefs;
       const mcpDefs = options.queryMode ? readToolDefs : [...writeProxyDefs, ...readToolDefs];
@@ -1378,7 +1381,7 @@ export class AgentDispatcher {
         // classifier built, and executeTool takes it through the same read path
         // or approval gate as on the web.
         const offeredMcp = readMcpRegistry.has(tc.name) || writeProxyRegistry.has(tc.name);
-        const result = agentType === "local_agent" && !LOCAL_AGENT_TOOLS.has(tc.name) && !offeredMcp
+        const result = agentType === "local_agent" && !locallyAllowed(tc.name) && !offeredMcp
           ? notOfferedLocally(tc.name)
           : await executeTool(tc.name, tc.arguments, {
           contextFiles,

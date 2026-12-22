@@ -32,6 +32,41 @@ export const RECALL_PROMPT = "RECALL-THIS: what do you know already?";
 export const MCP_PROMPT = "MCP-READ: what does note 5 say?";
 export const MCP_REPLY = "The notes server said:";
 export const MCP_ABSENT_REPLY = "No notes tool was offered to me.";
+// P3: a tool the model writes, tests and keeps, then finds again next turn.
+export const TOOL_PROMPT = "SELF-TOOL: write a tool that counts lines in src, then run it.";
+export const TOOL_AGAIN_PROMPT = "SELF-TOOL-AGAIN: count the lines in src again.";
+export const TOOL_REPLY = "The counting tool said:";
+export const TOOL_ABSENT_REPLY = "No tool-writing tool was offered to me.";
+const COUNT_MANIFEST = {
+  slug: "count-lines",
+  name: "Count lines",
+  description: "count the non-empty lines of the js files in a folder",
+  runtime: "node",
+  inputs: { dir: "path" },
+  outputs: { summary: "string" },
+  capabilities: { network: [], secrets: [], writes: "scratch" },
+};
+const COUNT_RUN = [
+  'import { readFileSync, readdirSync } from "node:fs";',
+  'import { join } from "node:path";',
+  "export function count(dir: string): number {",
+  "  let n = 0;",
+  '  for (const f of readdirSync(dir)) if (f.endsWith(".js")) n += readFileSync(join(dir, f), "utf8").split("\\n").filter((l) => l !== "").length;',
+  "  return n;",
+  "}",
+  'if (process.argv[1]?.endsWith("run.ts")) {',
+  '  const { dir } = JSON.parse(readFileSync("scratch/input.json", "utf8")) as { dir: string };',
+  '  console.log("lines=" + count(dir));',
+  "}",
+].join("\n");
+const COUNT_TEST = [
+  'import { mkdirSync, writeFileSync } from "node:fs";',
+  'import { count } from "./run.ts";',
+  'mkdirSync("scratch/fx", { recursive: true });',
+  'writeFileSync("scratch/fx/a.js", "1\\n2\\n3\\n");',
+  "if (count(\"scratch/fx\") !== 3) process.exit(1);",
+  'console.log("self-test ok");',
+].join("\n");
 export const FINDING_TEXT = "The config loader lives in src/config.js and reads PORT from the environment.";
 export const NOTE_REPLY = "The config comes from src/config.js.";
 export const RECALL_REPLY = "I already knew where the config lives.";
@@ -102,6 +137,22 @@ function reply(j, requests) {
     }
     const last = [...msgs].reverse().find((m) => m.role === "tool");
     return { content: `${MCP_REPLY} ${text(last)}` };
+  }
+  for (const [prompt, again] of [[TOOL_PROMPT, false], [TOOL_AGAIN_PROMPT, true]]) {
+    if (toolNames.length === 0 || !firstUser.includes(`USER MESSAGE:\n${prompt}`)) continue;
+    if (!toolNames.includes("author_tool")) return { content: TOOL_ABSENT_REPLY };
+    const call = (name, args) => ({
+      tool_calls: [{ index: 0, id: `call_${name}_${toolResults}`, type: "function", function: { name, arguments: JSON.stringify(args) } }],
+      finish: "tool_calls",
+    });
+    if (toolResults === 0) {
+      return again
+        ? call("search_tools", { query: "count lines" })
+        : call("author_tool", { manifest: JSON.stringify(COUNT_MANIFEST), code: COUNT_RUN, test: COUNT_TEST });
+    }
+    if (toolResults === 1) return call("run_tool", { slug: "count-lines", args: { dir: "src" } });
+    const results = msgs.filter((m) => m.role === "tool").map(text).join("\n---\n");
+    return { content: `${TOOL_REPLY}\n${results}` };
   }
   if (toolNames.includes("write_files") && all.includes("CHECKED")) {
     // Only straight after the nudge: once the fix's tool result is back, the

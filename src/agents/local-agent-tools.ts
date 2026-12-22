@@ -46,7 +46,38 @@ export const LOCAL_AGENT_TOOLS: ReadonlySet<string> = new Set([
   "process_output",
   "stop_process",
   "update_plan",
+  // Tools the model writes, tests and keeps for later (P3, 2026-12-22). Saved
+  // in ~/.lampcode/tools and run as programs on this machine — see
+  // src/cli/local-self-tools.ts for what is and is not enforced there. On by
+  // default here; SELF_TOOLS_ENABLED=false turns them off (localSelfToolsEnabled).
+  "search_tools",
+  "author_tool",
+  "run_tool",
 ]);
+
+/** The three self-authored tool names, which the off switch removes together. */
+export const SELF_TOOL_NAMES: ReadonlySet<string> = new Set(["search_tools", "author_tool", "run_tool"]);
+
+/**
+ * Whether the terminal's agent is offered its self-authored tools.
+ *
+ * ON unless the variable says off. On the web SELF_TOOLS_ENABLED defaults to
+ * off because a tool costs a sandbox and model turns on a shared platform; on
+ * the user's own machine the catalogue is theirs and costs nothing to keep. But
+ * a user who has set SELF_TOOLS_ENABLED=false said what they want, and that
+ * is honoured here too. Read raw, because the config schema folds an absent
+ * value and "false" into the same boolean.
+ */
+export function localSelfToolsEnabled(raw: string | undefined): boolean {
+  const v = (raw ?? "").trim().toLowerCase();
+  return !(v === "false" || v === "0" || v === "off" || v === "no");
+}
+
+/** Whether a local_agent call to this tool is allowed at all in this process. */
+export function locallyAllowed(name: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!LOCAL_AGENT_TOOLS.has(name)) return false;
+  return !SELF_TOOL_NAMES.has(name) || localSelfToolsEnabled(env["SELF_TOOLS_ENABLED"]);
+}
 
 /**
  * Descriptions that replace the web sandbox's wording for a tool that exists
@@ -55,6 +86,15 @@ export const LOCAL_AGENT_TOOLS: ReadonlySet<string> = new Set([
  * `read_logs` — and every one of those is false in the user's folder.
  */
 export const LOCAL_TOOL_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  author_tool:
+    "Write a small tool you will want again — a script that maps, counts or traces something in a codebase that grep and read_file cannot answer in one pass, or a small client for an API — test it, and keep it for this user's later sessions in any folder. " +
+    "Call search_tools FIRST, every time: a second tool for a job one already does makes the catalogue useless. Not for one-off work: use shell for that. " +
+    "Declare what it touches: `capabilities.network` exact hosts ([] for none), `capabilities.secrets` credential NAMES (never values; never Lampcode's own settings), `capabilities.writes` \"scratch\" or \"none\". " +
+    "It runs on the user's computer, on Node's own TypeScript support (run.ts: erasable syntax only — no enum or namespace — Node built-ins only, and an import of the other file spells its extension, './run.ts') or python3 (run.py, standard library only). It reads scratch/input.json and prints a short summary; more than that goes in scratch/output.json. " +
+    "Its self-test (test.ts / test.py) builds its own fixture, takes no arguments, gets no credentials, and must exit 0 — a failing test means nothing is saved. Starting other processes and reading the whole environment are refused.",
+  run_tool:
+    "Run a tool saved with author_tool, by slug, on the user's computer. Pass its declared inputs in `args`; a `path` input is a path inside the project. " +
+    "A tool that declares internet hosts or credentials asks the user first, every run. You get its exit code, what it printed and scratch/output.json.",
   shell:
     "Run a command in the user's own project folder, on their machine, and get its own unsummarised output and exit code. " +
     "This is how you find out what is true: run the project's tests, type check, linter and build (read package.json scripts, pyproject.toml, Makefile, Cargo.toml or go.mod first), run a script, inspect the toolchain (`node -v`, `python3 --version`). " +
@@ -68,6 +108,6 @@ export const LOCAL_TOOL_DESCRIPTIONS: Readonly<Record<string, string>> = {
 export function notOfferedLocally(name: string): string {
   return (
     `"${name}" is not available when working in the user's own folder. ` +
-    `Use only the tools offered: ${[...LOCAL_AGENT_TOOLS].join(", ")}.`
+    `Use only the tools offered: ${[...LOCAL_AGENT_TOOLS].filter((n) => locallyAllowed(n)).join(", ")}.`
   );
 }

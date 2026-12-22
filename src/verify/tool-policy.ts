@@ -264,11 +264,16 @@ export function screenToolCode(
  * from a pattern scan over code the model wrote itself is the single easiest
  * thing in this whole design to mistake for a clean bill of health.
  */
-export function formatToolScreen(report: ScreenReport): string {
+export function formatToolScreen(report: ScreenReport, where: "sandbox" | "machine" = "sandbox"): string {
+  // What "actually holds" differs by place, and naming a sandbox and a host
+  // allowlist on the user's own machine would be naming two things that are
+  // not there.
+  const holds = where === "machine"
+    ? "What actually holds on this computer is the environment (only the keys it names), the timeout and the output redaction — not its internet or its file writes."
+    : "What actually holds is the sandbox, the empty environment, the host allowlist, the timeout and the output redaction.";
   const limit =
     "LIMIT: this is a pattern scan over the tool's own source, not proof of anything. It catches a tool " +
-    "whose code contradicts its manifest; it cannot catch code written to get past it. What actually holds " +
-    "is the sandbox, the empty environment, the host allowlist, the timeout and the output redaction.";
+    `whose code contradicts its manifest; it cannot catch code written to get past it. ${holds}`;
 
   if (report.scanned === 0) {
     return `TOOL CODE SCREEN: no source was read, so nothing was checked.\n${limit}`;
@@ -300,15 +305,28 @@ export function screenRefuses(report: ScreenReport): boolean {
  * stated in every card including the quiet ones — a card that mentions access
  * only when there is some teaches the user that silence means nothing to see.
  */
-export function formatToolCard(manifest: ToolManifest, selfTestPassed: boolean): string {
+export function formatToolCard(
+  manifest: ToolManifest,
+  selfTestPassed: boolean,
+  where: "sandbox" | "machine" = "sandbox",
+): string {
   const hosts = manifest.capabilities.network;
   const secrets = manifest.capabilities.secrets;
-  return [
+  const lines = [
     `${manifest.name}`,
     manifest.description,
     `Internet: ${hosts.length === 0 ? "no" : hosts.join(", ")}`,
     `Your keys: ${secrets.length === 0 ? "none" : secrets.join(", ")}`,
     `Can write: ${manifest.capabilities.writes === "none" ? "nothing" : "only its own scratch folder"}`,
     `Self-test: ${selfTestPassed ? "passed" : "did NOT pass"}`,
-  ].join("\n");
+  ];
+  // On the user's own machine the first and third lines are what the code was
+  // CHECKED against, not limits anything enforces — and the card is what the
+  // user approves, so it says so rather than letting "Internet: no" stand.
+  if (where === "machine") {
+    lines.push(
+      "Runs on this computer. Lampcode checked its code against the lines above but cannot enforce internet or file limits here; it gets only the keys named.",
+    );
+  }
+  return lines.join("\n");
 }

@@ -353,7 +353,7 @@ try {
     localShell !== "" && !/preview|5173|read_logs/.test(localShell) && /start_process/.test(localShell) && /timeout_seconds/.test(localShell));
   const dispatcher = stripComments(readFileSync("src/agents/dispatcher.ts", "utf8"));
   ok("the dispatcher swaps in the local descriptions for the local agent only",
-    /agentType === "local_agent"[\s\S]{0,200}LOCAL_TOOL_DESCRIPTIONS\[d\.name\]/.test(dispatcher));
+    /agentType === "local_agent"[\s\S]{0,400}LOCAL_TOOL_DESCRIPTIONS\[d\.name\]/.test(dispatcher));
   const prompt = readFileSync("src/agents/prompt-builder.ts", "utf8");
   const localStart = prompt.indexOf("local_agent: `");
   const local = prompt.slice(localStart, prompt.indexOf("No markdown tables or # headings.`", localStart));

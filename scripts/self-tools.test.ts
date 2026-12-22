@@ -513,7 +513,11 @@ const parsed = (over: Record<string, unknown> = {}): ToolManifest => {
   // path, so no branch — queryMode or a new one — can reach them unguarded.
   const dispUses = disp.split("\n").filter((l) => l.includes("SELF_AUTHORED_TOOLS") && !/^\s*SELF_AUTHORED_TOOLS,$/.test(l));
   ok("a code review is never offered a tool-authoring tool",
-     dispUses.length > 0 && dispUses.every((l) => l.includes("agenticBuild && config.SELF_TOOLS_ENABLED ? SELF_AUTHORED_TOOLS")),
+     // Since P3 (2026-12-22) the local agent is offered them on the user's
+     // machine without the web's flag — but never in queryMode either.
+     dispUses.length > 0 && dispUses.every((l) =>
+       l.includes("agenticBuild && config.SELF_TOOLS_ENABLED ? SELF_AUTHORED_TOOLS") ||
+       l.includes("options.queryMode ? [] : SELF_AUTHORED_TOOLS")),
      "a review that can write and run its own tools is not a review");
 
   const h = readFileSync("src/agents/tools/self-tools.ts", "utf-8");
@@ -587,7 +591,9 @@ const parsed = (over: Record<string, unknown> = {}): ToolManifest => {
 
   const wiring = readFileSync("src/agents/tools/self-tools.ts", "utf-8");
   ok("the unverified count is read from the outcome, not grepped out of the message",
-     /if \(!run\.networkEnforced\) ctx\.selfTools\.unverifiedRuns \+= 1/.test(wiring) &&
+     // A machine run never limits the network and says so in its own words,
+     // so it is not counted as an unverified sandbox run (P3).
+     /if \(!run\.networkEnforced && !run\.onMachine\) ctx\.selfTools\.unverifiedRuns \+= 1/.test(wiring) &&
      !/\/exit 0/.test(wiring),
      "a caller that greps its own prose breaks the moment the wording changes, and the wording is for a person");
   ok("a failed self-test is counted, so a build that tried and could not is not silent",

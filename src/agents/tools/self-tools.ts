@@ -32,6 +32,12 @@ import {
 } from "../tool-manifest.js";
 import { createPendingApproval, resolveApproval, APPROVAL_TIMEOUT_MS } from "../pending-approvals.js";
 import { buildReporter, requireReporter } from "../../websocket/build-reporter.js";
+import {
+  selfToolBackend,
+  type SavedSelfTool,
+  type SelfToolBackend,
+  type SelfToolRunResult,
+} from "../self-tool-backend.js";
 import { logger } from "../../server/logger.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
@@ -74,13 +80,9 @@ const MAX_SEARCH_RESULTS = 6;
 /** What comes back into the conversation from a run. The rest stays in the sandbox. */
 const MAX_RUN_OUTPUT_CHARS = 4_000;
 
-interface SavedTool {
+/** The database row's id rides along so an update targets the right row. */
+interface SavedTool extends SavedSelfTool {
   id: string;
-  slug: string;
-  manifest: ToolManifest;
-  files: Record<string, string>;
-  revision: number;
-  contentHash: string;
 }
 
 /** Read one of this user's own self-authored tools. Never anyone else's. */
@@ -161,6 +163,87 @@ async function resolveSecrets(projectId: string, names: readonly string[]): Prom
 }
 
 /**
+ * The web's backend: Postgres for the catalogue, the project's E2B sandbox for
+ * a run. This is what runs whenever nothing is installed through
+ * `setSelfToolBackend` — which on the server is always.
+ */
+const databaseBackend: SelfToolBackend = {
+  where: "sandbox",
+  load: (userId, slug) => loadSelfTool(userId, slug),
+  async list(userId) {
+    const rows = await db
+      .select({
+        slug: userSkills.slug,
+        name: userSkills.name,
+        description: userSkills.description,
+        revision: userSkills.revision,
+      })
+      .from(userSkills)
+      .where(and(
+        eq(userSkills.userId, userId),
+        eq(userSkills.source, SELF_TOOL_SOURCE),
+        eq(userSkills.enabled, true),
+      ))
+      .orderBy(desc(userSkills.updatedAt))
+      .limit(100)
+      .catch(() => null);
+    return rows;
+  },
+  async save(userId, manifest, files, hash, existing) {
+    const nextRevision = existing ? existing.revision + 1 : 1;
+    const summary = [
+      `# ${manifest.name}`,
+      "",
+      manifest.description,
+      "",
+      `Self-authored tool, revision ${nextRevision}. Run it with run_tool, never by hand.`,
+    ].join("\n");
+    const id = existing && "id" in existing ? (existing as SavedTool).id : null;
+    if (existing && id) {
+      await db.update(userSkills).set({
+        name: manifest.name,
+        description: manifest.description,
+        content: summary,
+        resources: files,
+        resourcePaths: requiredFiles(manifest.runtime),
+        contentHash: hash,
+        revision: nextRevision,
+        updatedAt: new Date(),
+      }).where(and(eq(userSkills.id, id), eq(userSkills.userId, userId)));
+    } else {
+      await db.insert(userSkills).values({
+        id: randomUUID(),
+        userId,
+        slug: manifest.slug,
+        name: manifest.name,
+        description: manifest.description,
+        content: summary,
+        resources: files,
+        resourcePaths: requiredFiles(manifest.runtime),
+        contentHash: hash,
+        source: SELF_TOOL_SOURCE,
+        enabled: true,
+      });
+    }
+    return nextRevision;
+  },
+  resolveSecrets,
+  async run({ projectId, manifest, files, plan }) {
+    const paths = materialisePaths(manifest);
+    const write: Record<string, string> = {
+      [paths.manifest]: files[MANIFEST_FILE] ?? "",
+      [paths.entry]: files[ENTRY_FILE[manifest.runtime]] ?? "",
+      [paths.test]: files[TEST_FILE[manifest.runtime]] ?? "",
+    };
+    return runSelfAuthoredTool(projectId, write, plan);
+  },
+};
+
+function backend(): SelfToolBackend {
+  return selfToolBackend() ?? databaseBackend;
+}
+
+/**
  * Ask the user, using the gate the MCP write proxies and `shell` already use.
  *
  * Duplicated from `shell.ts` on purpose rather than refactored out of it: that
@@ -172,7 +255,11 @@ async function askApproval(
   toolName: string,
   toolInput: Record<string, unknown>,
   tierNote: string,
+  where: "sandbox" | "machine",
 ): Promise<boolean> {
+  // Named for what it is: the terminal reads "use run_tool on this computer",
+  // never "on sandbox", which on the user's machine would be untrue.
+  const serverSlug = where === "machine" ? "this computer" : "sandbox";
   const sessionId = ctx.sessionId ?? "";
   const toolCallId = ctx.toolCallId ?? randomUUID();
   if (ctx.writeDenied?.value) return false;
@@ -182,7 +269,7 @@ async function askApproval(
   try {
     requireReporter("build:write_action_approval_required").emitToRoom(sessionId, "build:write_action_approval_required", {
       toolCallId,
-      serverSlug: "sandbox",
+      serverSlug,
       toolName,
       toolInput,
       timeoutMs: APPROVAL_TIMEOUT_MS,
@@ -211,7 +298,7 @@ async function askApproval(
     if (ctx.writeDenied) ctx.writeDenied.value = true;
     try {
       buildReporter()?.emitToRoom(sessionId, "build:write_action_denied", {
-        toolCallId, toolName, serverSlug: "sandbox", sessionId,
+        toolCallId, toolName, serverSlug, sessionId,
       });
     } catch { /* ws unavailable */ }
   }
@@ -236,20 +323,14 @@ async function materialiseAndRun(
   args: Record<string, unknown>,
   secrets: Record<string, string>,
   timeoutMs: number | undefined,
-): Promise<{ text: string; passed: boolean; networkEnforced: boolean; ran: boolean }> {
+): Promise<{ text: string; passed: boolean; networkEnforced: boolean; ran: boolean; onMachine: boolean }> {
+  const where = backend();
   const planned = planToolRun(manifest, mode, args, secrets, timeoutMs);
   // A plan that could not be built means nothing ran, so nothing is claimed:
   // `networkEnforced` stays false and `passed` stays false.
-  if (!planned.ok) return { text: `Error: ${planned.error}`, passed: false, networkEnforced: false, ran: false };
+  if (!planned.ok) return { text: `Error: ${planned.error}`, passed: false, networkEnforced: false, ran: false, onMachine: where.where === "machine" };
 
-  const paths = materialisePaths(manifest);
-  const write: Record<string, string> = {
-    [paths.manifest]: files[MANIFEST_FILE] ?? "",
-    [paths.entry]: files[ENTRY_FILE[manifest.runtime]] ?? "",
-    [paths.test]: files[TEST_FILE[manifest.runtime]] ?? "",
-  };
-
-  const outcome = await runSelfAuthoredTool(projectId, write, planned.plan);
+  const outcome: SelfToolRunResult = await where.run({ projectId, manifest, files, mode, plan: planned.plan });
 
   // Redacted on the way out even for a tool with no secrets: a tool's own
   // error message can carry whatever it read, and a tool result reaches the
@@ -259,6 +340,13 @@ async function materialiseAndRun(
   let body = red.text;
   if (body.length > MAX_RUN_OUTPUT_CHARS) {
     body = `${body.slice(0, MAX_RUN_OUTPUT_CHARS)}\n… cut here. A tool that needs to return more than this should write it to scratch/${OUTPUT_FILE} and report a summary.`;
+  }
+  if (outcome.scratchOutput !== undefined) {
+    // On a machine the run folder is removed afterwards, so the file's content
+    // is the only way the model ever sees it. Redacted like everything else.
+    const out = redactShellOutput(outcome.scratchOutput, outcome.secrets);
+    body += `\n\nscratch/${OUTPUT_FILE}:\n${out.text}`;
+    red.redacted += out.redacted;
   }
   if (red.redacted > 0) {
     body += `\n\n${red.redacted} secret value(s) were removed from this output.`;
@@ -271,6 +359,7 @@ async function materialiseAndRun(
     passed: outcome.ran && outcome.exitCode === 0 && !outcome.timedOut,
     networkEnforced: outcome.networkEnforced,
     ran: outcome.ran,
+    onMachine: outcome.onMachine === true,
   };
 }
 
@@ -290,6 +379,14 @@ export const authorToolHandler: ToolHandler = async (args, ctx) => {
   if (!parsed.ok) return `The manifest was not accepted: ${parsed.error}`;
   const manifest = parsed.manifest;
 
+  const store = backend();
+  // A surface may refuse a secret name outright — the terminal refuses
+  // Lampcode's own settings — and that is decided before anything is tested.
+  for (const name of manifest.capabilities.secrets) {
+    const refusal = store.refuseSecretName?.(name);
+    if (refusal) return `This tool was NOT written: ${refusal}`;
+  }
+
   const files = readFilesArg(args, manifest, manifestRaw);
   const set = checkFileSet(files, manifest.runtime);
   if (!set.ok) return `The tool is incomplete: ${set.error}`;
@@ -298,11 +395,16 @@ export const authorToolHandler: ToolHandler = async (args, ctx) => {
   if (screenRefuses(screen)) {
     return [
       `This tool was NOT written. Its code does something a tool may not do:`,
-      formatToolScreen(screen),
+      formatToolScreen(screen, store.where),
     ].join("\n");
   }
 
-  const existing = await loadSelfTool(ctx.userId, manifest.slug);
+  let existing: SavedSelfTool | null;
+  try {
+    existing = await store.load(ctx.userId, manifest.slug);
+  } catch (err) {
+    return `${manifest.slug} was NOT written: ${(err as Error).message}`;
+  }
   const hash = toolContentHash(files);
   if (existing && existing.contentHash === hash) {
     return `${manifest.slug} already exists at revision ${existing.revision} with exactly this content. Nothing was written. Call run_tool to use it.`;
@@ -322,47 +424,16 @@ export const authorToolHandler: ToolHandler = async (args, ctx) => {
     ].join("\n");
   }
 
-  const nextRevision = existing ? existing.revision + 1 : 1;
-  const summary = [
-    `# ${manifest.name}`,
-    "",
-    manifest.description,
-    "",
-    `Self-authored tool, revision ${nextRevision}. Run it with run_tool, never by hand.`,
-  ].join("\n");
-
+  let nextRevision: number;
   try {
-    if (existing) {
-      await db.update(userSkills).set({
-        name: manifest.name,
-        description: manifest.description,
-        content: summary,
-        resources: files,
-        resourcePaths: requiredFiles(manifest.runtime),
-        contentHash: hash,
-        revision: nextRevision,
-        updatedAt: new Date(),
-      }).where(and(eq(userSkills.id, existing.id), eq(userSkills.userId, ctx.userId)));
-    } else {
-      await db.insert(userSkills).values({
-        id: randomUUID(),
-        userId: ctx.userId,
-        slug: manifest.slug,
-        name: manifest.name,
-        description: manifest.description,
-        content: summary,
-        resources: files,
-        resourcePaths: requiredFiles(manifest.runtime),
-        contentHash: hash,
-        source: SELF_TOOL_SOURCE,
-        enabled: true,
-      });
-    }
+    nextRevision = await store.save(ctx.userId, manifest, files, hash, existing);
   } catch (err) {
     logger.error({ err, slug: manifest.slug }, "[self-tools] could not save a tool");
     return [
       `${manifest.slug} passed its self-test but could NOT be saved, so it will not be available in later builds.`,
-      "It is materialised in this sandbox, so this build can still use it via run_tool.",
+      store.where === "machine"
+        ? `The reason: ${(err as Error).message} run_tool cannot find it until it is saved — fix the cause and call author_tool again.`
+        : "It is materialised in this sandbox, so this build can still use it via run_tool.",
       "",
       result,
     ].join("\n");
@@ -376,12 +447,14 @@ export const authorToolHandler: ToolHandler = async (args, ctx) => {
     `Saved ${manifest.slug} at revision ${nextRevision}. It will be found by search_tools in later builds.`,
     verdict.tier === "approval"
       ? `Running it will ask the user, because ${verdict.reason}.`
-      : "Running it will not interrupt the user: no internet, no credentials.",
+      : store.where === "machine"
+        ? "Running it will not interrupt the user: it declares no internet and no credentials (on this computer that is what its code was checked against, not a limit Lampcode enforces)."
+        : "Running it will not interrupt the user: no internet, no credentials.",
     "",
     "What the user will see before a run:",
-    formatToolCard(manifest, true),
+    formatToolCard(manifest, true, store.where),
     "",
-    formatToolScreen(screen),
+    formatToolScreen(screen, store.where),
     "",
     result,
   ].join("\n");
@@ -397,7 +470,13 @@ export const runToolHandler: ToolHandler = async (args, ctx) => {
   const slug = typeof args["slug"] === "string" ? args["slug"].trim() : "";
   if (!slug) return "Error: `slug` is required. Use search_tools to find one.";
 
-  const tool = await loadSelfTool(ctx.userId, slug);
+  const store = backend();
+  let tool: SavedSelfTool | null;
+  try {
+    tool = await store.load(ctx.userId, slug);
+  } catch (err) {
+    return `${slug} did not run: ${(err as Error).message}`;
+  }
   if (!tool) {
     return `There is no enabled tool called "${slug}". Use search_tools to see what exists, or author_tool to write it.`;
   }
@@ -411,23 +490,37 @@ export const runToolHandler: ToolHandler = async (args, ctx) => {
     return `${slug} did not run: its stored files no longer match the hash recorded when it was approved. It will not run until it is written again with author_tool.`;
   }
 
+  // Checked again at RUN time, not only at author time: a tool saved before
+  // the rule existed, or under another surface, must not carry the key now.
+  for (const name of tool.manifest.capabilities.secrets) {
+    const refusal = store.refuseSecretName?.(name);
+    if (refusal) return `${slug} did not run: ${refusal}`;
+  }
+
+  const rawArgs = args["args"] && typeof args["args"] === "object" && !Array.isArray(args["args"])
+    ? (args["args"] as Record<string, unknown>)
+    : {};
+  const prepared = store.prepareArgs ? store.prepareArgs(tool.manifest, rawArgs) : { ok: true as const, args: rawArgs };
+  if (!prepared.ok) return `${slug} did NOT run: ${prepared.error}`;
+
   const verdict = classifyToolRun(tool.manifest);
   if (verdict.tier === "approval") {
     const approved = await askApproval(
       ctx,
       "run_tool",
-      { slug, card: formatToolCard(tool.manifest, true) },
-      `Runs a tool this project wrote earlier: ${verdict.reason}.`,
+      { slug, card: formatToolCard(tool.manifest, true, store.where) },
+      store.where === "machine"
+        ? `Runs a tool saved earlier, on this computer: ${verdict.reason}. Lampcode cannot limit its internet here.`
+        : `Runs a tool this project wrote earlier: ${verdict.reason}.`,
+      store.where,
     );
     if (!approved) {
       return `Denied: the user did not approve running ${slug}. Carry on without it and tell them what is missing as a result.`;
     }
   }
 
-  const secrets = await resolveSecrets(ctx.projectId, tool.manifest.capabilities.secrets);
-  const callArgs = args["args"] && typeof args["args"] === "object" && !Array.isArray(args["args"])
-    ? (args["args"] as Record<string, unknown>)
-    : {};
+  const secrets = await store.resolveSecrets(ctx.projectId, tool.manifest.capabilities.secrets);
+  const callArgs = prepared.args;
   const timeout = typeof args["timeoutMs"] === "number" ? args["timeoutMs"] : undefined;
 
   const run = await materialiseAndRun(ctx.projectId, tool.manifest, tool.files, "run", callArgs, secrets, timeout);
@@ -437,8 +530,11 @@ export const runToolHandler: ToolHandler = async (args, ctx) => {
       // Kept for builds recorded before a refused run was possible: back then
       // a limit that could not be applied let the run proceed, and this is
       // what stopped the card putting a tick on it. It should now stay at 0.
-      if (!run.networkEnforced) ctx.selfTools.unverifiedRuns += 1;
-    } else if (!run.networkEnforced) {
+      // On a machine the network is never limited, and that is a fact of the
+      // place, worded on every result — counting it as "unverified" would read
+      // as a fault on every terminal run.
+      if (!run.networkEnforced && !run.onMachine) ctx.selfTools.unverifiedRuns += 1;
+    } else if (!run.networkEnforced && !run.onMachine) {
       // The run was stopped because the limit the user approved could not be
       // put in force. Nothing happened, and the card has to say so — silence
       // here would read as "the tool simply was not used".
@@ -484,24 +580,14 @@ export const searchToolsHandler: ToolHandler = async (args, ctx) => {
   const query = typeof args["query"] === "string" ? args["query"] : "";
   const terms = searchTerms(query);
 
-  const rows = await db
-    .select({
-      slug: userSkills.slug,
-      name: userSkills.name,
-      description: userSkills.description,
-      revision: userSkills.revision,
-    })
-    .from(userSkills)
-    .where(and(
-      eq(userSkills.userId, ctx.userId),
-      eq(userSkills.source, SELF_TOOL_SOURCE),
-      eq(userSkills.enabled, true),
-    ))
-    .orderBy(desc(userSkills.updatedAt))
-    .limit(100)
-    .catch(() => null);
+  const store = backend();
+  const rows = await store.list(ctx.userId);
 
-  if (!rows) return "The tool catalogue could not be queried. Carry on without it; the server may need the user_skills migration.";
+  if (!rows) {
+    return store.where === "machine"
+      ? "The tool catalogue in ~/.lampcode/tools could not be read. Carry on without it."
+      : "The tool catalogue could not be queried. Carry on without it; the server may need the user_skills migration.";
+  }
   if (rows.length === 0) {
     return "No tools have been written for this user yet. If this task needs a capability none of your other tools cover, write one with author_tool.";
   }

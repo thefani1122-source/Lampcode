@@ -29,8 +29,8 @@ import { join } from "node:path";
 
 delete process.env["E2B_API_KEY"];
 
-const { LOCAL_AGENT_TOOLS, notOfferedLocally } = await import("../src/agents/local-agent-tools.js");
-const { TOOL_DEFINITIONS, AGENTIC_BUILD_TOOLS, LOCAL_ONLY_TOOLS } = await import("../src/agents/tools.js");
+const { LOCAL_AGENT_TOOLS, locallyAllowed, notOfferedLocally } = await import("../src/agents/local-agent-tools.js");
+const { TOOL_DEFINITIONS, AGENTIC_BUILD_TOOLS, LOCAL_ONLY_TOOLS, SELF_AUTHORED_TOOLS } = await import("../src/agents/tools.js");
 const { MODEL_TIERS } = await import("../src/agents/model-gateway.js");
 const { isSmallAgentType } = await import("../src/agents/model-routing.js");
 const { PromptBuilder } = await import("../src/agents/prompt-builder.js");
@@ -93,7 +93,7 @@ for (const banned of [
 ok("and names no template", !/selectTemplate|createPreviewSandbox|prewarmSandbox|template-nextjs|BAKED_FILES/.test(stripComments(entrySrc)));
 
 // ── 2. tools: allow-list, offered and enforced ──────────────────────────────
-const nativeNames = new Set([...TOOL_DEFINITIONS, ...AGENTIC_BUILD_TOOLS, ...LOCAL_ONLY_TOOLS].map((d) => d.name));
+const nativeNames = new Set([...TOOL_DEFINITIONS, ...AGENTIC_BUILD_TOOLS, ...LOCAL_ONLY_TOOLS, ...SELF_AUTHORED_TOOLS].map((d) => d.name));
 ok("every allowed tool is a real native tool", [...LOCAL_AGENT_TOOLS].every((n) => nativeNames.has(n)),
   [...LOCAL_AGENT_TOOLS].filter((n) => !nativeNames.has(n)).join(", "));
 for (const n of ["read_file", "edit_file", "write_files", "glob", "grep", "shell"]) {
@@ -110,13 +110,17 @@ const dispatcherRaw = readFileSync("src/agents/dispatcher.ts", "utf8");
 ok("the dispatcher's comment stripper left it whole",
   dispatcherCode.length > dispatcherRaw.length * 0.25 && dispatcherCode.includes("async dispatch(options: DispatchOptions)"),
   `${dispatcherRaw.length} → ${dispatcherCode.length}`);
+// Since P3 (2026-12-22) the offer and the execution check are ONE function,
+// locallyAllowed, which is the allow-list plus the self-tools off switch.
 ok("the dispatcher filters the OFFER by the allow-list",
-  /agentType === "local_agent"\s*\?\s*\[\.\.\.allNativeDefs, \.\.\.LOCAL_ONLY_TOOLS\]\s*\.filter\(\(d\) => LOCAL_AGENT_TOOLS\.has\(d\.name\)\)/.test(dispatcherCode));
+  /agentType === "local_agent"\s*\?\s*\[\.\.\.allNativeDefs, \.\.\.LOCAL_ONLY_TOOLS, [^\n]*\]\s*\.filter\(\(d\) => locallyAllowed\(d\.name\)\)/.test(dispatcherCode));
+ok("and that test is the allow-list: a name not on it is never allowed",
+  !locallyAllowed("look_at_page", {}) && !locallyAllowed("deploy_app", {}) && locallyAllowed("read_file", {}));
 // Since P2 (2026-12-22) the one exception is a tool from the user's OWN MCP
 // servers, and only when the classifier put it in a registry this dispatch
 // built — the same read path or approval gate as on the web.
 ok("and refuses EXECUTION of anything else",
-  /agentType === "local_agent" && !LOCAL_AGENT_TOOLS\.has\(tc\.name\) && !offeredMcp\s*\?\s*notOfferedLocally\(tc\.name\)/.test(dispatcherCode));
+  /agentType === "local_agent" && !locallyAllowed\(tc\.name\) && !offeredMcp\s*\?\s*notOfferedLocally\(tc\.name\)/.test(dispatcherCode));
 ok("where the only exception is a name in a registry the classifier built",
   /const offeredMcp = readMcpRegistry\.has\(tc\.name\) \|\| writeProxyRegistry\.has\(tc\.name\);/.test(dispatcherCode));
 ok("a surface with no preview starts the page gate as unavailable",

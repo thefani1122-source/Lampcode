@@ -427,9 +427,19 @@ async function installPieces<R extends BuildReporter>(
   const { LocalMcpHub, setLocalMcpHub } = await import("../mcp/local-hub.js");
   const hub = ctx.driverName === "local" ? new LocalMcpHub(ctx.projectDir) : null;
   const restoreHub = setLocalMcpHub(hub);
+  const hiddenEnv = await hiddenFromCommands(ctx.config);
+  // Self-authored tools (P3): the catalogue is ~/.lampcode/tools and a tool
+  // runs as a program on this machine. Only on the local driver — the e2b
+  // driver runs them in its sandbox, as the web does. Nothing is installed on
+  // the server, so the web keeps its database-and-sandbox backend.
+  const { setSelfToolBackend } = await import("../agents/self-tool-backend.js");
+  const { createLocalSelfToolBackend } = await import("./local-self-tools.js");
+  const restoreSelfTools = setSelfToolBackend(
+    ctx.driverName === "local" ? createLocalSelfToolBackend({ projectDir: ctx.projectDir, hiddenNames: hiddenEnv }) : null,
+  );
   const installed = await installSandboxDriver(ctx.driverName, "--driver", {
     projectDir: ctx.projectDir,
-    hiddenEnv: await hiddenFromCommands(ctx.config),
+    hiddenEnv,
   });
 
   return {
@@ -440,6 +450,7 @@ async function installPieces<R extends BuildReporter>(
     restore: async () => {
       await hub?.close().catch(() => undefined);
       installed.restore();
+      restoreSelfTools();
       restoreHub();
       restoreLedger();
       restoreStore();
