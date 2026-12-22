@@ -11936,3 +11936,84 @@ Tests: `project-checks-ecosystems.test.ts` (34, with real pytest and real
 were pinned to a string rather than the property (`lsof -i :5173`, the
 tools-only trigger) and were rewritten to it. `npm test` 8,264 pass, 0 fail;
 typecheck, build, `e2e:cli` 72/72.
+
+## 2026-12-22 — P2: MCP servers on the user's own machine
+
+**The starting point, read rather than assumed.** MCP on the web is
+`user_mcp_connections` in Postgres, remote servers over HTTP
+(`StreamableHTTPClientTransport`, then SSE), OAuth sessions the server
+refreshes — and a fresh connection per tool call: `callMcpTool` connects, lists,
+calls and closes every time. The terminal had none of it: no database, no
+stdio transport, and `LOCAL_AGENT_TOOLS` refused any MCP name at execution. So
+the local agent had no MCP at all, and the web's "session expired" failure
+mode (a token nobody refreshed) had no local equivalent to inherit.
+
+**What was built, and the decisions in it.**
+
+* **Config in Claude Code's format, from two files.** `.mcp.json` (project)
+  and `~/.lampcode/mcp.json` (user); stdio and http/sse; `${VAR}` and
+  `${VAR:-default}`. Same format on purpose: a user's existing file works.
+  An unset or whitespace-only variable REFUSES the server and names the
+  variable — an empty string would be a credential that is present and does
+  not authenticate (bite 36). A user server wins a name clash, reported.
+  Plain http is refused except to this machine's loopback, because headers
+  carry credentials. A name with `__` is refused: it is the tool prefix.
+* **A project server is code someone else wrote.** `.mcp.json` arrives with a
+  clone and a stdio entry is a program, so it runs only once this person has
+  approved THAT definition in THAT folder. The record is
+  `~/.lampcode/mcp-trust.json` — outside the project, so a repository cannot
+  ship its own approval — keyed by folder and name, holding a fingerprint of
+  the definition AS WRITTEN (before expansion: a rotated secret needs no
+  re-approval, an added argument does). A damaged record approves nothing and
+  is never overwritten. `--yes` does not reach it; that flag answers the
+  model's commands.
+* **One connection per server per process.** `local-hub.ts` connects once and
+  hands the client through a new `ActiveMcpServer.localClient`; discovery and
+  `callMcpTool` use it and never close it. Everything after that is the web's
+  own code — `classifyMcpServers`, the read registry, the write-proxy approval
+  gate — so there is no second safety path to drift. The dispatcher's local
+  refusal gained exactly one exception: a name in a registry the classifier
+  built this dispatch.
+* **Five states, each with a sentence**: connected (tool count), failed (the
+  reason plus the end of the server's stderr), unapproved (the approve
+  command), refused (config problem), shadowed. Shown in the turn — a
+  non-usable server as a warning — in `lampcode mcp`, `/mcp`, and as a count
+  in `doctor`, which reads the files only and never starts a program.
+* **`--yes` no longer approves a possibly irreversible action.** The pipeline
+  marks a connector's delete, rollback or merge `strong-approval`. `--yes` is
+  "don't stop for the commands you would ask about"; nobody weighed an
+  irreversible external action in advance. A terminal still gets asked;
+  anything else is a no, said with the reason. Shell approvals all carry
+  `tier: "approval"`, so M3's behaviour is unchanged.
+
+**Three defects found while building it.**
+
+1. **Redaction hid the reason a server failed.** The first version scrubbed
+   every env value of six characters or more, so a fixture's
+   "refusing to start (no database)" came back "refusing to start
+   ([redacted])", and a log path would have gone the same way. A credential is
+   now what is referenced as `${VAR}` or named like one (key, token, secret,
+   password, auth, credential, cookie, session, bearer) — plus URL query values.
+2. **A one-shot build exited with its server still alive.** `restore()` was
+   synchronous and fired the hub's close without waiting; the SDK's close ends
+   the server's stdin and returns before the process exits. Caught by the e2e
+   run's "process is gone" check. `restore()` is now async, every caller awaits
+   it, and `close()` waits up to 2 s for each pid and then SIGKILLs it.
+3. **A read-only annotation alone is not trusted** — confirmed, not changed:
+   the classifier needs a read verb in the name (or the capability map), as on
+   the web, so a `leak_secret` tool marked `readOnlyHint` went behind the
+   approval gate. Ambiguous names are offered WITH approval rather than hidden
+   (the 2026-10-16 `push_files` fix), which is what a local user wants.
+
+**Not done.** No browser OAuth sign-in for a remote server from the terminal —
+a token goes in `headers` with `${VAR}`, and a 401 says so. No approve button
+in the desktop window. Windows launches `npx` through `cmd.exe /d /s /c` (the
+remedy Claude Code documents), asserted but never run on Windows.
+
+Tests: `scripts/local-mcp.test.ts`, 59 checks against a real stdio server
+(`scripts/fixtures/mcp/notes-server.mjs`, the SDK's own server class) whose
+call log is the witness — a denied delete must be ABSENT from it. `e2e:cli`
+gained eight: unapproved and not started, listed, approved, connected with 3
+tools, called through the built CLI with the server's answer in the reply,
+and the process gone after the turn — 80/80. Canaries 16/16 red. `npm test`
+8,325 pass, 0 fail, 181 suites; typecheck and build 0.

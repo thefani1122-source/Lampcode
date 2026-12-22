@@ -1345,7 +1345,9 @@ configuration, preflight — and it deliberately does **not** create the record
 directory), `lampcode build "<prompt>"`, `lampcode config` (what was resolved
 and from where), `lampcode session` (the interactive loop), `lampcode undo
 [force]` (reverse the last turn's file changes, since 2026-12-21 — see "Undo
-and approvals" below) and `lampcode host` (one build at a time over
+and approvals" below), `lampcode mcp [approve <name|all>]` (the user's own
+MCP servers, since 2026-12-22 — see "MCP on this machine" below) and
+`lampcode host` (one build at a time over
 stdin/stdout as JSON lines — what the desktop window talks to, not meant to be
 typed). **Bare
 `lampcode` is `session`, not `help`** — a coding agent you have to pass a
@@ -1431,7 +1433,9 @@ user's branch, index or stash, and `stash create` misses untracked files.
 `.lampcode/` gets a `.gitignore` of `*` so copies of the user's files stay out
 of their repository. Approval-tier shell commands are answered from the
 terminal by `src/cli/approvals.ts`: `[y/N]` on a TTY (Enter is no, no answer
-by the deadline is no), `--yes` allows and still prints each one, and with no
+by the deadline is no), `--yes` allows and still prints each one — except an
+action the pipeline marks possibly irreversible (`tier: "strong-approval"`, a
+connector's delete or rollback), which `--yes` never approves — and with no
 terminal the answer is no AT ONCE — before, every `npm install` waited out the
 two-minute timeout and was then refused. A REFUSED command never reaches an
 approval, so `--yes` cannot reach it.
@@ -1476,6 +1480,26 @@ never WSL's `System32\bash.exe`**, a refusal naming the remedy otherwise —
 not a cmd.exe fallback, because `grep`/`glob` and the prompt are bash and a
 wrong shell makes them return nothing rather than fail. Windows trees stop
 with `taskkill /T /F`. **None of this has run on a real Windows machine.**
+
+**MCP on this machine (2026-12-22, P2).** The web product's MCP connections
+live in Postgres and reach remote servers with OAuth tokens the server
+refreshes; the terminal has neither, so its servers come from
+`<project>/.mcp.json` and `~/.lampcode/mcp.json`, in Claude Code's format:
+stdio (`command`/`args`/`env`) and http/sse (`url`/`headers`), with `${VAR}`
+and `${VAR:-default}` — an unset variable REFUSES the server by name, never
+sends an empty credential. **A project server runs only once this person has
+approved that exact definition in that folder** (`lampcode mcp approve`); the
+record is `~/.lampcode/mcp-trust.json`, outside the repository, and an edited
+definition needs approving again — a cloned `.mcp.json` is a program someone
+else wrote. `src/mcp/local-hub.ts` connects each server ONCE per process and
+hands it to the SAME classifier and approval gate as the web
+(`ActiveMcpServer.localClient`), so there is no second safety path; a server
+never inherits Lampcode's model key; only credentials (a `${VAR}` value or a
+key/token/secret-named entry) are scrubbed from its output, because scrubbing
+every value hid the error that said why a server failed. Every command awaits
+`restore()`, which waits for the servers' processes to exit. Not done: no
+browser OAuth sign-in for remote MCP servers here (a token goes in `headers`),
+and the desktop window has no approve button for `.mcp.json`.
 
 **The package ships `dist` and nothing else.** `npm pack --dry-run` before the
 `files` field: **551 files, 3.1 MB** — all of `src/`, `scripts/`, the skills,
@@ -1732,7 +1756,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 8,264 cases across 180 suites, costs nothing, needs no credentials
+npm test             # 8,325 cases across 181 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json
