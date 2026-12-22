@@ -57,6 +57,7 @@ import type { RenderReport } from "../verify/render.js";
 import { SELF_TOOL_ROOT } from "../agents/tool-manifest.js";
 import type { ToolRunPlan, ToolRunOutcome } from "../verify/tool-run-plan.js";
 import { executeToolRun, blankToolOutcome } from "../verify/tool-run-exec.js";
+import { shellQuote } from "./shell-quote.js";
 
 /**
  * E2B cloud sandbox preview for fullstack builds.
@@ -2372,7 +2373,9 @@ export async function runShellCommand(
     return { ran: false, exitCode: null, stdout: "", stderr: "", secrets };
   }
   try {
-    const r = await sandbox.commands.run(`cd ${sandbox.projectDir} && ${command}`, { timeoutMs });
+    // Quoted: on a user's machine the folder can be `C:\Users\…` or contain a
+    // space, and unquoted either one made every command fail (shell-quote.ts).
+    const r = await sandbox.commands.run(`cd ${shellQuote(sandbox.projectDir)} && ${command}`, { timeoutMs });
     return { ran: true, exitCode: r.exitCode ?? 0, stdout: r.stdout ?? "", stderr: r.stderr ?? "", secrets };
   } catch (err) {
     // A command stopped by its deadline RAN. Reporting it as "the sandbox is

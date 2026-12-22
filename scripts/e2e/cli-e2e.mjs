@@ -140,7 +140,10 @@ const u2 = await run(["undo", "--dir", project]);
 // Phase 2, M4: a project that declares its own check. Its own folder, so the
 // turns above keep a project with no package.json (which M4 must report as
 // unverified rather than skip silently).
-const checkedProject = mkdtempSync(join(tmpdir(), "lampcode-e2e-checked-"));
+// A SPACE in the folder name, on purpose: commands are run as `cd <folder> &&
+// …`, and an unquoted folder broke every one of them (found on Windows, where
+// the backslashes did the same thing).
+const checkedProject = mkdtempSync(join(tmpdir(), "lampcode e2e checked-"));
 writeFileSync(join(checkedProject, "package.json"), JSON.stringify({ name: "checked", private: true, scripts: { test: "node check.js" } }, null, 2));
 writeFileSync(
   join(checkedProject, "check.js"),
