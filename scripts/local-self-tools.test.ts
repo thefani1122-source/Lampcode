@@ -32,6 +32,7 @@ const { formatToolRun } = await import("../src/verify/tool-run-plan.js");
 const { formatToolCard } = await import("../src/verify/tool-policy.js");
 const { parseToolManifest } = await import("../src/agents/tool-manifest.js");
 const lat = await import("../src/agents/local-agent-tools.js");
+const { screenToolCode, screenRefuses } = await import("../src/verify/tool-policy.js");
 
 let pass = 0;
 let fail = 0;
@@ -362,7 +363,24 @@ console.log("other=" + (process.env[o] ?? "absent"));
     ok("the web's card has no machine line", !/this computer/.test(formatToolCard(m.manifest, true)));
   }
 
+  // ── the screen: a method named compile is not code execution ──────────────
+  const pyM = parseToolManifest(manifest("py-screen", { runtime: "python" }));
+  if (pyM.ok) {
+    const scan = (code: string) => screenRefuses(screenToolCode({ "run.py": code, "test.py": "print(1)\n" }, pyM.manifest));
+    ok("Python's re.compile( is not refused as running code (a real-model run hit this)", !scan('import re\nP = re.compile(r"TODO")\n'));
+    ok("ast.literal_eval( is not refused either", !scan("import ast\nv = ast.literal_eval('1')\n"));
+    ok("the builtin compile( and eval( still are", scan('c = compile("1", "f", "eval")\n') && scan('eval("1")\n'));
+  }
+
   // ── wiring ────────────────────────────────────────────────────────────────
+  // Both from a real-model run (2026-12-22): the model wrote a description
+  // where the type word goes, and a tool that resolved its path against its
+  // working directory — which here is a temporary folder, not the project.
+  const authorDesc = lat.LOCAL_TOOL_DESCRIPTIONS["author_tool"] ?? "";
+  ok("the local author_tool description spells the manifest's input types",
+    /map a field name to ONE type word/.test(authorDesc) && /"path"/.test(authorDesc));
+  ok("and says the tool runs in its own folder and gets a path input as an absolute path",
+    /OWN temporary folder, not the project/.test(authorDesc) && /ABSOLUTE path/.test(authorDesc));
   ok("self tools are on by default on the terminal", lat.localSelfToolsEnabled(undefined) && lat.localSelfToolsEnabled(""));
   ok("SELF_TOOLS_ENABLED=false (or 0/off/no) turns them off",
     ["false", "0", "off", "no", " FALSE "].every((v) => !lat.localSelfToolsEnabled(v)));

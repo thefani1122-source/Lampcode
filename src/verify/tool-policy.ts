@@ -139,7 +139,10 @@ const FORBIDDEN: ReadonlyArray<{ re: RegExp; detail: string }> = [
       "so a tool may not do it — do the work in the tool itself.",
   },
   {
-    re: /\beval\s*\(|new\s+Function\s*\(|\bFunction\s*\(\s*["'`]|\bcompile\s*\(|\b__import__\s*\(/,
+    // `compile(` only as Python's BUILTIN — not a method. `re.compile(` is how
+    // every Python regex is written and runs no code; refusing it refused an
+    // ordinary tool on a real-model run (2026-12-22). Same for `.eval(`.
+    re: /(?<![.\w$])eval\s*\(|new\s+Function\s*\(|\bFunction\s*\(\s*["'`]|(?<![.\w$])compile\s*\(|\b__import__\s*\(/,
     detail:
       "it builds and runs code at run time. The hash approved for this tool would then cover none of " +
       "what actually runs, which is the whole point of the hash.",

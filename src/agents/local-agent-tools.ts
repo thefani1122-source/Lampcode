@@ -89,11 +89,12 @@ export const LOCAL_TOOL_DESCRIPTIONS: Readonly<Record<string, string>> = {
   author_tool:
     "Write a small tool you will want again — a script that maps, counts or traces something in a codebase that grep and read_file cannot answer in one pass, or a small client for an API — test it, and keep it for this user's later sessions in any folder. " +
     "Call search_tools FIRST, every time: a second tool for a job one already does makes the catalogue useless. Not for one-off work: use shell for that. " +
+    "Manifest: `inputs` and `outputs` each map a field name to ONE type word — \"string\", \"number\", \"boolean\", \"path\" or \"json\" — e.g. {\"dir\": \"path\"}; outputs needs at least one field. " +
     "Declare what it touches: `capabilities.network` exact hosts ([] for none), `capabilities.secrets` credential NAMES (never values; never Lampcode's own settings), `capabilities.writes` \"scratch\" or \"none\". " +
-    "It runs on the user's computer, on Node's own TypeScript support (run.ts: erasable syntax only — no enum or namespace — Node built-ins only, and an import of the other file spells its extension, './run.ts') or python3 (run.py, standard library only). It reads scratch/input.json and prints a short summary; more than that goes in scratch/output.json. " +
+    "It runs on the user's computer, on Node's own TypeScript support (run.ts: erasable syntax only — no enum or namespace — Node built-ins only, and an import of the other file spells its extension, './run.ts') or python3 (run.py, standard library only). It runs in its OWN temporary folder, not the project: it reads scratch/input.json, where a \"path\" input arrives as an ABSOLUTE path already checked to be inside the project — use it as given, never resolve it against the working directory. It prints a short summary; more than that goes in scratch/output.json. " +
     "Its self-test (test.ts / test.py) builds its own fixture, takes no arguments, gets no credentials, and must exit 0 — a failing test means nothing is saved. Starting other processes and reading the whole environment are refused.",
   run_tool:
-    "Run a tool saved with author_tool, by slug, on the user's computer. Pass its declared inputs in `args`; a `path` input is a path inside the project. " +
+    "Run a tool saved with author_tool, by slug, on the user's computer. Pass its declared inputs in `args`; a `path` input is a project-relative path (e.g. \"src\"), which the tool receives as an absolute path. " +
     "A tool that declares internet hosts or credentials asks the user first, every run. You get its exit code, what it printed and scratch/output.json.",
   shell:
     "Run a command in the user's own project folder, on their machine, and get its own unsummarised output and exit code. " +
