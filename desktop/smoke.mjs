@@ -55,6 +55,20 @@ async function until(win, label, expression, timeoutMs = 25_000) {
   }
 }
 
+// The values the comment at the top promises. Set unconditionally, BEFORE the
+// engine is started (main.mjs hands it `process.env` at spawn time), and never
+// taken from the caller's shell: until 2026-12-22 this file set none, so the
+// smoke failed with "this machine cannot build yet" on a clean machine, and on
+// one with a real key in its shell passed that key to the engine (unused, as
+// no build is ever sent — but a smoke should not depend on a credential).
+const NONSENSE_MODEL = {
+  LLM_PROVIDER_MODE: "openai",
+  LLM_ENDPOINT_URL: "http://127.0.0.1:9/lampcode-smoke-never-called",
+  LLM_API_KEY: "lampcode-smoke-not-a-key",
+  LLM_MODEL_NAME: "lampcode-smoke-no-model",
+};
+Object.assign(process.env, NONSENSE_MODEL);
+
 async function run() {
   const projectDir = mkdtempSync(join(tmpdir(), "lampcode-smoke-"));
   try {
@@ -155,6 +169,32 @@ async function run() {
     ));
     ok("an approval with no decision in it is refused",
       noDecision.ok === false && String(noDecision.problem).indexOf("not a grant") >= 0, JSON.stringify(noDecision));
+
+    // ── the folder commands (2026-12-22), still free ──────────────────────
+    // Memory reads only, and an undo in a folder with no turns says so: both
+    // travel the whole path — preload, sanitiseCommand, stdin, the host, the
+    // real project-memory module, a result frame, the DOM — and change nothing.
+    const askedMemory = JSON.parse(await win.webContents.executeJavaScript(
+      'window.lampcode.send({ command: "memory" }).then(r => JSON.stringify(r))',
+    ));
+    ok("a memory request was sent down the pipe", askedMemory.ok === true, JSON.stringify(askedMemory));
+    const memory = await until(win, "the memory answer",
+      "(function(){var r=document.querySelectorAll('.row'); for (var i=0;i<r.length;i++){ var w=r[i].querySelector('.what'); if (w && w.textContent==='memory') return r[i].querySelector('.body').textContent; } return null})()");
+    ok("the engine's memory answer reached the page", memory !== null && memory.indexOf("Project instructions") >= 0, String(memory));
+
+    const askedUndo = JSON.parse(await win.webContents.executeJavaScript(
+      'window.lampcode.send({ command: "undo", force: false }).then(r => JSON.stringify(r))',
+    ));
+    ok("an undo was sent down the pipe", askedUndo.ok === true, JSON.stringify(askedUndo));
+    const undone = await until(win, "the undo answer",
+      "(function(){var r=document.querySelectorAll('.row'); for (var i=0;i<r.length;i++){ var w=r[i].querySelector('.what'); if (w && w.textContent==='undo') return r[i].querySelector('.body').textContent; } return null})()");
+    ok("and its honest answer came back: nothing to undo", undone !== null && undone.indexOf("Nothing to undo") >= 0, String(undone));
+
+    const undecided = JSON.parse(await win.webContents.executeJavaScript(
+      'window.lampcode.send({ command: "undo" }).then(r => JSON.stringify(r))',
+    ));
+    ok("an undo with no force decision is refused by the main process",
+      undecided.ok === false && String(undecided.problem).indexOf("absent decision") >= 0, JSON.stringify(undecided));
 
     // ── stopping ──────────────────────────────────────────────────────────
     const stopped = JSON.parse(await win.webContents.executeJavaScript(

@@ -1574,12 +1574,26 @@ nothing.** It imports the REAL `main.mjs`, so the window, the preload, the IPC
 handlers and the engine spawn are the ones that ship — deliberately no test-only
 hook was added to the app, because an env var in `main.mjs` that auto-starts a
 build would be a backdoor wearing a test's clothes. Measured under Xvfb,
-2026-12-18: **18 of 18 checks, exit 0**, including a `ready` frame from
-`lampcode host` arriving in the page's DOM and an approval travelling down the
-pipe with its answer coming back. No `build` command is ever sent; the return
+2026-12-22: **23 of 23 checks, exit 0**, including a `ready` frame from
+`lampcode host` arriving in the page's DOM, an approval travelling down the
+pipe with its answer coming back, and a memory and an undo answered by the real
+engine. No `build` command is ever sent; the return
 channel is proved with an `approve` for a tool call that does not exist, whose
 honest answer — "no approval is waiting for that" — travels the entire path for
-free.
+free. The smoke sets its OWN nonsense `LLM_*` values (it set none until
+2026-12-22, so on a clean machine the host refused to start).
+
+**What the window shows is the terminal's own lines** (2026-12-22). The host
+sends `line` frames — the exact lines `lampcode build` prints, from the same
+`TerminalReporter` table through its `writeLine` sink, with a tone name instead
+of ANSI — and those are the page's main view; raw events sit behind "Show raw
+events". Do not add a second presentation of an event in `renderer.js`: it
+would drift from the terminal's. The window also sends `undo` (with a REQUIRED
+boolean `force`, refused on both sides of the pipe when absent), `memory` and
+`forget`; the host answers each with a `result` frame and refuses all three
+while a turn runs. `npm run e2e:desktop-page` drives the real page in Chromium
+against the real built engine and the mock model — opt-in, because Playwright
+is not a dependency of this repo.
 
 **`npm install` in `desktop/` sometimes skips Electron's download step** rather
 than failing it, which looks exactly like a broken install. The remedy is
@@ -1686,7 +1700,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 8,029 cases across 187 suites, costs nothing, needs no credentials
+npm test             # 8,073 cases across 187 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

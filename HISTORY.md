@@ -11695,3 +11695,73 @@ repo was restored and all five hashes match.
 the web's engineering record and this file do not know about each other.
 There is no `lampcode memory` outside a session. And the desktop window has
 no `/memory` either — same reason as undo, its protocol predates both.
+
+## 2026-12-22 — the desktop window: the terminal's lines, undo, memory, forget
+
+**What was wrong.** The window rendered every event as its raw name plus a
+summarised JSON body — a second presentation of the build, written by hand in
+`renderer.js`, that had already fallen behind the terminal's (no "done — N
+files changed", no tool-failure states, no reasoning marking). Its protocol had
+no undo, memory or forget, so the M3 and M6 features did not exist in the
+window at all.
+
+**What was done.**
+
+* `TerminalReporter` gained a structured sink, `writeLine(text, tone)`. The
+  same table that prints `lampcode build` now hands each line out with a tone
+  NAME (`dim|red|green|yellow|cyan`) instead of ANSI. `DesktopReporter` with
+  `lines: true` runs a `TerminalReporter` on that sink and writes each line as a
+  `line` frame after the event frame that produced it. One presentation, two
+  surfaces: the parity case in `desktop-reporter.test.ts` drives both with the
+  same events and asserts the window's lines ARE the terminal's lines, in order
+  (and that there are at least six, because parity of two empty lists proves
+  nothing).
+* Protocol: `undo {force: boolean}`, `memory`, `forget` as commands; `result
+  {command, ok, refused, lines}` as a frame. `force` has the rule `approved`
+  has — absent, null, "true" or 1 is a REFUSAL, on both sides of the pipe
+  (`parseShellCommand` and `sanitiseCommand`): an absent decision never
+  overwrites anyone's edits. The host refuses all three while a turn runs and
+  calls the same `undoTurnWithMemory` / `memoryLines` / `forgetLines` the
+  session uses, so there are three undo doors and one implementation.
+* The host flushes the model's held last words before reporting idle — the
+  terminal reporter holds the final text to avoid printing it twice, and
+  without the flush the window lost the answer's last line.
+* The page: line frames are the main view; raw event rows are kept but hidden
+  behind "Show raw events"; Undo / Memory / Forget… buttons, disabled while a
+  turn runs; a refused undo raises a "Restore anyway" card (force is only ever
+  true after that click); Forget asks first. Tones are an allow-list — an
+  unknown tone is ignored, not turned into a class. Still no `innerHTML`.
+* `UNDO_HINT` names all three doors.
+
+**Measured.**
+
+* `npm test` 8,073 pass / 0 fail; typecheck 0; build 0; `e2e:cli` 70/70.
+* New opt-in `npm run e2e:desktop-page`: the real `renderer.html` in Chromium,
+  a bridge shaped like `preload.cjs` whose `send` goes through the real
+  `sanitiseCommand`, the real built `lampcode host`, the mock model. 25/25 — a
+  turn writes a file, Undo clicked in the page takes it off the disk, an edit
+  made after the turn makes the undo refuse and raise the card, "Restore
+  anyway" sends `force: true` and restores, Forget→Keep sends nothing, a line
+  holding `<img onerror>` stays text.
+* The REAL Electron smoke under Xvfb: 23/23 (was 18), the five new checks being
+  a memory answer and an undo answer from the real engine reaching the DOM, and
+  an undo with no force refused by the main process.
+* Canaries: 16/16 red (host ×5, reporter, terminal sink, protocol, engine.mjs,
+  page ×7 — including an `innerHTML` line, an un-allow-listed tone, a missing
+  force card, an un-asked forget, raw rows not hidden, buttons live mid-turn,
+  undo forced by default).
+
+**Found on the way.** `desktop/smoke.mjs` said "the LLM_* values below are
+deliberate nonsense" and set none. It used `process.env` as it found it, so on
+a clean machine the host refused to start ("this machine cannot build yet")
+and 9 of the checks failed — which reads like a broken window and was not. On a
+machine with a real key in the shell it passed that key to the engine (unused;
+no build is ever sent). It now sets its own nonsense values unconditionally.
+And `npm ci` in `desktop/` skipped Electron's download here, exactly as the
+README warns; `node node_modules/electron/install.js` fixed it.
+
+**Not done.** The window has no session history across restarts (each engine
+start is a fresh host), no streaming of the answer word by word (it gets whole
+lines, as the terminal prints them), and the macOS/Windows packages are still
+unbuilt and unsigned.
+
