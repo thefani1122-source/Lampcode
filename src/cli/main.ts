@@ -178,6 +178,10 @@ export async function runCli(argv: readonly string[], io: CliIo = stdio): Promis
     return undo(io, projectDir, args.prompt === "force");
   }
 
+  if (args.command === "mcp") {
+    return mcpCommand(io, projectDir, args.prompt);
+  }
+
   if (args.command === "host") {
     const { host } = await import("./host.js");
     return host(
@@ -257,6 +261,7 @@ async function terminalApprover(
   const interactive = process.stdin.isTTY === true;
   return createApprover({
     policy: approvalPolicy({ assumeYes: ctx.assumeYes, interactive }),
+    interactive,
     resolve: resolveApproval,
     out: ctx.io.out,
     ask: async (question, signal) => {
@@ -312,6 +317,23 @@ async function doctor(ctx: CommandContext): Promise<number> {
   );
   const shell = ctx.driverName === "local" ? localShell() : null;
   if (shell !== null) io.out(shell.ok ? `  ✓ commands run in ${shell.label}` : `  ✗ ${shell.reason}`);
+
+  // MCP is reported from the FILES only: doctor must not start programs a
+  // project's .mcp.json names. `lampcode mcp` is what connects them. Never a
+  // reason for doctor to fail — no server is required to build.
+  if (ctx.driverName === "local") {
+    const { loadLocalMcpConfig } = await import("../mcp/local-config.js");
+    const { isTrusted, readTrust } = await import("../mcp/local-trust.js");
+    const mcp = await loadLocalMcpConfig(ctx.projectDir);
+    const trust = await readTrust();
+    const unapproved = mcp.servers.filter((s) => !isTrusted(s, ctx.projectDir, trust.record));
+    io.out(
+      `  · MCP: ${mcp.servers.length} server${mcp.servers.length === 1 ? "" : "s"} configured` +
+        (unapproved.length > 0 ? `, ${unapproved.length} waiting for \`lampcode mcp approve\`` : "") +
+        (mcp.problems.length > 0 ? `, ${mcp.problems.length} not usable` : "") +
+        (mcp.servers.length + mcp.problems.length > 0 ? ". `lampcode mcp` connects them and says why any fails." : ""),
+    );
+  }
 
   io.out("");
   io.out(`Records ${ctx.storeDir}`);
@@ -383,7 +405,7 @@ async function readyToBuild(ctx: CommandContext): Promise<number | null> {
 async function installPieces<R extends BuildReporter>(
   ctx: CommandContext,
   reporter: R,
-): Promise<{ readonly reporter: R; readonly restore: () => void }> {
+): Promise<{ readonly reporter: R; readonly restore: () => Promise<void> }> {
   const { installSandboxDriver } = await import("../preview/driver-selection.js");
   const { setBuildStore } = await import("../server/build-store.js");
   const { setBuildReporter } = await import("../websocket/build-reporter.js");
@@ -398,6 +420,13 @@ async function installPieces<R extends BuildReporter>(
   // No database here, and the user was told no credits are checked or
   // deducted (localStoreLimitations) — so nothing tries (M5, usage-ledger.ts).
   const restoreLedger = setUsageLedger(unrecordedLedger);
+  // The user's own MCP servers (P2). Only on the local driver: the e2b driver
+  // generates an app in a remote sandbox, where a server on this machine is
+  // the wrong place for its tools to act. Connected lazily, on the first turn,
+  // so a session that is opened and closed starts no server at all.
+  const { LocalMcpHub, setLocalMcpHub } = await import("../mcp/local-hub.js");
+  const hub = ctx.driverName === "local" ? new LocalMcpHub(ctx.projectDir) : null;
+  const restoreHub = setLocalMcpHub(hub);
   const installed = await installSandboxDriver(ctx.driverName, "--driver", {
     projectDir: ctx.projectDir,
     hiddenEnv: await hiddenFromCommands(ctx.config),
@@ -405,8 +434,13 @@ async function installPieces<R extends BuildReporter>(
 
   return {
     reporter,
-    restore: () => {
+    // Async, and awaited by every caller: it stops the MCP servers this
+    // command started and waits until their processes are gone. Fire-and-forget
+    // let a one-shot build exit with its server still alive (e2e, 2026-12-22).
+    restore: async () => {
+      await hub?.close().catch(() => undefined);
       installed.restore();
+      restoreHub();
       restoreLedger();
       restoreStore();
       restoreReporter();
@@ -551,6 +585,70 @@ function registerCleanup(
       await killSandbox(projectId);
     },
   });
+  if (ctx.driverName === "local") {
+    interrupt.onStop({
+      what: "stopped the MCP servers this session started",
+      ifUnfinished:
+        "An MCP server Lampcode started may still be running. It is killed when Lampcode exits; if one survives, stop it by its process id.",
+      run: async () => {
+        const { localMcpHub } = await import("../mcp/local-hub.js");
+        await localMcpHub()?.close();
+      },
+    });
+  }
+}
+
+/**
+ * `lampcode mcp` — what is configured and whether it connects; `lampcode mcp
+ * approve <name|all>` — allow a project server to run here (P2). Listing
+ * CONNECTS each trusted server, because "configured" and "works" are
+ * different claims and only one of them answers "why does the agent not have
+ * my tools". Never prints an env or header value.
+ */
+async function mcpCommand(io: CommandContext["io"], projectDir: string, arg: string): Promise<number> {
+  const { loadLocalMcpConfig } = await import("../mcp/local-config.js");
+  const { LocalMcpHub, describeServerStates } = await import("../mcp/local-hub.js");
+  const { approveServers, trustPath } = await import("../mcp/local-trust.js");
+  const config = await loadLocalMcpConfig(projectDir);
+
+  if (arg.startsWith("approve ")) {
+    const which = arg.slice("approve ".length).trim();
+    const project = config.servers.filter((s) => s.scope === "project");
+    const chosen = which === "all" ? project : project.filter((s) => s.name === which);
+    if (chosen.length === 0) {
+      io.err(
+        which === "all"
+          ? "This project's .mcp.json has no server that can be approved."
+          : `"${which}" is not a server in this project's .mcp.json${config.servers.some((s) => s.name === which) ? " (it is in ~/.lampcode/mcp.json, which needs no approval)" : ""}.`,
+      );
+      return 1;
+    }
+    try {
+      await approveServers(chosen, projectDir);
+    } catch (err) {
+      io.err(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
+    for (const s of chosen) {
+      io.out(`✓ approved ${s.name}: ${s.kind === "stdio" ? `runs \`${[s.command, ...s.args].join(" ")}\`` : `reaches ${s.url}`}`);
+    }
+    io.out(`Recorded in ${trustPath()}. A change to its definition in .mcp.json needs approving again.`);
+    return 0;
+  }
+
+  for (const f of config.files) io.out(`${f.state === "read" ? "·" : f.state === "absent" ? "·" : "✗"} ${f.scope}: ${f.path} (${f.state})`);
+  if (config.servers.length === 0 && config.problems.length === 0) {
+    io.out("No MCP servers are configured. Add one to .mcp.json (this project) or ~/.lampcode/mcp.json (this machine).");
+    return 0;
+  }
+  const hub = new LocalMcpHub(projectDir);
+  try {
+    const states = await hub.start();
+    for (const line of describeServerStates(states)) io.out(line);
+    return states.some((s) => s.state === "failed" || s.state === "refused") ? 1 : 0;
+  } finally {
+    await hub.close();
+  }
 }
 
 /**
@@ -632,7 +730,7 @@ async function buildInner(
     // A one-shot build ends here, and so would anything it left running —
     // stopped by name, failed build or not, rather than left holding a port.
     if (ctx.driverName === "local") await stopOneShotProcesses(identity.projectId, io);
-    pieces.restore();
+    await pieces.restore();
   }
 }
 
@@ -716,6 +814,13 @@ async function session(
       },
       memory: async () => (await import("../agents/project-memory.js")).memoryLines(ctx.projectDir),
       forget: async () => (await import("../agents/project-memory.js")).forgetLines(ctx.projectDir),
+      mcp: async () => {
+        const { localMcpHub, describeServerStates } = await import("../mcp/local-hub.js");
+        const hub = localMcpHub();
+        if (hub === null) return ["MCP servers are used on the local driver only; this session runs on e2b."];
+        const lines = describeServerStates(await hub.start());
+        return lines.length > 0 ? lines : ["No MCP servers are configured. Add one to .mcp.json (this project) or ~/.lampcode/mcp.json (this machine)."];
+      },
       showConfig: () => {
         for (const line of describeConfig(ctx.config, [...PREFLIGHT_VARS])) io.out(line);
       },
@@ -757,7 +862,7 @@ async function session(
     return result.exitCode;
   } finally {
     rl.close();
-    pieces.restore();
+    await pieces.restore();
     interrupt.restore();
   }
 }

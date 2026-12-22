@@ -58,6 +58,9 @@ export interface ApprovalRequest {
   readonly what: string;
   /** Why it needs asking, if the pipeline said. */
   readonly why: string;
+  /** The pipeline marked it POSSIBLY IRREVERSIBLE (a connector's delete,
+   *  rollback, merge). `--yes` does not answer these — see `handle`. */
+  readonly irreversible: boolean;
 }
 
 /**
@@ -81,7 +84,7 @@ export function readApprovalRequest(data: Record<string, unknown>): ApprovalRequ
   const server = typeof data["serverSlug"] === "string" ? data["serverSlug"] : "";
   const what = command !== "" ? `run \`${command}\`` : `use ${toolName}${server !== "" && server !== "sandbox" ? ` on ${server}` : ""}`;
   const why = typeof data["tierNote"] === "string" ? data["tierNote"] : "";
-  return { toolCallId, sessionId, timeoutMs, what, why };
+  return { toolCallId, sessionId, timeoutMs, what, why, irreversible: data["tier"] === "strong-approval" };
 }
 
 export interface ApproverDeps {
@@ -95,6 +98,9 @@ export interface ApproverDeps {
   readonly resolve: (toolCallId: string, sessionId: string, approved: boolean) => boolean | Promise<boolean>;
   readonly out: (line: string) => void;
   readonly now?: () => number;
+  /** Whether `ask` can reach a person. Only consulted for an irreversible
+   *  request under `--yes`; absent means no. */
+  readonly interactive?: boolean;
 }
 
 /**
@@ -121,8 +127,22 @@ export function createApprover(deps: ApproverDeps): {
   };
 
   const handle = async (req: ApprovalRequest, deadline: number): Promise<void> => {
-    if (deps.policy === "allow") {
+    // `--yes` is the person saying "do not stop for the commands you would
+    // ask about". It is not a yes to something the pipeline marked as possibly
+    // impossible to undo — a delete on a connected service, a rollback, a
+    // merge — because nobody can have weighed that one in advance (P2,
+    // 2026-12-22). A terminal still gets asked; anything else is a no.
+    if (deps.policy === "allow" && !req.irreversible) {
       await settle(req, true, `  ✓ allowed by --yes: ${req.what}`);
+      return;
+    }
+    if (deps.policy === "allow" && req.irreversible && !deps.interactive) {
+      await settle(
+        req,
+        false,
+        `  ✗ not allowed: ${req.what} may not be undoable, and --yes does not approve that kind of action. ` +
+          `Run in a terminal to answer it yourself.`,
+      );
       return;
     }
     if (deps.policy === "deny") {

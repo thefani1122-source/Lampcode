@@ -33,7 +33,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  BUILD_REPLY, CHECK_FAILURE_TEXT, FINDING_TEXT, INSTALL_COMMAND, INSTALL_REPLY, NOTE_PROMPT, QUERY_REPLY, RECALL_PROMPT, startMockModel,
+  BUILD_REPLY, CHECK_FAILURE_TEXT, FINDING_TEXT, INSTALL_COMMAND, INSTALL_REPLY, MCP_ABSENT_REPLY, MCP_PROMPT, MCP_REPLY, NOTE_PROMPT,
+  QUERY_REPLY, RECALL_PROMPT, startMockModel,
 } from "./mock-model.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -79,12 +80,12 @@ function turn(prompt, { yes = true } = {}) {
   return run(["build", prompt, "--dir", project, ...(yes ? ["--yes"] : [])]);
 }
 
-function run(argv) {
+function run(argv, runEnv = env) {
   const started = Date.now();
   const before = mock.requests.length;
   return new Promise((resolveTurn) => {
     const child = spawn(process.execPath, [BIN, ...argv], {
-      env,
+      env: runEnv,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let out = "";
@@ -138,6 +139,23 @@ const findingsAfterT5 = existsSync(join(checkedProject, ".lampcode", "memory", "
   : null;
 const t6 = await run(["build", RECALL_PROMPT, "--dir", checkedProject, "--yes"]);
 writeFileSync(join(home, "turn-6.log"), t6.out);
+// P2: an MCP server from the project's own .mcp.json — the real stdio fixture.
+// Its own HOME, so the log-file counts above stay about the first six turns.
+const mcpHome = mkdtempSync(join(tmpdir(), "lampcode-e2e-mcphome-"));
+const mcpProject = mkdtempSync(join(tmpdir(), "lampcode-e2e-mcp-"));
+const notesLog = join(mcpHome, "notes.log");
+writeFileSync(join(mcpProject, ".mcp.json"), JSON.stringify({ mcpServers: { notes: {
+  command: process.execPath,
+  args: [join(REPO, "scripts", "fixtures", "mcp", "notes-server.mjs")],
+  env: { NOTES_LOG: notesLog },
+} } }, null, 2));
+const mcpEnv = { ...env, HOME: mcpHome };
+const m1 = await run(["build", MCP_PROMPT, "--dir", mcpProject, "--yes"], mcpEnv);
+const mList1 = await run(["mcp", "--dir", mcpProject], mcpEnv);
+const mApprove = await run(["mcp", "approve", "notes", "--dir", mcpProject], mcpEnv);
+const mList2 = await run(["mcp", "--dir", mcpProject], mcpEnv);
+const m2 = await run(["build", MCP_PROMPT, "--dir", mcpProject, "--yes"], mcpEnv);
+const notesCalls = existsSync(notesLog) ? readFileSync(notesLog, "utf8") : "";
 await mock.close();
 
 // ── asserted: what phase 1 fixed ──────────────────────────────────────────
@@ -290,6 +308,24 @@ ok("no dispatch tried to write usage into a database the terminal does not have"
 const memoryAttempts = logBodies.match(/DB insert skipped or unavailable|Engineering memory capture failed/g) ?? [];
 ok("no turn tried to write an engineering record into a database the terminal does not have (M6)",
   memoryAttempts.length === 0, `${memoryAttempts.length} attempt(s)`);
+
+console.log("── MCP servers on this machine (P2) ──");
+ok("an unapproved project server is not started, and the turn says how to approve it",
+  m1.code === 0 && m1.out.includes(MCP_ABSENT_REPLY) && /lampcode mcp approve notes/.test(m1.out),
+  m1.out.slice(-600));
+// Started exactly twice: by `lampcode mcp` after approval and by the second
+// turn. Neither the first turn nor the first listing may have started it.
+ok("before approval nothing started the server", (notesCalls.match(/^start /gm) ?? []).length === 2, notesCalls);
+ok("`lampcode mcp` lists it as waiting for approval", /\? notes \(project\) — unapproved/.test(mList1.out), mList1.out);
+ok("`lampcode mcp approve notes` records it", mApprove.code === 0 && /approved notes/.test(mApprove.out), mApprove.out);
+ok("after approval `lampcode mcp` connects it and counts its tools", mList2.code === 0 && /✓ notes \(project\) — 3 tools/.test(mList2.out), mList2.out);
+ok("the model is offered the server's tool and its answer reaches the reply",
+  m2.code === 0 && m2.out.includes(MCP_REPLY) && /note 5: buy milk/.test(m2.out), m2.out.slice(-600));
+ok("the server really received the call", /get_note 5/.test(notesCalls), notesCalls);
+ok("the server process was stopped when the turn ended", (() => {
+  const pids = [...notesCalls.matchAll(/start pid=(\d+)/g)].map((m) => Number(m[1]));
+  return pids.length > 0 && pids.every((p) => { try { process.kill(p, 0); return false; } catch { return true; } });
+})(), notesCalls);
 
 // ── reported, not asserted: what phase 2 has not fixed yet ────────────────
 const dbAttempts = logBodies.match(/DATABASE_URL is not set/g)?.length ?? 0;

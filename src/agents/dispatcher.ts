@@ -1373,7 +1373,12 @@ export class AgentDispatcher {
         // A model can name a tool it was not offered. On the user's own
         // machine that is refused here, not left to a handler that assumes
         // the web product's sandbox.
-        const result = agentType === "local_agent" && !LOCAL_AGENT_TOOLS.has(tc.name)
+        // A tool from one of the user's own MCP servers (P2) is not on the
+        // native allow-list by name, but it IS offered: it is in a registry the
+        // classifier built, and executeTool takes it through the same read path
+        // or approval gate as on the web.
+        const offeredMcp = readMcpRegistry.has(tc.name) || writeProxyRegistry.has(tc.name);
+        const result = agentType === "local_agent" && !LOCAL_AGENT_TOOLS.has(tc.name) && !offeredMcp
           ? notOfferedLocally(tc.name)
           : await executeTool(tc.name, tc.arguments, {
           contextFiles,

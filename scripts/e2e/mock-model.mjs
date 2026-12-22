@@ -27,6 +27,11 @@ export const CHECK_FAILURE_TEXT = "fixed.txt is missing";
 // Phase 2, M6: a finding written in one turn and handed back on the next.
 export const NOTE_PROMPT = "NOTE-THIS: where does the config come from?";
 export const RECALL_PROMPT = "RECALL-THIS: what do you know already?";
+// P2: a tool from the user's own MCP server. The mock calls it when it is
+// offered and quotes what came back, so the run sees the server's own words.
+export const MCP_PROMPT = "MCP-READ: what does note 5 say?";
+export const MCP_REPLY = "The notes server said:";
+export const MCP_ABSENT_REPLY = "No notes tool was offered to me.";
 export const FINDING_TEXT = "The config loader lives in src/config.js and reads PORT from the environment.";
 export const NOTE_REPLY = "The config comes from src/config.js.";
 export const RECALL_REPLY = "I already knew where the config lives.";
@@ -84,6 +89,20 @@ function reply(j, requests) {
     return { content: NOTE_REPLY };
   }
   if (toolNames.length > 0 && firstUser.includes(`USER MESSAGE:\n${RECALL_PROMPT}`)) return { content: RECALL_REPLY };
+  if (toolNames.length > 0 && firstUser.includes(`USER MESSAGE:\n${MCP_PROMPT}`)) {
+    if (!toolNames.includes("notes__get_note")) return { content: MCP_ABSENT_REPLY };
+    if (toolResults === 0) {
+      return {
+        tool_calls: [{
+          index: 0, id: "call_mcp", type: "function",
+          function: { name: "notes__get_note", arguments: JSON.stringify({ id: "5" }) },
+        }],
+        finish: "tool_calls",
+      };
+    }
+    const last = [...msgs].reverse().find((m) => m.role === "tool");
+    return { content: `${MCP_REPLY} ${text(last)}` };
+  }
   if (toolNames.includes("write_files") && all.includes("CHECKED")) {
     // Only straight after the nudge: once the fix's tool result is back, the
     // last message is that result, not the nudge, and the model answers.

@@ -45,7 +45,7 @@ export type SessionInput =
   | { readonly kind: "prompt"; readonly text: string };
 
 /** The commands a session understands. An allow-list, deliberately (bite #34). */
-export const SESSION_COMMANDS = ["help", "exit", "quit", "config", "doctor", "where", "undo", "memory", "forget"] as const;
+export const SESSION_COMMANDS = ["help", "exit", "quit", "config", "doctor", "where", "undo", "memory", "forget", "mcp"] as const;
 export type SessionCommand = (typeof SESSION_COMMANDS)[number];
 
 export const SESSION_HELP = `In a session:
@@ -60,6 +60,7 @@ export const SESSION_HELP = `In a session:
                     files (LAMPCODE.md, AGENTS.md, CLAUDE.md) and the findings
                     kept from earlier turns
   /forget           delete the kept findings (instruction files are untouched)
+  /mcp              the MCP servers this session uses, and why any is not
   /exit             leave (Ctrl-D does the same)
 
 Ctrl-C during a build ends the session. It cannot cancel one build and keep the
@@ -111,6 +112,9 @@ export interface SessionDeps {
   readonly memory: () => Promise<readonly string[]>;
   /** `/forget`. Returns the lines to print. */
   readonly forget: () => Promise<readonly string[]>;
+  /** `/mcp`. Connects the session's servers if no turn has yet, and says
+   *  what each one is doing. */
+  readonly mcp: () => Promise<readonly string[]>;
   /** The opening lines, including what a build costs. */
   readonly banner: readonly string[];
 }
@@ -183,6 +187,18 @@ export async function runSession(deps: SessionDeps): Promise<SessionResult> {
           for (const l of await deps.undo(input.rest === "force")) io.out(l);
         } catch (err) {
           io.err(`Undo failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        continue;
+      }
+      if (input.name === "mcp") {
+        if (input.rest !== "") {
+          io.err(`/mcp takes nothing. To approve a project server, run \`lampcode mcp approve <name>\` in another terminal and start a new session.`);
+          continue;
+        }
+        try {
+          for (const l of await deps.mcp()) io.out(l);
+        } catch (err) {
+          io.err(`/mcp failed: ${err instanceof Error ? err.message : String(err)}`);
         }
         continue;
       }

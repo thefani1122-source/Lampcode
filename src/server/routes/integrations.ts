@@ -1576,6 +1576,13 @@ export interface ActiveMcpServer {
   oauthSession?: McpOAuthSession | undefined;
   persistOAuthSession?: ((session: McpOAuthSession) => Promise<void>) | undefined;
   oauthRedirectUrl?: string | undefined;
+  /** A server on the user's own machine (local-hub.ts): an already-connected
+   *  client, shared for the life of the process and NEVER closed by a caller.
+   *  When present it replaces the URL entirely — a stdio server has none. */
+  localClient?: (() => Promise<import("@modelcontextprotocol/sdk/client/index.js").Client>) | undefined;
+  /** Values to scrub from anything this server returns: a local server's
+   *  credentials live in its env, which none of the fields above carry. */
+  redact?: readonly string[] | undefined;
 }
 
 /**

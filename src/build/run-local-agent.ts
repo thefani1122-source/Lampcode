@@ -64,6 +64,11 @@ import {
 } from "../agents/project-checks.js";
 import { changedSince, snapshotFolder } from "../agents/folder-snapshot.js";
 import { localShell } from "../preview/local-shell.js";
+import { describeServerStates, localMcpHub, type LocalMcpHub } from "../mcp/local-hub.js";
+import type { ActiveMcpServer } from "../server/routes/integrations.js";
+
+/** Hubs whose server states were already shown, so a session says them once. */
+const mcpReported = new WeakSet<LocalMcpHub>();
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { costCeiling } from "../server/cost-ceiling.js";
@@ -285,6 +290,29 @@ export async function runLocalAgent(
       return measured;
     };
 
+    // The user's own MCP servers (P2), connected once per process. Each one
+    // that is not usable says why, once — a server that silently contributes
+    // nothing reads as "the feature does not work" (dispatcher.ts, 2026-10-04).
+    const hub = localMcpHub();
+    let mcpServers: ActiveMcpServer[] = [];
+    if (hub !== null) {
+      const firstTime = !mcpReported.has(hub);
+      const states = await hub.start();
+      mcpServers = hub.activeServers();
+      if (firstTime) {
+        mcpReported.add(hub);
+        // Shown, not internal: "why does the agent not have my tools" is
+        // answered here or nowhere. A usable server is one dim line; one that
+        // is not is a warning with the remedy in it.
+        const lines = describeServerStates(states);
+        states.forEach((st, i) => {
+          const text = `MCP ${lines[i]}`;
+          if (st.state === "connected") server?.thinking(sessionId, { text, sessionId });
+          else server?.emitToRoom(sessionId, "build:warning", { sessionId, message: text });
+        });
+      }
+    }
+
     server?.thinking(sessionId, { text: "Reading your project…", sessionId, internal: true });
     const [repoMap, history, instructions, memory] = await Promise.all([
       buildRepoMap(dir),
@@ -339,6 +367,7 @@ export async function runLocalAgent(
       // "unavailable", decided here from the surface, never by the model.
       noPreview: true,
       userPrompt: prompt,
+      ...(mcpServers.length > 0 ? { mcpServers } : {}),
       costGuard: { cumulativeUsd: 0, maxUsd: MAX_TURN_COST_USD },
       finishObjection: async (attempt) => {
         const m = await measure();

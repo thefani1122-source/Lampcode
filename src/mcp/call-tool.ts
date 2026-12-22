@@ -37,6 +37,13 @@ export interface McpCallTarget {
   oauthRedirectUrl?: string | undefined;
   /** The tool's real name on the server, without the serverSlug__ prefix. */
   mcpToolName: string;
+  /** A server on the user's own machine (local-hub.ts): an already-connected
+   *  client, shared for the life of the process and NEVER closed by a caller.
+   *  When present it replaces the URL entirely — a stdio server has none. */
+  localClient?: (() => Promise<import("@modelcontextprotocol/sdk/client/index.js").Client>) | undefined;
+  /** Values to scrub from anything this server returns: a local server's
+   *  credentials live in its env, which none of the fields above carry. */
+  redact?: readonly string[] | undefined;
 }
 
 function redactTargetCredentials(value: string, target: McpCallTarget): string {
@@ -45,7 +52,7 @@ function redactTargetCredentials(value: string, target: McpCallTarget): string {
   const oauthValues = target.oauthSession
     ? Object.values(target.oauthSession.tokens ?? {}).concat(target.oauthSession.codeVerifier ? [target.oauthSession.codeVerifier] : [])
     : [];
-  const secrets = [target.authToken, ...Object.values(target.authHeaders ?? {}), ...querySecrets, ...oauthValues].filter(
+  const secrets = [target.authToken, ...Object.values(target.authHeaders ?? {}), ...querySecrets, ...oauthValues, ...(target.redact ?? [])].filter(
     (secret): secret is string => typeof secret === "string" && secret.length >= 4,
   );
   let safe = sanitizeMcpError(value);
@@ -73,21 +80,31 @@ export async function callMcpTool(
     : null;
 
   try {
-    const connected = await connectMcpClient({
-      url: target.serverUrl,
-      clientName,
-      headers,
-      fetch: fetchImpl,
-      timeoutMs: 8_000,
-      ...(oauth ? { authProvider: oauth.provider } : {}),
-    }, async (activeClient) => {
+    const listed = async (activeClient: Client): Promise<true> => {
       const { tools } = await activeClient.listTools();
       if (!tools.some((tool) => tool.name === target.mcpToolName)) {
         throw new Error("mcp_tool_not_found");
       }
       return true;
-    });
-    client = connected.client;
+    };
+    // A server on the user's machine is already connected and shared; it is
+    // used as it is and, below, never closed — closing it would stop a stdio
+    // server every other call in this process still needs.
+    const connected = target.localClient
+      ? await (async () => {
+          const shared = await target.localClient!();
+          await listed(shared);
+          return { client: shared };
+        })()
+      : await connectMcpClient({
+          url: target.serverUrl,
+          clientName,
+          headers,
+          fetch: fetchImpl,
+          timeoutMs: 8_000,
+          ...(oauth ? { authProvider: oauth.provider } : {}),
+        }, listed);
+    if (!target.localClient) client = connected.client;
 
     const callResult = await (async () => {
       let timeoutHandle: ReturnType<typeof setTimeout> | undefined;

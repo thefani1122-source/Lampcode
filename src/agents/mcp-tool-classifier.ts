@@ -76,7 +76,7 @@ function serverSecrets(server: ActiveMcpServer): string[] {
     : [];
   let urlValues: string[] = [];
   try { urlValues = [...new URL(server.url).searchParams.values()]; } catch { /* invalid endpoint will fail discovery */ }
-  return [server.authToken, ...Object.values(server.authHeaders ?? {}), ...oauthValues, ...urlValues].filter(
+  return [server.authToken, ...Object.values(server.authHeaders ?? {}), ...oauthValues, ...urlValues, ...(server.redact ?? [])].filter(
     (value): value is string => typeof value === "string" && value.length > 0,
   );
 }
@@ -120,6 +120,9 @@ export interface WriteMcpMeta {
   oauthSession?: ActiveMcpServer["oauthSession"];
   persistOAuthSession?: ActiveMcpServer["persistOAuthSession"];
   oauthRedirectUrl?: string | undefined;
+  /** See ActiveMcpServer: a server on the user's machine, already connected. */
+  localClient?: ActiveMcpServer["localClient"];
+  redact?: ActiveMcpServer["redact"];
   /** Original tool name on the MCP server (without the serverSlug__ prefix). */
   mcpToolName: string;
   /** How dangerous this call is taken to be (H2/H3). The strongest of what the
@@ -183,14 +186,18 @@ async function discoverServerTools(
     : null;
 
   try {
-    const connected = await connectMcpClient({
-      url: server.url,
-      clientName: "lampcode-discovery",
-      headers,
-      fetch: fetchImpl,
-      timeoutMs: DISCOVERY_TIMEOUT_MS,
-      ...(oauth ? { authProvider: oauth.provider } : {}),
-    }, async (activeClient) => (await activeClient.listTools()).tools);
+    // A server on the user's machine is connected once and shared (local-hub.ts):
+    // listed on it directly, and never closed here.
+    const connected = server.localClient
+      ? { client: undefined, validation: (await (await server.localClient()).listTools()).tools }
+      : await connectMcpClient({
+          url: server.url,
+          clientName: "lampcode-discovery",
+          headers,
+          fetch: fetchImpl,
+          timeoutMs: DISCOVERY_TIMEOUT_MS,
+          ...(oauth ? { authProvider: oauth.provider } : {}),
+        }, async (activeClient) => (await activeClient.listTools()).tools);
     client = connected.client;
     const tools = connected.validation;
 
@@ -342,6 +349,8 @@ export function buildReadToolDefinitions(
       oauthSession: server.oauthSession,
       persistOAuthSession: server.persistOAuthSession,
       oauthRedirectUrl: server.oauthRedirectUrl,
+      localClient: server.localClient,
+      redact: server.redact,
       mcpToolName: t.toolName,
       tier: "read",
       capability,
@@ -430,6 +439,8 @@ export function buildWriteProxyDefinitions(
       oauthSession: server.oauthSession,
       persistOAuthSession: server.persistOAuthSession,
       oauthRedirectUrl: server.oauthRedirectUrl,
+      localClient: server.localClient,
+      redact: server.redact,
       mcpToolName: t.toolName,
       tier,
       capability,

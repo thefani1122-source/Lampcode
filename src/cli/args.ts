@@ -20,7 +20,7 @@
  *    something unrelated.
  */
 
-export type Command = "build" | "doctor" | "config" | "session" | "host" | "undo" | "help" | "version";
+export type Command = "build" | "doctor" | "config" | "session" | "host" | "undo" | "mcp" | "help" | "version";
 
 export interface ParsedArgs {
   readonly command: Command;
@@ -57,6 +57,10 @@ export const USAGE = `lampcode — build an app from a prompt, on this machine o
   lampcode undo                    reverse the last turn's file changes in this
                                    folder; refused if you edited them since
   lampcode undo force              the same, restoring your later edits away too
+  lampcode mcp                     list the MCP servers in .mcp.json and
+                                   ~/.lampcode/mcp.json, and whether each connects
+  lampcode mcp approve <name|all>  allow a server from THIS project's .mcp.json to
+                                   run on this machine, exactly as it is written
   lampcode host                    serve one build at a time over stdin/stdout as
                                    JSON lines — what the desktop window talks to,
                                    not meant to be typed
@@ -122,7 +126,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
 
     if (
       command === null &&
-      (arg === "build" || arg === "doctor" || arg === "config" || arg === "session" || arg === "host" || arg === "undo")
+      (arg === "build" || arg === "doctor" || arg === "config" || arg === "session" || arg === "host" || arg === "undo" || arg === "mcp")
     ) {
       command = arg;
       continue;
@@ -160,6 +164,14 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   if (command === "undo" && prompt !== "" && prompt !== "force") {
     throw new ArgumentError(
       `\`lampcode undo\` takes nothing, or the word "force". "${prompt}" is neither.\n\n${USAGE}`,
+    );
+  }
+
+  // `mcp` lists, or approves by name. Nothing else: a word it guessed at
+  // could approve a program nobody read.
+  if (command === "mcp" && prompt !== "" && !/^approve \S+$/.test(prompt)) {
+    throw new ArgumentError(
+      `\`lampcode mcp\` takes nothing, or \`approve <name>\` (or \`approve all\`). "${prompt}" is neither.\n\n${USAGE}`,
     );
   }
 

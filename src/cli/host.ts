@@ -84,7 +84,7 @@ export interface HostDeps {
   readonly installPieces: (
     ctx: HostContext,
     reporter: BuildReporter,
-  ) => Promise<{ readonly restore: () => void }>;
+  ) => Promise<{ readonly restore: () => void | Promise<void> }>;
   /** Registers what an interrupt has to release. */
   readonly registerCleanup: (
     ctx: HostContext,
@@ -304,7 +304,9 @@ export async function host(ctx: HostContext, deps: HostDeps): Promise<number> {
     reporter.status("stopping", "the window closed the pipe");
     return 0;
   } finally {
-    pieces.restore();
+    // Awaited: it also stops the MCP servers this window's turns started and
+    // waits until their processes are gone (P2).
+    await pieces.restore();
     interrupt.restore();
   }
 }

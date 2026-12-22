@@ -77,6 +77,7 @@ function harness(
     undo: async (force) => { undos.push(force); return [`UNDO-LINE force=${force}`]; },
     memory: async () => ["MEMORY-LINE"],
     forget: async () => ["FORGET-LINE"],
+    mcp: async () => ["MCP-LINE"],
   };
 
   return { deps, out, err, built, doctored: () => doctored, configured: () => configured, wheres: () => wheres, undos };

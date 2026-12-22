@@ -112,8 +112,13 @@ ok("the dispatcher's comment stripper left it whole",
   `${dispatcherRaw.length} → ${dispatcherCode.length}`);
 ok("the dispatcher filters the OFFER by the allow-list",
   /agentType === "local_agent"\s*\?\s*\[\.\.\.allNativeDefs, \.\.\.LOCAL_ONLY_TOOLS\]\s*\.filter\(\(d\) => LOCAL_AGENT_TOOLS\.has\(d\.name\)\)/.test(dispatcherCode));
+// Since P2 (2026-12-22) the one exception is a tool from the user's OWN MCP
+// servers, and only when the classifier put it in a registry this dispatch
+// built — the same read path or approval gate as on the web.
 ok("and refuses EXECUTION of anything else",
-  /agentType === "local_agent" && !LOCAL_AGENT_TOOLS\.has\(tc\.name\)\s*\?\s*notOfferedLocally\(tc\.name\)/.test(dispatcherCode));
+  /agentType === "local_agent" && !LOCAL_AGENT_TOOLS\.has\(tc\.name\) && !offeredMcp\s*\?\s*notOfferedLocally\(tc\.name\)/.test(dispatcherCode));
+ok("where the only exception is a name in a registry the classifier built",
+  /const offeredMcp = readMcpRegistry\.has\(tc\.name\) \|\| writeProxyRegistry\.has\(tc\.name\);/.test(dispatcherCode));
 ok("a surface with no preview starts the page gate as unavailable",
   /if \(options\.noPreview === true\) gateResults\.checkPage = "unavailable";/.test(dispatcherCode));
 ok("the free in-loop checks do not run on the agent's partial slice of a repository",
