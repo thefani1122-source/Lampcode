@@ -301,13 +301,15 @@ export async function runLocalAgent(
       mcpServers = hub.activeServers();
       if (firstTime) {
         mcpReported.add(hub);
-        // Shown, not internal: "why does the agent not have my tools" is
-        // answered here or nowhere. A usable server is one dim line; one that
-        // is not is a warning with the remedy in it.
+        // Shown either way: "why does the agent not have my tools" is answered
+        // here or nowhere. A usable server is one dim status line; one that is
+        // not is a warning with the remedy in it.
         const lines = describeServerStates(states);
         states.forEach((st, i) => {
           const text = `MCP ${lines[i]}`;
-          if (st.state === "connected") server?.thinking(sessionId, { text, sessionId });
+          // Pipeline status, so `internal` — without it the terminal marks the
+          // line `┊`, which is how it shows the MODEL's reasoning.
+          if (st.state === "connected") server?.thinking(sessionId, { text, sessionId, internal: true });
           else server?.emitToRoom(sessionId, "build:warning", { sessionId, message: text });
         });
       }

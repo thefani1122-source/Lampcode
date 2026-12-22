@@ -176,6 +176,15 @@ function describeArg(value: unknown): string | undefined {
  * raw identifier — a new tool should look unpolished, not broken.
  */
 function fallback(tool: string): Phrase {
+  // `<server>__<tool>` is a connected service's tool (MCP, REST). Read as
+  // words it came out "Ran notes  get note" (a real turn, 2026-12-22); the
+  // server and the tool are two things and are named as two things.
+  const sep = tool.indexOf("__");
+  if (sep > 0) {
+    const server = tool.slice(0, sep);
+    const words = tool.slice(sep + 2).replace(/_/g, " ");
+    return { past: `Ran ${words} on ${server}`, present: `Running ${words} on ${server}` };
+  }
   const words = tool.replace(/_/g, " ");
   return { past: `Ran ${words}`, present: `Running ${words}` };
 }

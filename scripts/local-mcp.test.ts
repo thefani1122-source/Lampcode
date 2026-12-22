@@ -309,6 +309,16 @@ try {
       /restore: async \(\) => \{\s*await hub\?\.close\(\)/.test(main) && (main.match(/await pieces\.restore\(\)/g) ?? []).length === 2);
   }
 
+  {
+    const { narrateTool } = await import("../src/agents/tool-narration.js");
+    const said = narrateTool("notes__get_note", { id: "5" }).label;
+    ok("a connected service's tool is narrated as a tool ON a server, not as run-together words",
+      /get note on notes/.test(said) && !/notes  get/.test(said), said);
+    const turn = readFileSync("src/build/run-local-agent.ts", "utf8");
+    ok("a connected server's status line is pipeline status, not the model's reasoning",
+      /st\.state === "connected"\) server\?\.thinking\(sessionId, \{ text, sessionId, internal: true \}\)/.test(turn));
+  }
+
   // ── Windows launch, and the CLI words ───────────────────────────────────
   {
     const w = hubMod.stdioLaunch("win32", "npx", ["-y", "pkg"]);
