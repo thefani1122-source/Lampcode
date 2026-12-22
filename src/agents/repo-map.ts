@@ -110,6 +110,21 @@ async function walkPaths(dir: string, maxWalk: number): Promise<{ paths: string[
   return { paths: out, floor: false };
 }
 
+/**
+ * The project's files as the map sees them: git's list (tracked and untracked,
+ * minus what .gitignore excludes) or, outside a work tree, a bounded walk that
+ * skips the usual build and cache folders. Lampcode's own records are never in it.
+ */
+export async function listProjectPaths(
+  dir: string,
+  maxWalk: number = DEFAULTS.maxWalk,
+): Promise<{ paths: string[]; source: "git" | "walk"; floor: boolean }> {
+  const fromGit = await gitPaths(dir);
+  if (fromGit !== null) return { paths: fromGit.filter((p) => !isOwnRecord(p)), source: "git", floor: false };
+  const walked = await walkPaths(dir, maxWalk);
+  return { paths: walked.paths.filter((p) => !isOwnRecord(p)), source: "walk", floor: walked.floor };
+}
+
 /** Lampcode's own records never belong in the map, git-tracked or not. */
 function isOwnRecord(path: string): boolean {
   return path === ".lampcode" || path.startsWith(".lampcode/");

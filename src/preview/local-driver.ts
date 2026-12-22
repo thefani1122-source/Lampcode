@@ -43,10 +43,11 @@
  * entire home network.
  */
 
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { access, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, resolve as resolvePath, dirname, relative, sep } from "node:path";
 import { protectedPathReason } from "./user-paths.js";
+import { localShell, LocalShellUnavailableError, treeKill } from "./local-shell.js";
 
 import type {
   SandboxCommandResult,
@@ -229,7 +230,20 @@ async function descendantsOf(pid: number): Promise<number[]> {
  * which `descendantsOf` can no longer see. Windows has no process groups in
  * this sense; it keeps the descendant walk.
  */
-const GROUPS = process.platform !== "win32";
+const KILL = treeKill(process.platform);
+const GROUPS = KILL.groups;
+
+/** Windows: the whole tree by parent id, since there are no process groups.
+ *  Synchronous on purpose — the exit hook below may not wait. */
+function killTreeWindows(pid: number | undefined): void {
+  if (KILL.command === null || pid === undefined) return;
+  const { file, args } = KILL.command(pid);
+  try {
+    execFileSync(file, args, { stdio: "ignore", windowsHide: true, timeout: 5_000 });
+  } catch {
+    // Exit 128: no such process — already gone, which is the goal.
+  }
+}
 
 function killGroup(pid: number | undefined): void {
   if (!GROUPS || pid === undefined) return;
@@ -258,6 +272,7 @@ function track(child: ChildProcess): void {
     process.once("exit", () => {
       for (const c of LIVE) {
         killGroup(c.pid);
+        killTreeWindows(c.pid);
         try {
           c.kill("SIGKILL");
         } catch {
@@ -283,6 +298,10 @@ function exited(child: ChildProcess, ms: number): Promise<void> {
 async function killTree(child: ChildProcess): Promise<void> {
   killGroup(child.pid);
   if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  if (!GROUPS) {
+    killTreeWindows(child.pid);
+    return;
+  }
   for (const pid of await descendantsOf(child.pid)) {
     try {
       process.kill(pid, "SIGKILL");
@@ -304,13 +323,18 @@ function makeHandle(projectDir: string, sandboxId: string, hidden: ReadonlySet<s
     opts: SandboxRunOptions = {},
   ): Promise<SandboxCommandResult> {
     const cwd = opts.cwd ? containedPath(root, opts.cwd) : root;
-    // bash -lc, not a bare exec: callers pass whole shell lines
-    // (`cd x && npm run build`, pipes, `&&`), exactly as they do to E2B.
-    const child = spawn("bash", ["-lc", command], {
+    // A shell, not a bare exec: callers pass whole shell lines
+    // (`cd x && npm run build`, pipes, `&&`), exactly as they do to E2B. Which
+    // bash is a per-platform decision (local-shell.ts): Git Bash on Windows,
+    // never WSL's, and a refusal naming the remedy when there is none.
+    const shell = localShell();
+    if (!shell.ok) throw new LocalShellUnavailableError(shell.reason);
+    const child = spawn(shell.file, shell.argsFor(command), {
       cwd,
       env: commandEnvironment(process.env, opts.envs, hidden),
       stdio: ["ignore", "pipe", "pipe"],
       detached: GROUPS,
+      windowsHide: true,
     });
 
     let stdout = "";

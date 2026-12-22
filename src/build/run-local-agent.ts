@@ -62,6 +62,8 @@ import {
   type ProjectCheckPlan,
   type ProjectCheckResult,
 } from "../agents/project-checks.js";
+import { changedSince, snapshotFolder } from "../agents/folder-snapshot.js";
+import { localShell } from "../preview/local-shell.js";
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { costCeiling } from "../server/cost-ceiling.js";
@@ -93,6 +95,25 @@ export function localProvider(mode: string): "anthropic" | "modal" {
 }
 
 /** The task the model is handed: the history, the map, and the message. */
+/**
+ * One line telling the model which machine its commands run on (2026-12-22).
+ * Without it a model writes GNU-only flags on macOS (`sed -i` without its
+ * suffix argument edits nothing and errors) and `python3` on Windows, where the
+ * name is `python`.
+ */
+export function machineLine(platform: NodeJS.Platform, shellLabel: string): string {
+  if (platform === "win32") {
+    return (
+      `MACHINE: Windows. Commands run in ${shellLabel}: write POSIX shell syntax with forward slashes in paths. ` +
+      "Python is `python` (not `python3`), and a server is stopped with stop_process, not kill."
+    );
+  }
+  if (platform === "darwin") {
+    return `MACHINE: macOS. Commands run in ${shellLabel} with BSD tools: \`sed -i ''\` takes a suffix argument, and \`grep -P\` is not available.`;
+  }
+  return `MACHINE: ${platform === "linux" ? "Linux" : platform}. Commands run in ${shellLabel}.`;
+}
+
 export function localTaskDescription(args: {
   history: Array<{ role: "user" | "assistant"; content: string }>;
   repoMap: string;
@@ -101,6 +122,8 @@ export function localTaskDescription(args: {
   instructions?: string;
   /** The model's findings from earlier turns (project-memory.ts); "" for none. */
   findings?: string;
+  /** `machineLine(...)`; "" leaves it out. */
+  machine?: string;
 }): string {
   const historyBlock =
     args.history.length === 0
@@ -113,7 +136,8 @@ export function localTaskDescription(args: {
         "\n\n";
   // Instructions first: they are the standing rules for everything below.
   const memory = [args.instructions ?? "", args.findings ?? ""].filter((b) => b !== "").map((b) => `${b}\n\n`).join("");
-  return `${memory}${historyBlock}${args.repoMap}\n\nUSER MESSAGE:\n${args.prompt}`;
+  const machine = args.machine ? `${args.machine}\n` : "";
+  return `${memory}${historyBlock}${machine}${args.repoMap}\n\nUSER MESSAGE:\n${args.prompt}`;
 }
 
 /**
@@ -221,16 +245,27 @@ export async function runLocalAgent(
     // made, so the turn can be undone (phase 2, M3 — turn-journal.ts).
     beginWorkspaceTurn(projectId, sessionId, prompt);
 
+    // What the folder looked like before the model touched it, so a change a
+    // COMMAND makes (`sed -i`, a generator, a formatter) is seen as well as one
+    // made through the tools. Taken before the dispatch; null if it cannot be.
+    const before = await snapshotFolder(dir).catch(() => null);
+    let changedByCommands: string[] = [];
+
     // The project's own checks (M4). Run only once this turn has changed a
-    // file through the tools, and at most once per state of those files. A
-    // turn that only ran commands is not measured: `npm test` is recorded as a
-    // command that MAY change the folder, and checking after a question that
-    // ran the tests would hand the model failures it never caused.
+    // file — through the tools, or through a command that really changed one
+    // (2026-12-22) — and at most once per state of those files. A turn that
+    // only RAN commands, changing nothing, is not measured: checking after a
+    // question that ran the tests would hand the model failures it never caused.
     let measured: { key: string; plan: ProjectCheckPlan; results: ProjectCheckResult[] } | null = null;
     const measure = async (): Promise<{ plan: ProjectCheckPlan; results: ProjectCheckResult[] } | null> => {
       const activity = peekWorkspaceTurn(projectId);
-      if (activity === null || activity.files.length === 0) return null;
-      const key = workspaceStateKey(dir, activity.files);
+      if (activity === null) return null;
+      if (activity.commands.length > 0 && before !== null) {
+        changedByCommands = (await changedSince(dir, before)).filter((p) => !activity.files.includes(p));
+      }
+      const touched = [...activity.files, ...changedByCommands];
+      if (touched.length === 0) return null;
+      const key = workspaceStateKey(dir, touched);
       if (measured !== null && measured.key === key) return measured;
       const plan = detectProjectChecks(dir);
       server?.thinking(sessionId, {
@@ -288,6 +323,10 @@ export async function runLocalAgent(
           prompt,
           instructions: instructions.text,
           findings: findingsBlock(memory.findings),
+          machine: (() => {
+            const shell = localShell();
+            return machineLine(process.platform, shell.ok ? shell.label : "bash");
+          })(),
         }),
         outputFormat: "markdown",
       },
@@ -336,7 +375,10 @@ export async function runLocalAgent(
       }
     }
 
-    const changed = [...new Set([...Object.keys(result.generatedFiles), ...result.deletedFiles])];
+    const changedByTools = [...new Set([...Object.keys(result.generatedFiles), ...result.deletedFiles])];
+    const byCommandsOnly = changedByCommands.filter((p) => !changedByTools.includes(p));
+    // Both count as a change: the turn is a success only if it was measured.
+    const changed = [...changedByTools, ...byCommandsOnly];
     const answered = (result.finalContent || result.content || "").trim();
     const cutShort = result.budgetExhausted || result.turnsExhausted;
     const summary = answered || emptyAnswerText(result);
@@ -405,8 +447,11 @@ export async function runLocalAgent(
       ...(changed.length > 0 || undoable || stillRunning !== ""
         ? {
             hint: (
-              (changed.length > 0
-                ? `Changed: ${changed.slice(0, 12).join(", ")}${changed.length > 12 ? `, …and ${changed.length - 12} more` : ""}. `
+              (changedByTools.length > 0
+                ? `Changed: ${changedByTools.slice(0, 12).join(", ")}${changedByTools.length > 12 ? `, …and ${changedByTools.length - 12} more` : ""}. `
+                : "") +
+              (byCommandsOnly.length > 0
+                ? `Changed by commands, which undo cannot reverse: ${byCommandsOnly.slice(0, 12).join(", ")}${byCommandsOnly.length > 12 ? `, …and ${byCommandsOnly.length - 12} more` : ""}. `
                 : "") +
               (changed.length > 0 ? `${verificationLine(verdict)} ` : "") +
               (stillRunning !== "" ? `${stillRunning} ` : "") +

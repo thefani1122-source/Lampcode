@@ -12,7 +12,10 @@
  * Three rules decide what runs, and each one is a way this could go wrong:
  *
  *  - **Only what the project declares.** A script in `package.json`, or `tsc`
- *    when the project has a tsconfig AND its own TypeScript installed. Never a
+ *    when the project has a tsconfig AND its own TypeScript installed; since
+ *    2026-12-22 also pytest when the project configures or declares it,
+ *    `cargo test` for a Cargo.toml, `go test ./...` for a go.mod, and
+ *    `make test` for a Makefile test target. Never a
  *    guess at a test runner the project does not use: a check that fails
  *    because WE picked the wrong command is a nudge the model cannot act on,
  *    paid for with real money.
@@ -28,11 +31,31 @@
  * the runner is handed in, so every case runs against a real temp folder or a
  * fake without the server graph (bite 9).
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { redactShellOutput } from "../verify/shell-policy.js";
 
 export type ProjectCheckKind = "typecheck" | "lint" | "test";
+
+/**
+ * What a folder says about the projects in it besides package.json — the
+ * other half of "only what the project declares" (2026-12-22). Every field is
+ * evidence the project itself put there, never a guess from the language.
+ */
+export interface OtherEcosystemFacts {
+  /** pytest is configured (pytest.ini, conftest.py, [tool.pytest…] in
+   *  pyproject.toml, [tool:pytest] in setup.cfg, [pytest] in tox.ini), or it is
+   *  a declared dependency AND test files exist. */
+  readonly pytest: boolean;
+  /** The interpreter name this machine answers to. */
+  readonly python: "python3" | "python";
+  readonly cargo: boolean;
+  readonly goMod: boolean;
+  /** A Makefile with a `test:` target. */
+  readonly makeTest: boolean;
+}
+
+export const NO_OTHER_ECOSYSTEMS: OtherEcosystemFacts = { pytest: false, python: "python3", cargo: false, goMod: false, makeTest: false };
 
 export interface ProjectCheck {
   readonly kind: ProjectCheckKind;
@@ -40,6 +63,9 @@ export interface ProjectCheck {
   readonly command: string;
   /** Where it came from, in words: `package.json "test" script`. */
   readonly source: string;
+  /** Environment assignments put in front of `command` when it RUNS, kept
+   *  out of `command` so what the user is shown stays the command itself. */
+  readonly runPrefix?: string;
 }
 
 export interface SkippedCheck {
@@ -67,6 +93,8 @@ export interface ProjectCheckResult {
   /** The end of its output, secrets removed. The end is where a failing
    *  suite or compiler puts what matters. */
   readonly tail: string;
+  /** Why an `unavailable` check could not give a verdict, when that is known. */
+  readonly reason?: string;
 }
 
 /** Script names read as a type check, first match wins. */
@@ -99,7 +127,7 @@ function scriptCommand(name: string): string {
  */
 export function planProjectChecks(
   manifest: unknown,
-  facts: { readonly hasTsconfig: boolean; readonly hasLocalTsc: boolean },
+  facts: { readonly hasTsconfig: boolean; readonly hasLocalTsc: boolean; readonly other?: OtherEcosystemFacts },
 ): ProjectCheckPlan {
   const scripts: Record<string, string> = {};
   if (manifest && typeof manifest === "object" && !Array.isArray(manifest)) {
@@ -143,11 +171,34 @@ export function planProjectChecks(
   consider("lint", "lint");
   consider("test", "test");
 
+  // The other toolchains, each only on its own manifest's say-so. A project
+  // that is both (a Node front end over a Python API) gets both.
+  const other = facts.other ?? NO_OTHER_ECOSYSTEMS;
+  if (other.pytest) {
+    // A fresh bytecode cache on every run. Python reuses a .pyc when the
+    // source's mtime (whole seconds) and size match what it recorded, so a
+    // same-size edit inside one second — `a + b` → `a - b` — is tested as the
+    // OLD code and passes. Measured 2026-12-22: this suite's own pytest case
+    // went green on a broken file that way. The prefix redirects both the read
+    // and the write of __pycache__, so the user's folder is not touched either.
+    checks.push({
+      kind: "test",
+      command: `${other.python} -m pytest -q`,
+      source: "the project's pytest configuration",
+      runPrefix: 'PYTHONPYCACHEPREFIX="${TMPDIR:-/tmp}/lampcode-pyc-$$"',
+    });
+  }
+  if (other.cargo) checks.push({ kind: "test", command: "cargo test", source: "Cargo.toml" });
+  if (other.goMod) checks.push({ kind: "test", command: "go test ./...", source: "go.mod" });
+  if (other.makeTest && !checks.some((c) => c.kind === "test")) {
+    checks.push({ kind: "test", command: "make test", source: "the Makefile's test target" });
+  }
+
   const noneReason =
     checks.length > 0
       ? null
       : manifest === null
-        ? "there is no package.json here, so the project declares no checks"
+        ? "there is no package.json here, and no pytest setup, Cargo.toml, go.mod or Makefile test target, so the project declares no checks"
         : skipped.length > 0
           ? "every check script this project declares was skipped"
           : "package.json declares no test, lint or typecheck script";
@@ -170,7 +221,64 @@ export function detectProjectChecks(dir: string): ProjectCheckPlan {
   return planProjectChecks(manifest, {
     hasTsconfig: existsSync(join(dir, "tsconfig.json")),
     hasLocalTsc: existsSync(join(dir, "node_modules", ".bin", "tsc")),
+    other: detectOtherEcosystems(dir),
   });
+}
+
+function readText(path: string): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+/** Reads the evidence for OtherEcosystemFacts off the folder. Never throws. */
+export function detectOtherEcosystems(dir: string, platform: NodeJS.Platform = process.platform): OtherEcosystemFacts {
+  const pyproject = readText(join(dir, "pyproject.toml"));
+  const configured =
+    existsSync(join(dir, "pytest.ini")) ||
+    existsSync(join(dir, "conftest.py")) ||
+    /^\[tool\.pytest/m.test(pyproject) ||
+    /^\[tool:pytest\]/m.test(readText(join(dir, "setup.cfg"))) ||
+    /^\[pytest\]/m.test(readText(join(dir, "tox.ini")));
+  const declared =
+    /\bpytest\b/.test(pyproject) ||
+    ["requirements.txt", "requirements-dev.txt", "requirements_dev.txt", "dev-requirements.txt"].some((f) =>
+      /^\s*pytest\b/im.test(readText(join(dir, f))),
+    );
+  let hasTestFiles = existsSync(join(dir, "tests")) || existsSync(join(dir, "test"));
+  if (!hasTestFiles) {
+    try {
+      hasTestFiles = readdirSync(dir).some((n) => /^test_.*\.py$|_test\.py$/.test(n));
+    } catch {
+      hasTestFiles = false;
+    }
+  }
+  return {
+    pytest: configured || (declared && hasTestFiles),
+    python: platform === "win32" ? "python" : "python3",
+    cargo: existsSync(join(dir, "Cargo.toml")),
+    goMod: existsSync(join(dir, "go.mod")),
+    makeTest: /^test\s*:/m.test(readText(join(dir, "Makefile"))),
+  };
+}
+
+/**
+ * A check that could not RUN must not read as one that failed: the model
+ * cannot fix a toolchain that is not installed, and a nudge saying "pytest
+ * failed" when pytest is absent buys a wasted round. Exit 127 is the shell's
+ * "command not found"; pytest has two codes of its own.
+ */
+export function unavailableReason(command: string, exitCode: number, output: string): string | null {
+  if (exitCode === 127 || /is not recognized as an internal or external command/i.test(output)) {
+    return `\`${command.split(" ")[0]}\` is not installed or not on PATH`;
+  }
+  if (/-m pytest\b/.test(command)) {
+    if (exitCode === 1 && /No module named pytest/.test(output)) return "pytest is not installed for this Python";
+    if (exitCode === 5) return "pytest collected no tests";
+  }
+  return null;
 }
 
 /** What runs one command in the project folder — `runShellCommand`'s shape. */
@@ -199,7 +307,7 @@ export async function runProjectChecks(
   const out: ProjectCheckResult[] = [];
   for (const check of checks) {
     const t0 = now();
-    const r = await run(`CI=true ${check.command}`, timeoutMs).catch(() => null);
+    const r = await run(`CI=true ${check.runPrefix ? `${check.runPrefix} ` : ""}${check.command}`, timeoutMs).catch(() => null);
     const ms = now() - t0;
     if (r === null || !r.ran || r.exitCode === null) {
       out.push({
@@ -212,13 +320,15 @@ export async function runProjectChecks(
       });
       continue;
     }
+    const why = r.exitCode === 0 ? null : unavailableReason(check.command, r.exitCode, `${r.stdout}\n${r.stderr}`);
     out.push({
       kind: check.kind,
       command: check.command,
-      verdict: r.exitCode === 0 ? "pass" : "fail",
+      verdict: r.exitCode === 0 ? "pass" : why !== null ? "unavailable" : "fail",
       exitCode: r.exitCode,
       ms,
       tail: tailOf(`${r.stdout}\n${r.stderr}`, r.secrets ?? []),
+      ...(why !== null ? { reason: why } : {}),
     });
   }
   return out;
@@ -229,7 +339,7 @@ export function describeCheckResult(r: ProjectCheckResult): string {
   const secs = `${(r.ms / 1000).toFixed(1)} s`;
   if (r.verdict === "pass") return `✓ ${r.command} passed (${secs})`;
   if (r.verdict === "fail") return `✗ ${r.command} failed (exit ${r.exitCode}, ${secs})`;
-  return `· ${r.command} could not be checked: it did not finish or could not start (${secs})`;
+  return `· ${r.command} could not be checked: ${r.reason ?? "it did not finish or could not start"} (${secs})`;
 }
 
 /**

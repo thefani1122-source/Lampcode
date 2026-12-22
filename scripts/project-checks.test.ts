@@ -229,8 +229,15 @@ ok("no checks, no nudge", pc.checksNudge([], 1) === null);
 {
   const src = stripComments(readFileSync("src/build/run-local-agent.ts", "utf8"));
   ok("the local agent supplies the finish check", /finishObjection: async \(attempt\)/.test(src));
-  ok("checks run only once the turn changed a file through the tools",
-    /activity === null \|\| activity\.files\.length === 0\) return null/.test(src));
+  // Since 2026-12-22 a change a COMMAND made counts too (folder-snapshot.ts);
+  // a turn that changed nothing either way is still not measured.
+  ok("checks run only once the turn changed a file, through the tools or a command",
+    /const touched = \[\.\.\.activity\.files, \.\.\.changedByCommands\];\s*if \(touched\.length === 0\) return null/.test(src));
+  ok("and the folder is only re-read when a command that may change it ran",
+    /if \(activity\.commands\.length > 0 && before !== null\) \{\s*changedByCommands = \(await changedSince\(dir, before\)\)/.test(src));
+  ok("the snapshot is taken before the dispatch",
+    src.indexOf("const before = await snapshotFolder(dir)") > 0 &&
+      src.indexOf("const before = await snapshotFolder(dir)") < src.indexOf("getDispatcher().dispatch("));
   ok("and at most once per state of the changed files", /measured\.key === key\) return measured/.test(src));
   const run = src.indexOf("const checked = await measure()");
   const status = src.indexOf("localTurnStatus({");

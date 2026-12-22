@@ -372,9 +372,16 @@ async function main(): Promise<void> {
   // One sibling is allowed: the protected-path rule (phase 2, M1), which the
   // service asks too, so it lives in one place. It must itself import NOTHING,
   // or this exception becomes the door the hang comes back through.
-  ok("the local driver imports only node builtins at runtime, plus the import-free path rule",
-    topLevelImports.every((m) => m?.startsWith("node:") || m === "./user-paths.js"),
+  // A second sibling since 2026-12-22: the per-platform shell decision
+  // (local-shell.ts), which `doctor` and the build preflight read too. It may
+  // import node builtins and nothing else — checked below, line by line.
+  ok("the local driver imports only node builtins at runtime, plus the path rule and the shell decision",
+    topLevelImports.every((m) => m?.startsWith("node:") || m === "./user-paths.js" || m === "./local-shell.js"),
     `value imports: ${JSON.stringify(topLevelImports)}`);
+  const shellImports = [...readFileSync("src/preview/local-shell.ts", "utf8").matchAll(/^\s*import\s[^;]*?from\s+"([^"]+)"/gm)].map((m) => m[1]);
+  ok("and the shell decision imports node builtins only",
+    shellImports.length > 0 && shellImports.every((m) => m?.startsWith("node:")),
+    JSON.stringify(shellImports));
   const pathRuleSrc = readFileSync("src/preview/user-paths.ts", "utf8");
   ok("and that path rule imports nothing at all",
     !/^\s*import\s/m.test(pathRuleSrc) && /export function protectedPathReason/.test(pathRuleSrc));

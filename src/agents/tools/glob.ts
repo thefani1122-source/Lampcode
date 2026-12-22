@@ -1,4 +1,4 @@
-import { runShellCommand } from "../../preview/e2b-service.js";
+import { runShellCommand, isUserWorkspace } from "../../preview/e2b-service.js";
 import { globMatcher, normalizePath } from "../../verify/search.js";
 import { analysisFiles, inRepoMode } from "../analysis-files.js";
 import { REPO_DIR } from "../../ingest/clone.js";
@@ -41,6 +41,10 @@ import type { ToolExecutionContext } from "../tools.js";
 const PRUNE = [
   "node_modules", ".git", ".next", "dist", "build", "out",
   ".turbo", "coverage", ".vercel", ".cache", "__pycache__", ".venv",
+  // Lampcode's own records in the user's folder: the undo journal keeps COPIES
+  // of the user's files there, and a search that returned them handed the model
+  // stale twins of real code beside the real thing (found 2026-12-22).
+  ".lampcode",
 ];
 
 const MAX_RESULTS = 200;
@@ -106,7 +110,7 @@ function parseFindOutput(stdout: string, withMtime: boolean): Found[] {
 function searchRoot(ctx: ToolExecutionContext): { cd: string; label: string } {
   return inRepoMode(ctx)
     ? { cd: `cd ${REPO_DIR} && `, label: "the ingested repository" }
-    : { cd: "", label: "the sandbox filesystem" };
+    : { cd: "", label: ctx.projectId && isUserWorkspace(ctx.projectId) ? "your project folder" : "the sandbox filesystem" };
 }
 
 export const globHandler: ToolHandler = async (

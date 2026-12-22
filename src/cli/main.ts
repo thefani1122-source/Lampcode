@@ -40,6 +40,7 @@ import { withRecording } from "./recording-reporter.js";
 import { TerminalReporter } from "./terminal-reporter.js";
 import { describeToolchain, probeToolchain } from "./toolchain.js";
 import { parseDriverName, UnknownDriverError } from "../preview/driver-selection.js";
+import { localShell, portHint } from "../preview/local-shell.js";
 import type { BuildReporter } from "../websocket/build-reporter.js";
 
 export interface CliIo {
@@ -309,6 +310,8 @@ async function doctor(ctx: CommandContext): Promise<number> {
       ? `  builds in ${ctx.projectDir} on this machine. Per-tool network limits cannot be applied here, so an approved-and-limited tool will refuse to run rather than run unlimited.`
       : `  builds in a remote E2B sandbox. Your project's files are uploaded to it.`,
   );
+  const shell = ctx.driverName === "local" ? localShell() : null;
+  if (shell !== null) io.out(shell.ok ? `  ✓ commands run in ${shell.label}` : `  ✗ ${shell.reason}`);
 
   io.out("");
   io.out(`Records ${ctx.storeDir}`);
@@ -328,7 +331,7 @@ async function doctor(ctx: CommandContext): Promise<number> {
     for (const line of describePreflight(pre)) io.out(line);
   }
 
-  return report.canBuild && pre.ok ? 0 : 1;
+  return report.canBuild && pre.ok && (shell === null || shell.ok) ? 0 : 1;
 }
 
 /**
@@ -348,6 +351,16 @@ async function readyToBuild(ctx: CommandContext): Promise<number | null> {
     io.err("");
     io.err("Nothing has been started. Resolve the ✗ lines above and run this again.");
     return 1;
+  }
+  // Before any money is spent: a local build whose commands cannot run would
+  // pay for a model that is then told every command failed.
+  if (ctx.driverName === "local") {
+    const shell = localShell();
+    if (!shell.ok) {
+      io.err(`✗ ${shell.reason}`);
+      io.err("Nothing has been started.");
+      return 1;
+    }
   }
 
   const pre = buildPreflight(process.env, ctx.driverName);
@@ -532,7 +545,7 @@ function registerCleanup(
     ifUnfinished:
       ctx.driverName === "e2b"
         ? "The sandbox may still be RUNNING AND BILLING on E2B until its own 30-minute idle timeout. Stop it from the E2B dashboard."
-        : "A dev server may still be holding its port. Find it with `lsof -i :5173` (and :3001) and stop it.",
+        : `A dev server may still be holding its port. ${portHint(process.platform, [5173, 3001])}`,
     run: async () => {
       const { killSandbox } = await import("../preview/e2b-service.js");
       await killSandbox(projectId);
