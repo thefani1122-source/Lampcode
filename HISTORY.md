@@ -12093,3 +12093,65 @@ including a tool saved in one process and found in the next. `npm test`
 `--driver e2b` path has no database for the catalogue, so self tools there
 report that the catalogue could not be queried.
 
+## 2026-12-22 — P4: installers built and proved on Windows, macOS and Linux
+
+**The workflow had never run.** `desktop-release.yml` existed since 2026-12-18 and
+every push since had produced a failed run with ZERO jobs, named after the file path
+— GitHub's shape for a file it cannot parse. actionlint named it at once: a
+job-level `if: … == matrix.key`; a job's `if` is evaluated before its matrix expands,
+so `matrix` is not a context there. The `targets` input it served was dropped (all
+installers are always built), `continue-on-error` was removed (it made a failed job
+read green), and a `push` trigger was added, because `workflow_dispatch` alone can
+only start a file on the default branch. `desktop-packaging.test.ts` had pinned the
+file's WORDS for four days while GitHub refused the file itself — it now applies
+actionlint's rule over the YAML's indentation.
+
+**Proof on each machine, after the upload.** `desktop/scripts/check-packaged.mjs`
+runs the engine inside the unpacked app with the app's own Electron as node
+(esbuild binary, `--version`, `doctor`, `host`'s `status: ready` frame); then
+`scripts/e2e/cli-e2e.mjs` runs twice, on `dist/` and through the packaged engine
+(new `LAMPCODE_E2E_EXEC`/`LAMPCODE_E2E_BIN`); then the window's smoke with a real
+display. The e2e learned Windows: `USERPROFILE` beside `HOME` (Node reads the home
+folder from it there), the Windows base variables, and log-file permission bits
+reported NOT CHECKED rather than asserted.
+
+**What only another OS could show — each one a real bug, found by a real run:**
+
+1. **Windows `npm run build` failed**: the root lockfile held rollup's two Linux
+   binaries and none of the other 23 (npm/cli#4828). Added from the registry, purely
+   additive; a case now checks that every optional dependency in both lockfiles is
+   locked.
+2. **The Windows stage could not start `npm.cmd`** without a shell (execFile refuses
+   .cmd since the 2024 batch-file fix). It runs `npm_execpath` with node now.
+3. **The `.deb` target refused to build**: no `homepage`, and no maintainer email.
+   A homepage and a maintainer NAME were added; no email is invented.
+4. **`doctor` on Windows said npm and npx were not installed** — on a runner that had
+   both — and the host refused to start a build. `spawn("npm")` looks for an
+   executable called `npm`; Windows has `npm.cmd`. `resolveLaunch` searches the PATH
+   with PATHEXT, runs a `.cmd` through `cmd.exe` by full path, refuses an argument
+   cmd.exe would read as syntax, and still reports not-found as ENOENT. **Every
+   Windows user would have been refused.**
+5. **Every shell command failed on Windows** — the agent's and the project checks'.
+   `runShellCommand` wrote `cd ${projectDir} && …` unquoted; bash ate the backslashes.
+   The same line breaks on macOS and Linux for a folder with a SPACE in its name,
+   which no test had used — every real-model run so far was in `/tmp`. Quoted now
+   (`src/preview/shell-quote.ts`), with a suite that cds into five awkward names with a
+   real bash, and the e2e's checked project has a space in its name on every OS. The
+   old line reproduced exactly Windows' four reds on Linux.
+6. Engine changes did not trigger the workflow, so fix 4 never went back to Windows to
+   be checked; `src/**` and the lockfile are in the trigger now.
+
+The Mac app is ad-hoc signed (`identity: "-"`, `hardenedRuntime: false`): an unsigned
+app on Apple silicon is "damaged", with no override. GitHub dropped the arm64 macOS
+job unrun three times ("not acquired by Runner … even after multiple attempts",
+"capacity constraints"), so a `macos-15-intel` job was added; it is also the Intel
+`.dmg`.
+
+**Result, run 51134168212:** Linux, Windows and Intel macOS green end to end —
+packaged engine checks, both e2e runs (85/85 each; 83 on Windows plus the two
+permission lines reported not checked), and the window smoke. Artifacts: Linux
+261 MB (AppImage + deb), Windows 140 MB, Intel macOS 148 MB. **Not done:** no arm64
+`.dmg` yet (no runner given); no certificate signing or notarisation; nothing
+published; the installers were not installed and launched by a person.
+`npm test` 8,455 pass, 0 fail, 183 suites. No model money was spent.
+

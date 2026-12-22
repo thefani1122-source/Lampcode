@@ -1479,7 +1479,12 @@ says undo cannot reverse them. The local driver's shell is
 never WSL's `System32\bash.exe`**, a refusal naming the remedy otherwise —
 not a cmd.exe fallback, because `grep`/`glob` and the prompt are bash and a
 wrong shell makes them return nothing rather than fail. Windows trees stop
-with `taskkill /T /F`. **None of this has run on a real Windows machine.**
+with `taskkill /T /F`. **It has run on a real Windows machine since 2026-12-22** —
+GitHub's `windows-latest`, through the installer workflow below — and that run found
+two bugs no Linux case could: `npm`/`npx` read as "not installed" (they are `.cmd`
+files; `resolveLaunch` in `toolchain.ts`), and every command failing because the
+project folder went into `cd …` unquoted (`shell-quote.ts`; a space in a folder name
+broke it on every OS).
 
 **MCP on this machine (2026-12-22, P2).** The web product's MCP connections
 live in Postgres and reach remote servers with OAuth tokens the server
@@ -1709,12 +1714,25 @@ binary**, which npm resolves by the machine running the install, so each target 
 stages its own tree and `--expect-platform` makes a cross-platform stage a
 REFUSAL rather than a Linux binary inside a macOS app.
 
-**What packaging still does NOT have.** The **macOS and Windows targets have never
-been built** — this is a Linux container with no such machine, so their
-configuration is asserted and their artifacts do not exist. There is **no code
-signing and no notarisation**, so an unsigned `.dmg` is refused by Gatekeeper and
-an unsigned `.exe` warns through SmartScreen; a real release needs an Apple
-Developer ID and a Windows certificate, neither of which a container can supply.
+**The installers are built and PROVED on their own machines (2026-12-22).**
+`.github/workflows/desktop-release.yml` builds the AppImage + deb on `ubuntu-latest`,
+the nsis `.exe` on `windows-latest`, and a `.dmg` on `macos-latest` (Apple silicon)
+and `macos-15-intel` — on every push touching `desktop/`, `src/`, the lockfile or
+`scripts/e2e/`, and by hand. After the upload each job runs, on that machine,
+`desktop/scripts/check-packaged.mjs` (the engine inside the app, started by the
+app's own Electron: its esbuild binary, `--version`, `doctor`, `host`'s ready
+frame), the terminal e2e twice (on `dist/`, then through the packaged engine via
+`LAMPCODE_E2E_EXEC`/`LAMPCODE_E2E_BIN`), and the window's smoke. **That workflow
+had never run before** — a job-level `if` read `matrix`, which GitHub rejects
+before any job starts — and `desktop-packaging.test.ts` now carries that rule.
+Linux, Windows and Intel macOS are green end to end; the Apple-silicon job has not
+yet been given a runner (GitHub drops it for capacity), so **no arm64 `.dmg` has
+been produced**. The Mac app is ad-hoc signed (`"identity": "-"`, hardened runtime
+off): unsigned, Apple silicon calls a downloaded app "damaged" with no override.
+There is **no certificate signing and no notarisation**, so macOS needs Open
+Anyway and the `.exe` warns through SmartScreen; a real release needs an Apple
+Developer ID and a Windows certificate, which are the owner's to obtain. Nothing is
+published.
 And the packager's own tree carries **11 moderate advisories** (0 high, 0 critical
 after overriding `tar` to 8.x and `minimatch` to 11.x, both verified by
 re-packaging) — none of it shipped, because `node_modules` is not in the
@@ -1778,7 +1796,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 8,399 cases across 182 suites, costs nothing, needs no credentials
+npm test             # 8,455 cases across 183 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json
