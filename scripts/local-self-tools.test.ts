@@ -242,6 +242,12 @@ console.log("other=" + (process.env[o] ?? "absent"));
     /model=absent/.test(allowed) && !allowed.includes(MODEL_KEY) && !allowed.includes("from-the-project-env"), allowed);
   ok("and it does NOT get the user's other variables", /other=absent/.test(allowed), allowed);
 
+  // The backend's own filter, under the refusal above: a name that reached it
+  // anyway (a caller that skipped refuseSecretName) still gets nothing.
+  const direct = await backend.resolveSecrets("p-1", ["LLM_API_KEY", "SVC_TOKEN"]);
+  ok("resolving secrets never returns one of Lampcode's own settings, even when asked directly",
+    !("LLM_API_KEY" in direct) && direct["SVC_TOKEN"] === SVC, JSON.stringify(Object.keys(direct)));
+
   const env = local.toolEnvironment({ PATH: "/bin", LLM_API_KEY: "k", FOO: "f" }, { SVC: "v" }, { electron: true });
   ok("the tool environment is the base names plus the declared ones only", env["PATH"] === "/bin" && env["SVC"] === "v" && !("LLM_API_KEY" in env) && !("FOO" in env), JSON.stringify(env));
   ok("inside the desktop window, Electron's binary is told to act as node", env["ELECTRON_RUN_AS_NODE"] === "1");
@@ -255,7 +261,12 @@ console.log("other=" + (process.env[o] ?? "absent"));
   // ── bounded ───────────────────────────────────────────────────────────────
   await handlers.authorToolHandler({ manifest: manifest("spin"), code: "while (true) {}", test: "process.exit(0);" }, ctx());
   const t0 = Date.now();
-  const spun = await handlers.runToolHandler({ slug: "spin", timeoutMs: 1500 }, ctx());
+  // Raced against a sentinel: a runner that lost its deadline would otherwise
+  // HANG this suite, which is worse than a red (bite 27).
+  const spun = await Promise.race([
+    handlers.runToolHandler({ slug: "spin", timeoutMs: 1500 }, ctx()),
+    new Promise<string>((r) => setTimeout(() => r("SENTINEL: the run did not end within 8 s"), 8000)),
+  ]);
   const took = Date.now() - t0;
   ok("a tool that never ends is stopped at its timeout and reported as TIMED OUT", /TIMED OUT after 1500 ms/.test(spun) && took < 6000, `${took} ms: ${spun}`);
   ok("and no run folder is left behind after a timeout", readdirSync(tempRoot).length === 0);
@@ -274,6 +285,17 @@ console.log("other=" + (process.env[o] ?? "absent"));
     test: COUNT_TEST,
   }, ctx());
   ok("and authoring the same slug refuses to overwrite it", /NOT written/.test(over) && readFileSync(join(dir, "record.json"), "utf8") === "{ not json", over);
+  const tm = parseToolManifest(manifest("count-lines", { description: "count lines in the js files of a folder", inputs: { dir: "path" } }));
+  let saveThrew = false;
+  if (tm.ok) {
+    try {
+      await backend.save("user-1", tm.manifest, { "manifest.json": "{}" }, "h", null);
+    } catch {
+      saveThrew = true;
+    }
+  }
+  ok("the store itself refuses to save over a record it cannot read, whoever calls it",
+    saveThrew && readFileSync(join(dir, "record.json"), "utf8") === "{ not json");
   const searchDamaged = await handlers.searchToolsHandler({ query: "count lines" }, ctx());
   ok("search still answers with a damaged tool in the catalogue", typeof searchDamaged === "string" && !/could not be read/.test(searchDamaged), searchDamaged);
 
