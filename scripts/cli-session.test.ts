@@ -75,6 +75,8 @@ function harness(
     runDoctor: async () => { doctored += 1; return 0; },
     describeWhere: () => { wheres += 1; return ["WHERE-LINE"]; },
     undo: async (force) => { undos.push(force); return [`UNDO-LINE force=${force}`]; },
+    memory: async () => ["MEMORY-LINE"],
+    forget: async () => ["FORGET-LINE"],
   };
 
   return { deps, out, err, built, doctored: () => doctored, configured: () => configured, wheres: () => wheres, undos };

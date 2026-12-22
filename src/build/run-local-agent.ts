@@ -37,6 +37,14 @@ import { loadProjectConversation } from "../websocket/message-recorder.js";
 import { getDispatcher } from "../agents/dispatcher.js";
 import { buildRepoMap } from "../agents/repo-map.js";
 import {
+  damagedFindingsSentence,
+  findingsBlock,
+  readFindings,
+  readProjectInstructions,
+  saveFindings,
+  type SaveFindingsResult,
+} from "../agents/project-memory.js";
+import {
   attachUserWorkspace,
   beginWorkspaceTurn,
   endWorkspaceTurn,
@@ -87,6 +95,10 @@ export function localTaskDescription(args: {
   history: Array<{ role: "user" | "assistant"; content: string }>;
   repoMap: string;
   prompt: string;
+  /** The project's own instruction files (project-memory.ts); "" for none. */
+  instructions?: string;
+  /** The model's findings from earlier turns (project-memory.ts); "" for none. */
+  findings?: string;
 }): string {
   const historyBlock =
     args.history.length === 0
@@ -97,7 +109,9 @@ export function localTaskDescription(args: {
         `changed since, so read them again before relying on them.\n` +
         args.history.map((t) => `${t.role === "user" ? "User" : "You"}: ${t.content}`).join("\n") +
         "\n\n";
-  return `${historyBlock}${args.repoMap}\n\nUSER MESSAGE:\n${args.prompt}`;
+  // Instructions first: they are the standing rules for everything below.
+  const memory = [args.instructions ?? "", args.findings ?? ""].filter((b) => b !== "").map((b) => `${b}\n\n`).join("");
+  return `${memory}${historyBlock}${args.repoMap}\n\nUSER MESSAGE:\n${args.prompt}`;
 }
 
 /**
@@ -235,12 +249,29 @@ export async function runLocalAgent(
     };
 
     server?.thinking(sessionId, { text: "Reading your project…", sessionId, internal: true });
-    const [repoMap, history] = await Promise.all([
+    const [repoMap, history, instructions, memory] = await Promise.all([
       buildRepoMap(dir),
       loadProjectConversation(projectId, { excludeSessionId: sessionId }),
+      readProjectInstructions(dir),
+      readFindings(dir),
     ]);
+    // Said where the person can see it, not only logged: a damaged memory is
+    // a turn that starts without what earlier turns learnt (bite 25).
+    if (memory.state === "damaged") {
+      server?.thinking(sessionId, { text: damagedFindingsSentence(memory.reason), sessionId, internal: true });
+    }
     logger.info(
-      { sessionId, projectId, files: repoMap.fileCount, listed: repoMap.listed, source: repoMap.source, turns: history.length },
+      {
+        sessionId,
+        projectId,
+        files: repoMap.fileCount,
+        listed: repoMap.listed,
+        source: repoMap.source,
+        turns: history.length,
+        instructionFiles: instructions.files.map((f) => f.name),
+        findings: memory.findings.length,
+        memoryState: memory.state,
+      },
       "[local-agent] turn starting",
     );
 
@@ -249,7 +280,13 @@ export async function runLocalAgent(
       usageCategory: "build",
       provider: localProvider(config.LLM_PROVIDER_MODE),
       task: {
-        description: localTaskDescription({ history, repoMap: repoMap.text, prompt }),
+        description: localTaskDescription({
+          history,
+          repoMap: repoMap.text,
+          prompt,
+          instructions: instructions.text,
+          findings: findingsBlock(memory.findings),
+        }),
         outputFormat: "markdown",
       },
       sessionId,
@@ -274,6 +311,28 @@ export async function runLocalAgent(
       logger.warn({ sessionId, projectId, err }, "[local-agent] the project's checks could not run");
       return null;
     });
+
+    // Keep what the model wrote down, for the next turn (M6). A failure to
+    // save is reported and never fails the turn: the work is on disk either way.
+    if (result.notes.length > 0) {
+      const saved = await saveFindings(dir, sessionId, result.notes).catch(
+        (err: unknown): SaveFindingsResult => ({ ok: false, reason: err instanceof Error ? err.message : String(err) }),
+      );
+      if (!saved.ok) {
+        logger.warn({ sessionId, projectId, reason: saved.reason }, "[local-agent] findings were not saved");
+        server?.thinking(sessionId, {
+          text: `This turn's ${result.notes.length} finding(s) were not saved for later turns: ${saved.reason}`,
+          sessionId,
+          internal: true,
+        });
+      } else {
+        server?.thinking(sessionId, {
+          text: `Kept ${saved.saved} finding(s) for later turns${saved.evicted > 0 ? ` (the oldest ${saved.evicted} made room)` : ""}.`,
+          sessionId,
+          internal: true,
+        });
+      }
+    }
 
     const changed = [...new Set([...Object.keys(result.generatedFiles), ...result.deletedFiles])];
     const answered = (result.finalContent || result.content || "").trim();

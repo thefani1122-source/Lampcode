@@ -140,7 +140,7 @@ async function readOrNull(full: string): Promise<Buffer | null> {
   }
 }
 
-async function writeAtomic(full: string, text: string): Promise<void> {
+export async function writeAtomic(full: string, text: string): Promise<void> {
   const tmp = `${full}.${process.pid}.${Date.now()}.${(writeCounter += 1)}.tmp`;
   const handle = await open(tmp, "w", 0o600);
   try {
@@ -154,7 +154,7 @@ async function writeAtomic(full: string, text: string): Promise<void> {
 let writeCounter = 0;
 
 /** `.lampcode/.gitignore` holding `*`, written once, never over the user's. */
-async function ensureIgnored(projectDir: string): Promise<void> {
+export async function ensureIgnored(projectDir: string): Promise<void> {
   const dir = join(projectDir, ".lampcode");
   await mkdir(dir, { recursive: true });
   const ignore = join(dir, ".gitignore");
@@ -341,7 +341,7 @@ function parseRecord(file: string, text: string): TurnRecord {
 
 export interface UndoResult {
   /** Null when there was nothing left to undo. */
-  readonly turn: { readonly prompt: string; readonly startedAt: string } | null;
+  readonly turn: { readonly prompt: string; readonly startedAt: string; readonly turnId: string } | null;
   readonly restored: readonly string[];
   /** Already back in their "before" state — nothing to do. */
   readonly alreadyRestored: readonly string[];
@@ -366,7 +366,7 @@ export async function undoLastTurn(projectDir: string, opts: { force?: boolean }
   const empty = { restored: [], alreadyRestored: [], conflicts: [], commands: [], failure: null, refused: false };
   if (!target) return { turn: null, ...empty };
   const { record, file } = target;
-  const turn = { prompt: record.prompt, startedAt: record.startedAt };
+  const turn = { prompt: record.prompt, startedAt: record.startedAt, turnId: record.turnId };
 
   const toRestore: JournalFile[] = [];
   const alreadyRestored: string[] = [];

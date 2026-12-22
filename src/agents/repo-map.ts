@@ -25,6 +25,7 @@
  * no network.
  */
 
+import { INLINED_INSTRUCTION_FILES } from "./project-memory.js";
 import { execFile } from "node:child_process";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -219,9 +220,17 @@ export async function buildRepoMap(dir: string, options: RepoMapOptions = {}): P
   const present = new Set(all);
   const instructions = INSTRUCTION_FILES.filter((f) => present.has(f));
   if (instructions.length > 0) {
+    // LAMPCODE.md, AGENTS.md and CLAUDE.md are put in front of the model in
+    // full by the task itself (project-memory.ts, M6), so telling it to go and
+    // read them again would spend a round on text it already has.
+    const inlined = instructions.filter((f) => (INLINED_INSTRUCTION_FILES as readonly string[]).includes(f));
+    const toRead = instructions.filter((f) => !inlined.includes(f));
     lines.push(
-      `Project instructions: ${instructions.join(", ")} — read ${instructions.length === 1 ? "it" : "them"} ` +
-        "before changing anything; they say how this project wants to be worked on.",
+      `Project instructions: ${instructions.join(", ")}.` +
+        (inlined.length > 0 ? ` ${inlined.join(", ")} ${inlined.length === 1 ? "is" : "are"} shown under PROJECT INSTRUCTIONS above.` : "") +
+        (toRead.length > 0
+          ? ` Read ${toRead.join(", ")} before changing anything; ${toRead.length === 1 ? "it says" : "they say"} how this project wants to be worked on.`
+          : ""),
     );
   }
 

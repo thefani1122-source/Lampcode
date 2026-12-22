@@ -32,7 +32,9 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFile
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BUILD_REPLY, CHECK_FAILURE_TEXT, INSTALL_COMMAND, INSTALL_REPLY, QUERY_REPLY, startMockModel } from "./mock-model.mjs";
+import {
+  BUILD_REPLY, CHECK_FAILURE_TEXT, FINDING_TEXT, INSTALL_COMMAND, INSTALL_REPLY, NOTE_PROMPT, QUERY_REPLY, RECALL_PROMPT, startMockModel,
+} from "./mock-model.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const BIN = join(REPO, "dist", "bin.js");
@@ -125,6 +127,17 @@ writeFileSync(
 );
 const t4 = await run(["build", "CHECKED: add the feature", "--dir", checkedProject, "--yes"]);
 writeFileSync(join(home, "turn-4.log"), t4.out);
+// Phase 2, M6: the project's own instruction file, and a finding that
+// outlives the turn that wrote it.
+const INSTRUCTION_MARKER = "INSTRUCTION-MARKER: indent with tabs in this repository.";
+writeFileSync(join(checkedProject, "LAMPCODE.md"), `# How to work here\n${INSTRUCTION_MARKER}\n`);
+const t5 = await run(["build", NOTE_PROMPT, "--dir", checkedProject, "--yes"]);
+writeFileSync(join(home, "turn-5.log"), t5.out);
+const findingsAfterT5 = existsSync(join(checkedProject, ".lampcode", "memory", "findings.json"))
+  ? readFileSync(join(checkedProject, ".lampcode", "memory", "findings.json"), "utf8")
+  : null;
+const t6 = await run(["build", RECALL_PROMPT, "--dir", checkedProject, "--yes"]);
+writeFileSync(join(home, "turn-6.log"), t6.out);
 await mock.close();
 
 // ── asserted: what phase 1 fixed ──────────────────────────────────────────
@@ -213,6 +226,24 @@ ok("the record holds the check's verdict, and the turn is a SUCCESS because it w
 ok("turn 1, in a folder with no package.json, says it is NOT verified rather than passing quietly",
   t1.out.includes("NOT verified: this project declares no check"), t1.out.slice(-1500));
 
+console.log("── memory: instruction files and findings (M6) ──");
+ok("the noting turn finishes and exits 0", t5.code === 0, `exit ${t5.code}\n${t5.out.slice(-1500)}`);
+const t5First = t5.requests.find((r) => r.tools > 0);
+ok("the project's LAMPCODE.md was in front of the model, without a read_file",
+  t5First !== undefined && t5First.body.includes("PROJECT INSTRUCTIONS") && t5First.body.includes(INSTRUCTION_MARKER));
+ok("the finding was kept on disk, under .lampcode/memory/",
+  findingsAfterT5 !== null && findingsAfterT5.includes(FINDING_TEXT), String(findingsAfterT5).slice(0, 400));
+ok("the terminal said it was kept", /Kept 1 finding\(s\) for later turns/.test(t5.out), t5.out.slice(-1200));
+ok("the next turn exits 0", t6.code === 0, `exit ${t6.code}`);
+const t6First = t6.requests.find((r) => r.tools > 0);
+ok("the NEXT turn's model request carried the finding, marked as an earlier turn's",
+  t6First !== undefined && t6First.body.includes("WHAT YOU FOUND IN EARLIER TURNS") && t6First.body.includes(FINDING_TEXT));
+ok("and the instruction file again — it is read on every turn", t6First !== undefined && t6First.body.includes(INSTRUCTION_MARKER));
+ok("instructions come before the findings, which come before the message",
+  t6First !== undefined &&
+    t6First.body.indexOf(INSTRUCTION_MARKER) < t6First.body.indexOf(FINDING_TEXT) &&
+    t6First.body.indexOf(FINDING_TEXT) < t6First.body.lastIndexOf(RECALL_PROMPT));
+
 console.log("── undo ──");
 ok("turn 1 said how to undo it", /\/undo/.test(t1.out));
 ok("`lampcode undo` exits 0", u1.code === 0, u1.out);
@@ -227,7 +258,7 @@ ok("undo asked the model nothing", u1.requests.length === 0 && u2.requests.lengt
 ok(".lampcode/ keeps itself out of git", existsSync(join(project, ".lampcode", ".gitignore")));
 
 console.log("── a quiet terminal, and a log file (M5) ──");
-const allTurns = [t1, t2, t3, t4];
+const allTurns = [t1, t2, t3, t4, t5, t6];
 const termText = allTurns.map((t) => t.out).join("\n");
 const debris = ["DATABASE_URL is not set", "[stream]", "[parser]", '"level":', "pino"]
   .filter((needle) => termText.includes(needle));
@@ -238,23 +269,27 @@ ok("the turn closes in a repository's words, not an app builder's",
   /✓ done — 1 file changed/.test(t1.out) && !/backend|preview: none/.test(t1.out), t1.out.slice(-800));
 const logs = existsSync(join(home, ".lampcode", "logs")) ? readdirSync(join(home, ".lampcode", "logs")) : [];
 const logBodies = logs.map((n) => readFileSync(join(home, ".lampcode", "logs", n), "utf8")).join("\n");
-ok("each invocation that logged anything has its own log file", logs.length >= 4, logs.join(", "));
+ok("each invocation that logged anything has its own log file", logs.length >= 6, logs.join(", "));
 ok("the lines that left the terminal are in the log file, not lost",
   logBodies.includes("[stream]") && logBodies.includes('"level":'), logBodies.slice(0, 400));
 ok("the log files are readable by their owner only",
   logs.every((n) => (statSync(join(home, ".lampcode", "logs", n)).mode & 0o777) === 0o600));
-ok("`lampcode undo`, which logs nothing, left no empty log file", logs.length === 4, `${logs.length} files`);
+ok("`lampcode undo`, which logs nothing, left no empty log file", logs.length === 6, `${logs.length} files`);
 
 const ledgerAttempts = logBodies.match(/Failed to record (usage deduction|agent task (start|completion))/g) ?? [];
 ok("no dispatch tried to write usage into a database the terminal does not have", ledgerAttempts.length === 0,
   `${ledgerAttempts.length} attempt(s)`);
 
+const memoryAttempts = logBodies.match(/DB insert skipped or unavailable|Engineering memory capture failed/g) ?? [];
+ok("no turn tried to write an engineering record into a database the terminal does not have (M6)",
+  memoryAttempts.length === 0, `${memoryAttempts.length} attempt(s)`);
+
 // ── reported, not asserted: what phase 2 has not fixed yet ────────────────
 const dbAttempts = logBodies.match(/DATABASE_URL is not set/g)?.length ?? 0;
 const userFiles = readdirSync(project).filter((n) => n !== ".lampcode" && n !== ".env");
-console.log("\n── KNOWN GAPS (phase 2, after M5) — reported, not asserted ──");
+console.log("\n── KNOWN GAPS (phase 2, after M6) — reported, not asserted ──");
 console.log(`· turn 1 took ${t1.seconds}s; turn 2 took ${t2.seconds}s; turn 3 took ${t3.seconds}s`);
-console.log(`· ${dbAttempts} "DATABASE_URL is not set" record(s) in the log files — engineering memory still tries a database the terminal does not have (M6)`);
+console.log(`· ${dbAttempts} "DATABASE_URL is not set" record(s) in the log files`);
 console.log(`· turn 1 printed ${t1Lines} lines`);
 console.log(`· things in the user's folder after the turns and the undo: ${userFiles.length ? userFiles.join(", ") : "none"}`);
 console.log(`\nfull output: ${join(home, "turn-1.log")} and ${join(home, "turn-2.log")}`);

@@ -531,10 +531,10 @@ function registerCleanup(
  * folder that was NOT put back as one that was.
  */
 async function undo(io: CommandContext["io"], projectDir: string, force: boolean): Promise<number> {
-  const { undoLastTurn, describeUndo } = await import("../preview/turn-journal.js");
+  const { undoTurnWithMemory } = await import("../agents/project-memory.js");
   try {
-    const result = await undoLastTurn(projectDir, { force });
-    for (const line of describeUndo(result)) io.out(line);
+    const { result, lines } = await undoTurnWithMemory(projectDir, { force });
+    for (const line of lines) io.out(line);
     return result.refused || result.failure !== null ? 1 : 0;
   } catch (err) {
     io.err(`Undo failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -678,8 +678,27 @@ async function session(
       },
       describeWhere: () => whereLines(ctx, base),
       undo: async (force) => {
-        const { undoLastTurn, describeUndo } = await import("../preview/turn-journal.js");
-        return describeUndo(await undoLastTurn(ctx.projectDir, { force }));
+        const { undoTurnWithMemory } = await import("../agents/project-memory.js");
+        return (await undoTurnWithMemory(ctx.projectDir, { force })).lines;
+      },
+      memory: async () => {
+        const m = await import("../agents/project-memory.js");
+        const [instructions, findings] = await Promise.all([
+          m.readProjectInstructions(ctx.projectDir),
+          m.readFindings(ctx.projectDir),
+        ]);
+        return m.describeMemory(ctx.projectDir, instructions, findings);
+      },
+      forget: async () => {
+        const { forgetAllFindings } = await import("../agents/project-memory.js");
+        const r = await forgetAllFindings(ctx.projectDir);
+        return [
+          r.wasDamaged
+            ? "Deleted the damaged memory file. The next turn starts a fresh one; instruction files are untouched."
+            : r.removed > 0
+              ? `Forgot ${r.removed} finding(s). The next turn starts without them; instruction files are untouched.`
+              : "There were no kept findings to forget.",
+        ];
       },
       showConfig: () => {
         for (const line of describeConfig(ctx.config, [...PREFLIGHT_VARS])) io.out(line);

@@ -24,6 +24,12 @@ export const INSTALL_COMMAND = "npm install left-pad";
 // Lampcode hands the failure back, and whose second change makes it pass.
 export const CHECKED_REPLY = "I added the feature and the project's check passes.";
 export const CHECK_FAILURE_TEXT = "fixed.txt is missing";
+// Phase 2, M6: a finding written in one turn and handed back on the next.
+export const NOTE_PROMPT = "NOTE-THIS: where does the config come from?";
+export const RECALL_PROMPT = "RECALL-THIS: what do you know already?";
+export const FINDING_TEXT = "The config loader lives in src/config.js and reads PORT from the environment.";
+export const NOTE_REPLY = "The config comes from src/config.js.";
+export const RECALL_REPLY = "I already knew where the config lives.";
 
 const FILES = [
   {
@@ -59,6 +65,23 @@ function reply(j, requests) {
       }),
     };
   }
+  // Keyed on THIS turn's message, which ends the first user message: a later
+  // turn carries earlier prompts in its history, so a body-wide match would
+  // send every turn after this one down the same branch.
+  const firstUser = text(msgs.find((m) => m.role === "user"));
+  if (toolNames.includes("note_finding") && firstUser.includes(`USER MESSAGE:\n${NOTE_PROMPT}`)) {
+    if (toolResults === 0) {
+      return {
+        tool_calls: [{
+          index: 0, id: "call_note", type: "function",
+          function: { name: "note_finding", arguments: JSON.stringify({ finding: FINDING_TEXT, tag: "config" }) },
+        }],
+        finish: "tool_calls",
+      };
+    }
+    return { content: NOTE_REPLY };
+  }
+  if (toolNames.length > 0 && firstUser.includes(`USER MESSAGE:\n${RECALL_PROMPT}`)) return { content: RECALL_REPLY };
   if (toolNames.includes("write_files") && all.includes("CHECKED")) {
     // Only straight after the nudge: once the fix's tool result is back, the
     // last message is that result, not the nudge, and the model answers.

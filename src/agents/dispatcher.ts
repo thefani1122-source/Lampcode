@@ -277,6 +277,10 @@ export interface DispatchResult {
   generatedFiles: Record<string, string>;
   /** Paths deleted during this dispatch; projectFiles remains the build-start snapshot. */
   deletedFiles: string[];
+  /** What the model wrote down with `note_finding`, in order. Empty when it
+   *  wrote nothing. The terminal's agent keeps these past the turn (M6,
+   *  project-memory.ts); before that they ended with the dispatch. */
+  notes: readonly BuildNote[];
   /** Tool names the model TYPED as text instead of calling, across every
    *  round. Normally empty. Non-empty means a round produced another harness's
    *  tool syntax as prose: it was kept out of the user's chat, nothing ran,
@@ -1615,7 +1619,13 @@ export class AgentDispatcher {
         .map(([path]) => path),
       ...[...deletedFiles].filter((path) => Boolean(options.projectFiles?.[path])),
     ].slice(0, 100);
-    if (agenticBuild && userId && projectId && changedMemoryPaths.length > 0) {
+    // Not for the terminal's agent: its memory is a file in the user's own
+    // folder, written by run-local-agent.ts from `notes` below (M6). This
+    // record goes to a database the terminal does not have, and no tool the
+    // local agent is offered reads it back — so on that surface it was a
+    // failed insert on every turn that changed a file, and a memory nobody
+    // could consult even had it succeeded.
+    if (agenticBuild && agentType !== "local_agent" && userId && projectId && changedMemoryPaths.length > 0) {
       const requestText = options.userPrompt?.trim() || task.description;
       const lowerRequest = requestText.toLowerCase();
       const changeType: ChangeType = /\b(fix|bug|crash|error|repair)\b/.test(lowerRequest)
@@ -1764,6 +1774,7 @@ export class AgentDispatcher {
       gateResults,
       churn,
       deletedFiles: [...deletedFiles],
+      notes: [...buildNotes.list()],
       deadCode,
       selfTools,
       verification,
