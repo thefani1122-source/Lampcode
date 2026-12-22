@@ -61,9 +61,11 @@
 # that publishes on push is a workflow that publishes a mistake.
 name: Desktop installers
 
-# By hand, and on a push that changes the window, its packaging or the
-# end-to-end runs — the files this workflow is the only real-platform proof
-# of. `workflow_dispatch` only appears once this file is on the default
+# By hand, and on a push that changes the window, its packaging, the
+# end-to-end runs or the ENGINE — this workflow is the only real-platform
+# proof of all of them. The engine was left out at first, and the one fix that
+# a Windows machine had found (npm.cmd, in src/cli/toolchain.ts) then never
+# reached a Windows machine to be checked. `workflow_dispatch` only appears once this file is on the default
 # branch; the push trigger is what lets a branch prove its packaging first.
 # Nothing here gates a merge; CI (typecheck, npm test, build) does that.
 on:
@@ -71,6 +73,10 @@ on:
   push:
     paths:
       - 'desktop/**'
+      - 'src/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsup.config.ts'
       - 'scripts/e2e/**'
       - '.github/workflows/desktop-release.yml'
 

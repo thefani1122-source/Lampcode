@@ -417,6 +417,10 @@ if (existsSync(releaseWorkflowPath)) {
   ok("it runs on push as well as by hand, so a branch can prove its packaging",
     /^ {2}push:/m.test(onBlock) && /^ {2}workflow_dispatch:/m.test(onBlock), onBlock);
   ok("the push trigger includes the workflow's own file", /- '\.github\/workflows\/desktop-release\.yml'/.test(onBlock));
+  // A fix to the engine has to reach the machines that found the bug: the
+  // npm.cmd fix lived in src/ and, with only desktop/** here, never ran there.
+  ok("and the engine and its lockfile, which the installers ship",
+    /- 'src\/\*\*'/.test(onBlock) && /- 'package-lock\.json'/.test(onBlock), onBlock);
 
   // The proof steps, and where they sit: after the upload, so a failing check
   // never hides an installer — and present at all, which is the point.
