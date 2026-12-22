@@ -1756,7 +1756,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 8,325 cases across 181 suites, costs nothing, needs no credentials
+npm test             # 8,329 cases across 181 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

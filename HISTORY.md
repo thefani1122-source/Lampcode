@@ -12017,3 +12017,19 @@ gained eight: unapproved and not started, listed, approved, connected with 3
 tools, called through the built CLI with the server's answer in the reply,
 and the process gone after the turn — 80/80. Canaries 16/16 red. `npm test`
 8,325 pass, 0 fail, 181 suites; typecheck and build 0.
+
+**Real model, same day** (`gpt-6-sol`, $0.016 + $0.006 + $0.006 across three
+runs of one turn). A project with the notes server in `.mcp.json`, approved
+with `lampcode mcp approve notes`, asked to "read note 5, then delete note 9".
+The model called `notes__get_note`, answered "buy milk", and called
+`notes__delete_note`; under `--yes` with no terminal that was REFUSED as
+possibly irreversible, and the server's own log holds `get_note 5` and no
+delete — the refusal happened before the server, not after. The first run
+showed two output defects, both fixed and canaried: the fallback narration
+read "Ran notes  get note" (now "Ran get note on notes"), and a tool line
+arriving mid-sentence cut the answer in two ("Note 5 says “buy milk." / → tool
+/ "” I'll request…") — a partial line is now held across a tool line and
+printed whole, while every other event still flushes it first so an approval
+question never precedes the text that led to it. One older reporter case
+asserted the cutting order itself and was rewritten to the property (text is
+not lost, prints whole). `npm test` 8,329 pass; `e2e:cli` 80/80.
