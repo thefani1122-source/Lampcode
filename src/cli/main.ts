@@ -206,6 +206,15 @@ export async function runCli(argv: readonly string[], io: CliIo = stdio): Promis
           const { resolveAnswer } = await import("../agents/pending-answers.js");
           return resolveAnswer(toolCallId, sessionId, answer);
         },
+        // The same three the session's /undo, /memory and /forget call, so the
+        // window and the terminal cannot say different things about one folder.
+        undo: async (dir, force) => {
+          const { undoTurnWithMemory } = await import("../agents/project-memory.js");
+          const { result, lines } = await undoTurnWithMemory(dir, { force });
+          return { lines, refused: result.refused, failed: result.failure !== null };
+        },
+        memory: async (dir) => (await import("../agents/project-memory.js")).memoryLines(dir),
+        forget: async (dir) => (await import("../agents/project-memory.js")).forgetLines(dir),
       },
     );
   }
@@ -681,25 +690,8 @@ async function session(
         const { undoTurnWithMemory } = await import("../agents/project-memory.js");
         return (await undoTurnWithMemory(ctx.projectDir, { force })).lines;
       },
-      memory: async () => {
-        const m = await import("../agents/project-memory.js");
-        const [instructions, findings] = await Promise.all([
-          m.readProjectInstructions(ctx.projectDir),
-          m.readFindings(ctx.projectDir),
-        ]);
-        return m.describeMemory(ctx.projectDir, instructions, findings);
-      },
-      forget: async () => {
-        const { forgetAllFindings } = await import("../agents/project-memory.js");
-        const r = await forgetAllFindings(ctx.projectDir);
-        return [
-          r.wasDamaged
-            ? "Deleted the damaged memory file. The next turn starts a fresh one; instruction files are untouched."
-            : r.removed > 0
-              ? `Forgot ${r.removed} finding(s). The next turn starts without them; instruction files are untouched.`
-              : "There were no kept findings to forget.",
-        ];
-      },
+      memory: async () => (await import("../agents/project-memory.js")).memoryLines(ctx.projectDir),
+      forget: async () => (await import("../agents/project-memory.js")).forgetLines(ctx.projectDir),
       showConfig: () => {
         for (const line of describeConfig(ctx.config, [...PREFLIGHT_VARS])) io.out(line);
       },

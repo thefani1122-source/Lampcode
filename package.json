@@ -27,7 +27,8 @@
     "eval": "tsx scripts/eval/run.ts",
     "eval:report": "tsx scripts/eval/report.ts",
     "audit-probe": "tsx scripts/audit-probe/run.ts",
-    "e2e:cli": "node scripts/e2e/cli-e2e.mjs"
+    "e2e:cli": "node scripts/e2e/cli-e2e.mjs",
+    "e2e:desktop-page": "node scripts/e2e/desktop-page.mjs"
   },
   "repository": {
     "type": "git",

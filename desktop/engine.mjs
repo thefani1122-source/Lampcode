@@ -397,5 +397,20 @@ export function sanitiseCommand(raw) {
 
   if (name === "cancel") return { command: { command: "cancel" } };
 
-  return { problem: `there is no ${JSON.stringify(name)} command. Known commands: build, approve, answer, cancel.` };
+  if (name === "undo") {
+    // Required both ways, as in the host: restoring over the user's own later
+    // edits is a decision, and an absent field is not one.
+    const force = obj["force"];
+    if (typeof force !== "boolean") {
+      return { problem: "undo needs force: true or false — an absent decision does not overwrite anyone's edits" };
+    }
+    return { command: { command: "undo", force } };
+  }
+
+  if (name === "memory") return { command: { command: "memory" } };
+  if (name === "forget") return { command: { command: "forget" } };
+
+  return {
+    problem: `there is no ${JSON.stringify(name)} command. Known commands: build, approve, answer, cancel, undo, memory, forget.`,
+  };
 }

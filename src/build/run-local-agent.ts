@@ -84,7 +84,9 @@ function countToolCalls(calls: Array<{ name: string }>): Record<string, number> 
  * and `buildPreflight` has already checked the one this mode needs.
  */
 /** Said wherever a turn that changed the folder ends. */
-export const UNDO_HINT = "/undo (or `lampcode undo`) reverses this turn's file changes.";
+/** Said on every surface the turn may be running on: one hint, three doors. */
+export const UNDO_HINT =
+  "To reverse this turn's file changes: /undo in a session, `lampcode undo` from a shell, or Undo last turn in the window.";
 
 export function localProvider(mode: string): "anthropic" | "modal" {
   return mode === "anthropic" ? "anthropic" : "modal";

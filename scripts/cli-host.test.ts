@@ -54,6 +54,8 @@ type Frame = {
   v: number; kind: string; seq: number; at: number;
   event?: string; data?: Record<string, unknown>;
   scope?: string; message?: string; status?: string; detail?: string;
+  text?: string; tone?: string | null;
+  command?: string; ok?: boolean; refused?: boolean; lines?: string[];
 };
 
 /** A line source a case can push to and close, so commands can interleave with a build. */
@@ -111,8 +113,14 @@ interface Harness {
     approve: Array<{ toolCallId: string; sessionId: string; approved: boolean }>;
     answer: Array<{ toolCallId: string; sessionId: string; answer: string }>;
     stop: string[];
+    undo: boolean[];
+    memory: number;
+    forget: number;
   };
   sessionsSeenByCleanup: () => string;
+  /** The reporter the host handed to installPieces — the one a real build reports through. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  reporter: () => any;
 }
 
 function harness(opts: {
@@ -122,12 +130,16 @@ function harness(opts: {
   approvalTaken?: boolean;
   answerTaken?: boolean;
   isTty?: boolean;
+  undoResult?: { lines: string[]; refused: boolean; failed: boolean };
+  undoThrows?: string;
 }): Harness {
   const out: string[] = [];
   const err: string[] = [];
   const order: string[] = [];
-  const calls: Harness["calls"] = { build: [], approve: [], answer: [], stop: [] };
+  const calls: Harness["calls"] = { build: [], approve: [], answer: [], stop: [], undo: [], memory: 0, forget: 0 };
   let sessionReader: () => string = () => "<never registered>";
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let installedReporter: any = null;
   let minted = 0;
 
   const ctx: HostContext = {
@@ -147,7 +159,8 @@ function harness(opts: {
 
   const deps: HostDeps = {
     readyToBuild: opts.readyToBuild ?? (async () => { order.push("readyToBuild"); return null; }),
-    installPieces: async () => {
+    installPieces: async (_ctx, reporter) => {
+      installedReporter = reporter;
       order.push("installPieces");
       return { restore: () => { order.push("pieces.restore"); } };
     },
@@ -171,6 +184,13 @@ function harness(opts: {
       calls.answer.push({ toolCallId, sessionId, answer });
       return opts.answerTaken ?? true;
     },
+    undo: async (_dir, force) => {
+      calls.undo.push(force);
+      if (opts.undoThrows !== undefined) throw new Error(opts.undoThrows);
+      return opts.undoResult ?? { lines: ["UNDO-LINE"], refused: false, failed: false };
+    },
+    memory: async () => { calls.memory += 1; return ["MEMORY-LINE"]; },
+    forget: async () => { calls.forget += 1; return ["FORGET-LINE"]; },
     lines: opts.lines,
     isTty: opts.isTty ?? false,
   };
@@ -179,6 +199,7 @@ function harness(opts: {
     ctx, deps, out, err, order, calls,
     frames: () => out.map((l) => JSON.parse(l) as Frame),
     sessionsSeenByCleanup: () => sessionReader(),
+    reporter: () => installedReporter,
   };
 }
 
@@ -189,6 +210,9 @@ const approveLine = (toolCallId: string, sessionId: string, approved: boolean) =
 const answerLine = (toolCallId: string, sessionId: string, answer: string) =>
   JSON.stringify({ v: V, kind: "command", command: "answer", toolCallId, sessionId, answer });
 const cancelLine = JSON.stringify({ v: V, kind: "command", command: "cancel" });
+const undoLine = (force: unknown) => JSON.stringify({ v: V, kind: "command", command: "undo", force });
+const memoryLine = JSON.stringify({ v: V, kind: "command", command: "memory" });
+const forgetLine = JSON.stringify({ v: V, kind: "command", command: "forget" });
 
 const hostCode = stripComments(readFileSync("src/cli/host.ts", "utf8"));
 const rawHostCode = readFileSync("src/cli/host.ts", "utf8");
@@ -586,6 +610,111 @@ async function main(): Promise<void> {
     }
     ok("importing host.ts in a fresh process exits on its own",
       threw === "" && out.includes("imported"), threw || out.trim());
+  }
+
+  // ── 16. undo, memory and forget from the window (2026-12-22) ──────────────
+  {
+    const f = feeder();
+    const h = harness({ lines: f.lines });
+    const done = host(h.ctx, h.deps);
+    f.send(undoLine(false));
+    f.send(undoLine(true));
+    f.send(memoryLine);
+    f.send(forgetLine);
+    f.end();
+    ok("the host exits 0", (await done) === 0);
+    ok("undo reaches the dependency with force as sent", JSON.stringify(h.calls.undo) === "[false,true]", JSON.stringify(h.calls.undo));
+    const results = h.frames().filter((fr) => fr.kind === "result");
+    ok("each command is answered with a result frame, in order",
+      results.map((r) => r.command).join(",") === "undo,undo,memory,forget", results.map((r) => r.command).join(","));
+    ok("a result carries the lines to show", results[2]?.lines?.[0] === "MEMORY-LINE" && results[3]?.lines?.[0] === "FORGET-LINE");
+    ok("memory and forget ran once each", h.calls.memory === 1 && h.calls.forget === 1);
+  }
+  {
+    // An undo without `force` is a problem, not an undo — absent is not a decision.
+    const f = feeder();
+    const h = harness({ lines: f.lines });
+    const done = host(h.ctx, h.deps);
+    f.send(JSON.stringify({ v: V, kind: "command", command: "undo" }));
+    f.send(undoLine("yes"));
+    f.end();
+    await done;
+    ok("an undo with no force, or a non-boolean one, never runs", h.calls.undo.length === 0);
+    ok("and each is reported as a problem",
+      h.frames().filter((fr) => fr.kind === "problem" && /undo needs force/.test(fr.message ?? "")).length === 2);
+  }
+  {
+    // A refused undo is SAID to be refused, so the window can offer force.
+    const f = feeder();
+    const h = harness({ lines: f.lines, undoResult: { lines: ["changed since"], refused: true, failed: false } });
+    const done = host(h.ctx, h.deps);
+    f.send(undoLine(false));
+    f.end();
+    await done;
+    const r = h.frames().find((fr) => fr.kind === "result");
+    ok("a refused undo is not ok, and says refused", r?.ok === false && r?.refused === true);
+  }
+  {
+    // An undo that throws is reported, and the host stays up.
+    const f = feeder();
+    const h = harness({ lines: f.lines, undoThrows: "disk on fire" });
+    const done = host(h.ctx, h.deps);
+    f.send(undoLine(false));
+    f.send(memoryLine);
+    f.end();
+    ok("the host survives a throwing undo", (await done) === 0);
+    const rs = h.frames().filter((fr) => fr.kind === "result");
+    ok("the failure is in the result, with its reason", rs[0]?.ok === false && /disk on fire/.test(rs[0]?.lines?.join(" ") ?? ""));
+    ok("and the next command still runs", rs[1]?.command === "memory" && rs[1]?.ok === true);
+  }
+  {
+    // Not during a turn.
+    const f = feeder();
+    const build = heldBuild();
+    const h = harness({ lines: f.lines, runBuild: async () => build.run() });
+    const done = host(h.ctx, h.deps);
+    f.send(buildLine("make a thing"));
+    await build.started;
+    f.send(undoLine(true));
+    f.send(forgetLine);
+    f.send(memoryLine);
+    await new Promise((r) => setTimeout(r, 50));
+    const during = h.frames().filter((fr) => fr.kind === "result");
+    ok("during a turn, undo, forget and memory are each refused",
+      during.length === 3 && during.every((r) => r.ok === false && /A turn is running/.test(r.lines?.join(" ") ?? "")),
+      JSON.stringify(during));
+    ok("and none of them reached its dependency", h.calls.undo.length === 0 && h.calls.forget === 0 && h.calls.memory === 0);
+    build.release();
+    await new Promise((r) => setTimeout(r, 20));
+    f.send(undoLine(false));
+    f.end();
+    await done;
+    ok("after the turn, undo runs", h.calls.undo.length === 1);
+  }
+  {
+    // The window's main view: line frames, rendered by the terminal's table.
+    const f = feeder();
+    // eslint-disable-next-line prefer-const
+    let h: Harness;
+    h = harness({
+      lines: f.lines,
+      runBuild: async (sessionId) => {
+        const r = h.reporter();
+        r.thinking(sessionId, { text: "Reading your project…", sessionId, internal: true });
+        r.emitToRoom(sessionId, "build:message", { text: "Fixed it. No newline at the end", sessionId });
+      },
+    });
+    const done = host(h.ctx, h.deps);
+    f.send(buildLine("fix it"));
+    f.end();
+    await done;
+    const lines = h.frames().filter((fr) => fr.kind === "line").map((fr) => fr.text);
+    ok("a pipeline status becomes a line a person reads", lines.includes("· Reading your project…"), JSON.stringify(lines));
+    ok("the model's last words are flushed when the turn ends, not lost for want of a newline",
+      lines.includes("Fixed it. No newline at the end"), JSON.stringify(lines));
+    const statusAt = h.frames().findIndex((fr) => fr.kind === "status" && fr.status === "idle");
+    const lastLineAt = h.frames().map((fr) => fr.kind).lastIndexOf("line");
+    ok("…and before the turn is reported idle", lastLineAt >= 0 && lastLineAt < statusAt);
   }
 
   console.log(failures === 0 ? "\nAll cli-host cases passed" : `\n${failures} failure(s)`);

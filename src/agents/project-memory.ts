@@ -339,6 +339,24 @@ export function findingsBlock(
   );
 }
 
+/** What `/forget` prints, for every surface that offers it. */
+export async function forgetLines(dir: string): Promise<string[]> {
+  const r = await forgetAllFindings(dir);
+  return [
+    r.wasDamaged
+      ? "Deleted the damaged memory file. The next turn starts a fresh one; instruction files are untouched."
+      : r.removed > 0
+        ? `Forgot ${r.removed} finding(s). The next turn starts without them; instruction files are untouched.`
+        : "There were no kept findings to forget.",
+  ];
+}
+
+/** What `/memory` prints, read fresh. */
+export async function memoryLines(dir: string): Promise<string[]> {
+  const [instructions, findings] = await Promise.all([readProjectInstructions(dir), readFindings(dir)]);
+  return describeMemory(dir, instructions, findings);
+}
+
 /** What `/memory` prints. */
 export function describeMemory(
   dir: string,

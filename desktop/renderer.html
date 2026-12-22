@@ -54,10 +54,16 @@
             <button id="cancel" type="button" class="hidden">Cancel</button>
             <button id="preview" type="button" class="hidden">Open preview</button>
           </div>
+          <div class="actions folder-actions">
+            <button id="undo" type="button" title="Reverse the last turn's file changes">Undo last turn</button>
+            <button id="memory" type="button" title="What every turn is told about this folder">Memory</button>
+            <button id="forget" type="button" title="Delete the findings kept from earlier turns">Forget…</button>
+          </div>
           <p id="composeNote" class="note"></p>
         </section>
 
         <section class="engineout">
+          <label class="linky"><input id="showRaw" type="checkbox" /> Show raw events</label>
           <button id="toggleErr" type="button" class="linky">Engine output</button>
           <pre id="err" class="err hidden"></pre>
         </section>

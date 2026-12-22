@@ -75,6 +75,13 @@ export interface TerminalReporterOptions {
    * it out as a denial. `src/cli/approvals.ts` is what the CLI passes here.
    */
   onApprovalRequired?: (data: Record<string, unknown>) => void;
+  /**
+   * A structured sink: each line with its tone instead of ANSI. Set by the
+   * desktop host, so the window shows exactly the lines a terminal would —
+   * one copy of what a person reads, not a second one written in the page.
+   * When set, `write` and `color` are not used.
+   */
+  writeLine?: (text: string, tone: LineTone | null) => void;
 }
 
 /** Kept small and local on purpose: a colour library is not worth a dependency. */
@@ -87,7 +94,10 @@ const ANSI = {
   cyan: "\u001b[36m",
 } as const;
 
-type Colour = keyof typeof ANSI;
+type Colour = Exclude<keyof typeof ANSI, "reset">;
+
+/** The tones a line can carry, for a sink that styles rather than paints. */
+export type LineTone = Colour;
 
 /** The `command` of a shell call's arguments, which arrive as a JSON string
  *  from the gateway or as an object from a test. "" when there is none. */
@@ -413,6 +423,7 @@ export class TerminalReporter implements BuildReporter {
   private readonly out: (line: string) => void;
   private readonly colour: boolean;
   private readonly onApprovalRequired: ((data: Record<string, unknown>) => void) | null;
+  private readonly writeLine: ((text: string, tone: LineTone | null) => void) | null;
 
   /**
    * The terminal outcome each session reported. The CLI's exit code is read
@@ -472,7 +483,7 @@ export class TerminalReporter implements BuildReporter {
   /** A blank line in reasoning is a paragraph break, not an empty event. */
   private printReasoning(texts: string[]): void {
     for (const t of texts) {
-      if (t.trim() === "") this.out("");
+      if (t.trim() === "") this.emitLine("", null);
       else this.printLines("build:thinking", [t]);
     }
   }
@@ -480,7 +491,7 @@ export class TerminalReporter implements BuildReporter {
   private printLines(event: string, texts: string[]): void {
     const renderer = RENDERERS[event]!;
     for (const t of texts) {
-      for (const l of renderer({ text: t })) this.out(this.paint(l.text, l.colour));
+      for (const l of renderer({ text: t })) this.emitLine(l.text, l.colour);
     }
   }
 
@@ -497,6 +508,13 @@ export class TerminalReporter implements BuildReporter {
     this.out = options.write ?? ((l: string) => process.stdout.write(`${l}\n`));
     this.colour = options.color ?? false;
     this.onApprovalRequired = options.onApprovalRequired ?? null;
+    this.writeLine = options.writeLine ?? null;
+  }
+
+  /** Every line leaves through here, to the structured sink or the stream. */
+  private emitLine(text: string, colour: Colour | null): void {
+    if (this.writeLine !== null) this.writeLine(text, colour);
+    else this.out(this.paint(text, colour));
   }
 
   private paint(text: string, colour: Colour | null): string {
@@ -572,7 +590,7 @@ export class TerminalReporter implements BuildReporter {
     if (event === "build:tool_result" && toolResultState(data) === "ok") return;
 
     if (renderer !== undefined) {
-      for (const l of renderer(data)) this.out(this.paint(l.text, l.colour));
+      for (const l of renderer(data)) this.emitLine(l.text, l.colour);
       // After the line, so the question follows what it is about.
       if (event === "build:write_action_approval_required") this.onApprovalRequired?.(data);
       return;
@@ -582,7 +600,7 @@ export class TerminalReporter implements BuildReporter {
     // The fallback. An unknown event is a gap in this table, and the gap is
     // shown to the user rather than kept from them: the event's name says what
     // to add, and the payload says what it carried.
-    this.out(this.paint(`· ${event} ${compact(data)}`, "dim"));
+    this.emitLine(`· ${event} ${compact(data)}`, "dim");
   }
 
   // ── BuildReporter: every member delegates to the one table ───────────────

@@ -12,10 +12,15 @@
  * `renderer.html`'s Content-Security-Policy is `default-src 'none'` as the
  * second line of defence rather than the first.
  *
- * THE ASKS ARE WHY THIS WINDOW EXISTS. `TerminalReporter` renders an approval
- * request and then cannot answer it — a CLI has no way back, so an approval in
- * a terminal waits out its timeout and is denied. Here it is a card with two
- * buttons, and the answer goes back down the same pipe.
+ * THE ASKS. An approval or a question is a card with buttons here, and the
+ * answer goes back down the same pipe. (The terminal answers them too since
+ * 2026-12-21; the window is where they do not interrupt typing.)
+ *
+ * WHAT A PERSON READS COMES FROM THE ENGINE. Since 2026-12-22 the engine sends
+ * `line` frames — the exact lines `lampcode build` prints, from the same
+ * table, with a tone instead of colour codes — and those are the main view.
+ * This file does not decide how an event reads; a second copy of that would
+ * drift from the terminal's. Raw events stay, behind "Show raw events".
  */
 
 /* global window, document, setInterval, clearInterval */
@@ -46,7 +51,14 @@
     note: document.getElementById("composeNote"),
     err: document.getElementById("err"),
     toggleErr: document.getElementById("toggleErr"),
+    undo: document.getElementById("undo"),
+    memory: document.getElementById("memory"),
+    forget: document.getElementById("forget"),
+    showRaw: document.getElementById("showRaw"),
   };
+
+  /** The tones a line frame may carry. Anything else is shown untoned. */
+  var TONES = { dim: true, red: true, green: true, yellow: true, cyan: true };
 
   var state = {
     projectDir: null,
@@ -56,6 +68,7 @@
     approvalEvent: "build:write_action_approval_required",
     questionEvent: "build:question_asked",
     asks: Object.create(null),
+    folderBusy: false,
   };
 
   // ── saying things ────────────────────────────────────────────────────────
@@ -99,6 +112,30 @@
       el.rows.firstElementChild.classList.add("notice");
     }
     if (pinned) el.stream.scrollTop = el.stream.scrollHeight;
+  }
+
+  /** One line a person reads, from a `line` frame. */
+  function addLine(text, tone) {
+    var row = document.createElement("div");
+    row.className = "row line" + (TONES[tone] === true ? " tone-" + tone : "");
+    // A blank line is a paragraph break; an empty div would collapse.
+    row.textContent = text === "" ? "\u00a0" : text;
+    var pinned = el.stream.scrollTop + el.stream.clientHeight >= el.stream.scrollHeight - 24;
+    el.rows.appendChild(row);
+    while (el.rows.childElementCount > MAX_ROWS) {
+      el.rows.removeChild(el.rows.firstElementChild);
+      state.dropped += 1;
+    }
+    if (state.dropped > 0) el.rows.firstElementChild.classList.add("notice");
+    if (pinned) el.stream.scrollTop = el.stream.scrollHeight;
+  }
+
+  /** Undo, Memory and Forget act on the folder, so not while a turn runs. */
+  function setFolderButtons() {
+    var busy = state.building || state.folderBusy;
+    el.undo.disabled = busy;
+    el.memory.disabled = busy;
+    el.forget.disabled = busy;
   }
 
   function clip(text) {
@@ -187,6 +224,9 @@
       var until = Date.now() + timeoutMs;
       remaining(card, until);
       card.timer = setInterval(function () { remaining(card, until); }, 1000);
+    } else if (timeoutMs === null) {
+      // The window's own question (forget, restore anyway): nothing times out.
+      clock.textContent = "";
     } else {
       // Unknown, and said so. A countdown invented here would be a promise the
       // window cannot keep.
@@ -269,13 +309,22 @@
   // ── frames ───────────────────────────────────────────────────────────────
 
   function onFrame(frame) {
+    if (frame.kind === "line") {
+      addLine(String(frame.text === undefined ? "" : frame.text), frame.tone);
+      return;
+    }
+    if (frame.kind === "result") {
+      onResult(frame);
+      return;
+    }
     if (frame.kind === "status") {
       var detail = frame.detail ? " — " + frame.detail : "";
       setStatus(frame.status + detail, frame.status);
       state.building = frame.status === "building";
       el.cancel.classList.toggle("hidden", !state.building);
       el.build.disabled = state.building;
-      addRow(frame.status, frame.detail || "", "status");
+      setFolderButtons();
+      addRow(frame.status, frame.detail || "", "status raw");
       return;
     }
     if (frame.kind === "problem") {
@@ -299,7 +348,59 @@
     if (event === "build:preview_url" && typeof data.url === "string") {
       el.preview.classList.remove("hidden");
     }
-    addRow(event, summarise(event, data));
+    // Evidence, under the line frames that describe it.
+    addRow(event, summarise(event, data), "raw");
+  }
+
+  /** The answer to undo, memory or forget. */
+  function onResult(frame) {
+    state.folderBusy = false;
+    setFolderButtons();
+    var lines = Array.isArray(frame.lines) ? frame.lines : [];
+    addRow(String(frame.command), lines.map(String).join("\n"), frame.ok ? "status" : "problem");
+    if (frame.command === "undo" && frame.refused === true) {
+      // The one case with a second step: files were edited since the turn and
+      // NOTHING was restored. Forcing it is the person's call, so it is a card.
+      var card = newAsk(
+        "Some of those files changed after that turn",
+        lines.map(String).join("\n") + "\n\nRestoring anyway puts back the versions from before the turn and loses those later edits.",
+        null,
+      );
+      button(card, "Restore anyway", "deny", function () {
+        spend(card, "restoring…");
+        void folderCommand({ command: "undo", force: true });
+      });
+      button(card, "Keep my edits", null, function () {
+        spend(card, "nothing was restored.");
+      });
+    }
+  }
+
+  /** Sends a folder command, starting the engine first if it is not running. */
+  async function folderCommand(command) {
+    if (state.building) {
+      note("a turn is running. Wait for it to finish.", true);
+      return;
+    }
+    state.folderBusy = true;
+    setFolderButtons();
+    try {
+      if (!(await ensureEngine())) {
+        state.folderBusy = false;
+        setFolderButtons();
+        return;
+      }
+      var sent = await api.send(command);
+      if (!sent || !sent.ok) {
+        state.folderBusy = false;
+        setFolderButtons();
+        note((sent && sent.problem) || "that was not sent", true);
+      }
+    } catch (err) {
+      state.folderBusy = false;
+      setFolderButtons();
+      note("something went wrong sending that: " + String(err && err.message ? err.message : err), true);
+    }
   }
 
   function onMessage(message) {
@@ -315,6 +416,8 @@
       state.building = false;
       el.build.disabled = false;
       el.cancel.classList.add("hidden");
+      state.folderBusy = false;
+      setFolderButtons();
       var how = message.signal ? "signal " + message.signal : "exit code " + message.code;
       setStatus("engine stopped (" + how + ")", "gone");
       addRow("engine", "the engine stopped with " + how, "problem");
@@ -342,6 +445,22 @@
     }
   });
 
+  /** Starts the engine in the chosen folder if it is not running. False, said, when it cannot. */
+  async function ensureEngine() {
+    if (state.running) return true;
+    var started = await api.start({ projectDir: state.projectDir, driver: el.driver.value });
+    if (!started || !started.ok) {
+      note((started && started.problem) || "the engine would not start", true);
+      if (started && started.tried) addRow("window", "looked for the engine at:\n" + started.tried.join("\n"), "problem");
+      return false;
+    }
+    state.running = true;
+    state.projectDir = started.projectDir;
+    el.project.textContent = started.projectDir;
+    addRow("engine", "started " + started.engine + "  (" + started.how + ")", "status");
+    return true;
+  }
+
   el.build.addEventListener("click", async function () {
     var prompt = el.prompt.value.trim();
     if (prompt === "") {
@@ -350,18 +469,9 @@
     }
     el.build.disabled = true;
     try {
-      if (!state.running) {
-        var started = await api.start({ projectDir: state.projectDir, driver: el.driver.value });
-        if (!started || !started.ok) {
-          note((started && started.problem) || "the engine would not start", true);
-          if (started && started.tried) addRow("window", "looked for the engine at:\n" + started.tried.join("\n"), "problem");
-          el.build.disabled = false;
-          return;
-        }
-        state.running = true;
-        state.projectDir = started.projectDir;
-        el.project.textContent = started.projectDir;
-        addRow("engine", "started " + started.engine + "  (" + started.how + ")", "status");
+      if (!(await ensureEngine())) {
+        el.build.disabled = false;
+        return;
       }
       var sent = await api.send({ command: "build", prompt: prompt });
       if (!sent || !sent.ok) {
@@ -369,7 +479,7 @@
         el.build.disabled = false;
         return;
       }
-      addRow("you", prompt, "status");
+      addRow("you", prompt, "status you");
       el.prompt.value = "";
       note("");
     } catch (err) {
@@ -386,6 +496,34 @@
   el.preview.addEventListener("click", async function () {
     var opened = await api.openPreview();
     if (!opened || !opened.ok) note((opened && opened.problem) || "there is no preview to open", true);
+  });
+
+  el.undo.addEventListener("click", function () {
+    void folderCommand({ command: "undo", force: false });
+  });
+
+  el.memory.addEventListener("click", function () {
+    void folderCommand({ command: "memory" });
+  });
+
+  el.forget.addEventListener("click", function () {
+    // Deleting is asked first, in the panel, like every other decision here.
+    var card = newAsk(
+      "Forget what earlier turns found?",
+      "This deletes the findings kept in .lampcode/memory/ for this folder. LAMPCODE.md, AGENTS.md and CLAUDE.md are not touched.",
+      null,
+    );
+    button(card, "Forget", "deny", function () {
+      spend(card, "forgetting…");
+      void folderCommand({ command: "forget" });
+    });
+    button(card, "Keep them", null, function () {
+      spend(card, "nothing was forgotten.");
+    });
+  });
+
+  el.showRaw.addEventListener("change", function () {
+    el.stream.classList.toggle("show-raw", el.showRaw.checked);
   });
 
   el.toggleErr.addEventListener("click", function () {

@@ -284,3 +284,27 @@ button.deny { border-color: var(--bad); color: var(--bad); }
 }
 
 .hidden { display: none; }
+
+/* The main view: the lines a terminal would print, one per row. */
+.row.line {
+  display: block;
+  border-bottom: none;
+  padding: 1px 0;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.row.line.tone-dim { color: var(--dim); }
+.row.line.tone-red { color: var(--bad); }
+.row.line.tone-green { color: var(--good); }
+.row.line.tone-yellow { color: var(--warn); }
+.row.line.tone-cyan { color: #58a6ff; }
+.row.you { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+.row.you .body { color: var(--accent); }
+
+/* Raw events are evidence, not the conversation: off unless asked for. */
+.row.raw { display: none; }
+.stream.show-raw .row.raw { display: grid; opacity: 0.7; }
+
+.folder-actions button { font-size: 12px; padding: 4px 10px; }

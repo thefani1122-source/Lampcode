@@ -296,5 +296,88 @@ const reporterCode = stripComments(readFileSync("src/desktop/desktop-reporter.ts
   ok("it does not import electron", !reporterCode.includes("electron"));
 }
 
+// ── line frames: what a person reads, from the terminal's own table ───────
+// Added 2026-12-22. The property is PARITY: the window's lines are the
+// terminal's lines, not a second presentation of the same events.
+{
+  const { TerminalReporter } = await import("../src/cli/terminal-reporter.js");
+  const drive = (r: BuildReporter): void => {
+    r.thinking(S, { text: "Reading your project…", sessionId: S, internal: true });
+    r.thinking(S, { text: "Reading your project…", sessionId: S, internal: true });
+    r.thinking(S, { text: "**Looking at the cart**\nThe total ignores quantity.\n", sessionId: S });
+    r.emitToRoom(S, "build:tool_call", { name: "shell", label: "Ran a command", arguments: JSON.stringify({ command: "npm test" }) });
+    r.emitToRoom(S, "build:tool_result", { name: "edit_file", result: "error", error: "no such passage" });
+    r.emitToRoom(S, "build:message", { text: "Fixed the total.\nRan the tests", sessionId: S });
+    r.emitToRoom(S, "build:message", { text: " — they pass.", sessionId: S, done: true });
+    r.buildComplete(S, {
+      sessionId: S, files: {}, backendFiles: {}, backendFileCount: 0, previewUrl: null, totalFiles: 1,
+      kind: "turn", summary: "Fixed the total.", hint: "Changed: src/cart.js.",
+    });
+    r.emitToRoom(S, "build:something_new", { a: 1 });
+  };
+
+  const terminal: string[] = [];
+  drive(new TerminalReporter({ write: (l) => terminal.push(l), color: false }));
+
+  const out: string[] = [];
+  const withLines = new DesktopReporter({ write: (l) => out.push(l), now: () => 1, lines: true });
+  drive(withLines);
+  withLines.flushLines();
+  const frames = out.map((l) => JSON.parse(l) as Frame & { text?: string; tone?: string | null });
+  const lineFrames = frames.filter((f) => f.kind === "line");
+  ok("the window's lines are exactly the terminal's lines, in order",
+    JSON.stringify(lineFrames.map((f) => f.text)) === JSON.stringify(terminal),
+    `window ${JSON.stringify(lineFrames.map((f) => f.text))}\n    terminal ${JSON.stringify(terminal)}`);
+  ok("and there are some — parity of two empty lists proves nothing", terminal.length >= 6, String(terminal.length));
+  ok("every event still has its own event frame", frames.filter((f) => f.kind === "event").length === 9);
+  ok("an event's frame comes before the lines it produced",
+    frames.findIndex((f) => f.kind === "event" && f.event === "build:tool_result") <
+      frames.findIndex((f) => f.kind === "line" && /edit_file failed/.test(f.text ?? "")));
+  const tones = new Set(lineFrames.map((f) => f.tone));
+  ok("tones are names, never ANSI",
+    [...tones].every((t) => t === null || ["dim", "red", "green", "yellow", "cyan"].includes(t as string)) &&
+      !lineFrames.some((f) => (f.text ?? "").includes("\u001b[")), JSON.stringify([...tones]));
+  // A tool failure is yellow in the terminal (the turn carries on), so it is here.
+  ok("a tool failure keeps its tone and the turn's close is green",
+    lineFrames.some((f) => f.tone === "yellow" && /edit_file failed/.test(f.text ?? "")) &&
+      lineFrames.some((f) => f.tone === "green" && /✓ done/.test(f.text ?? "")));
+  ok("an event the table does not know is still a line, named", lineFrames.some((f) => /build:something_new/.test(f.text ?? "")));
+
+  const plain: string[] = [];
+  const noLines = new DesktopReporter({ write: (l) => plain.push(l), now: () => 1 });
+  drive(noLines);
+  noLines.flushLines();
+  ok("without `lines` there are no line frames — the reporter's other users are unchanged",
+    plain.map((l) => JSON.parse(l) as Frame).every((f) => f.kind === "event"));
+
+  const res: string[] = [];
+  const rr = new DesktopReporter({ write: (l) => res.push(l), now: () => 5 });
+  rr.result("undo", { ok: false, refused: true, lines: ["a", "b"] });
+  rr.result("memory", { ok: true, lines: ["m"] });
+  const [r1, r2] = res.map((l) => JSON.parse(l) as Record<string, unknown>);
+  ok("a result frame carries its command, verdict and lines",
+    r1?.["kind"] === "result" && r1["command"] === "undo" && r1["ok"] === false && r1["refused"] === true &&
+      JSON.stringify(r1["lines"]) === '["a","b"]');
+  ok("refused defaults to false", r2?.["refused"] === false);
+  ok("and sequence numbers keep counting across kinds", Number(r2?.["seq"]) === Number(r1?.["seq"]) + 1);
+}
+
+// ── the window's new commands are parsed with the same rules ──────────────
+{
+  const V = DESKTOP_PROTOCOL_VERSION;
+  for (const force of [undefined, "true", 1, null]) {
+    const r = parseShellCommand(JSON.stringify({ v: V, kind: "command", command: "undo", ...(force === undefined ? {} : { force }) }));
+    ok(`undo with force ${JSON.stringify(force)} is a problem, never an undo`, "problem" in r);
+  }
+  const forced = parseShellCommand(JSON.stringify({ v: V, kind: "command", command: "undo", force: true, extra: 1 }));
+  ok("undo with force: true is read as exactly that",
+    "command" in forced && JSON.stringify(forced.command) === JSON.stringify({ v: V, kind: "command", command: "undo", force: true }));
+  for (const c of ["memory", "forget"]) {
+    const r = parseShellCommand(JSON.stringify({ v: V, kind: "command", command: c, junk: "x" }));
+    ok(`${c} is read with nothing else on it`,
+      "command" in r && JSON.stringify(r.command) === JSON.stringify({ v: V, kind: "command", command: c }));
+  }
+}
+
 console.log(failures === 0 ? "\nAll desktop-reporter cases passed" : `\n${failures} failure(s)`);
 process.exit(failures === 0 ? 0 : 1);

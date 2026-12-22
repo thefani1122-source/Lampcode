@@ -60,7 +60,8 @@ import type {
   ProgressEvent,
 } from "../websocket/types.js";
 import { DESKTOP_PROTOCOL_VERSION } from "./event-protocol.js";
-import type { HostFrame, StatusFrame } from "./event-protocol.js";
+import type { FrameTone, HostFrame, ResultFrame, StatusFrame } from "./event-protocol.js";
+import { TerminalReporter } from "../cli/terminal-reporter.js";
 
 /**
  * The payload fields that hold a whole file map and are summarised on the wire.
@@ -98,6 +99,12 @@ export interface DesktopReporterOptions {
   write: (line: string) => void;
   /** Overridable so a case can assert on fixed timestamps. */
   now?: () => number;
+  /**
+   * Also send `line` frames: what a person reads, rendered by the terminal's
+   * own table. The host turns this on; a reporter used only for its events
+   * (most cases) leaves it off.
+   */
+  lines?: boolean;
 }
 
 function isFileMap(value: unknown): value is Record<string, string> {
@@ -140,9 +147,37 @@ export class DesktopReporter implements BuildReporter {
   private readonly write: (line: string) => void;
   private readonly now: () => number;
 
+  /** The terminal's renderer, writing into `line` frames. Null when off. */
+  private readonly view: TerminalReporter | null;
+
   constructor(options: DesktopReporterOptions) {
     this.write = options.write;
     this.now = options.now ?? Date.now;
+    this.view = options.lines === true ? new TerminalReporter({ writeLine: (text, tone) => this.line(text, tone) }) : null;
+  }
+
+  /** One line a person reads. See `LineFrame`. */
+  line(text: string, tone: FrameTone | null = null): void {
+    this.send({ v: DESKTOP_PROTOCOL_VERSION, kind: "line", seq: ++this.seq, at: this.now(), text, tone });
+  }
+
+  /** The answer to a window command. See `ResultFrame`. */
+  result(command: ResultFrame["command"], outcome: { ok: boolean; refused?: boolean; lines: readonly string[] }): void {
+    this.send({
+      v: DESKTOP_PROTOCOL_VERSION,
+      kind: "result",
+      seq: ++this.seq,
+      at: this.now(),
+      command,
+      ok: outcome.ok,
+      refused: outcome.refused === true,
+      lines: [...outcome.lines],
+    });
+  }
+
+  /** Prints whatever part of the model's answer is still held for a newline. */
+  flushLines(): void {
+    this.view?.flush();
   }
 
   /** Host lifecycle, which no build event covers. See `StatusFrame`. */
@@ -204,6 +239,10 @@ export class DesktopReporter implements BuildReporter {
       // The pipe is gone — the window closed. There is nowhere left to report
       // that, and throwing would end a build over a line of commentary.
     }
+    // After the event, so the evidence precedes the sentence about it. The
+    // original payload, not the summarised one: the terminal's table already
+    // prints paths, never contents.
+    this.view?.emitToRoom("", event, data);
   }
 
   private send(frame: HostFrame): void {

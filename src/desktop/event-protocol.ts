@@ -61,7 +61,42 @@
 export const DESKTOP_PROTOCOL_VERSION = 1;
 
 /** Frames the host sends OUT, on stdout, one per line. */
-export type HostFrame = EventFrame | StatusFrame | ProblemFrame;
+export type HostFrame = EventFrame | StatusFrame | ProblemFrame | LineFrame | ResultFrame;
+
+/** The tones a line can carry. Mirrors `LineTone` in terminal-reporter.ts. */
+export type FrameTone = "dim" | "red" | "green" | "yellow" | "cyan";
+
+/**
+ * One line a PERSON reads — the same line `lampcode build` prints, produced
+ * by the same `TerminalReporter` table, with a tone instead of ANSI. The
+ * window shows these as its main view; the `event` frames stay as evidence
+ * underneath. Added 2026-12-22: before it the window rendered raw event names
+ * and JSON, a second presentation that had to be kept in step by hand.
+ */
+export interface LineFrame {
+  v: typeof DESKTOP_PROTOCOL_VERSION;
+  kind: "line";
+  seq: number;
+  at: number;
+  text: string;
+  tone: FrameTone | null;
+}
+
+/**
+ * The answer to `undo`, `memory` or `forget`. `refused` is true only for an
+ * undo that changed NOTHING because a file was edited since the turn — the one
+ * case the window offers to force.
+ */
+export interface ResultFrame {
+  v: typeof DESKTOP_PROTOCOL_VERSION;
+  kind: "result";
+  seq: number;
+  at: number;
+  command: "undo" | "memory" | "forget";
+  ok: boolean;
+  refused: boolean;
+  lines: string[];
+}
 
 /**
  * A build event, named exactly as the socket and the terminal name it.
@@ -117,7 +152,36 @@ export interface ProblemFrame {
 }
 
 /** Commands the shell sends IN, on stdin, one JSON object per line. */
-export type ShellCommand = BuildCommand | ApproveCommand | AnswerCommand | CancelCommand;
+export type ShellCommand =
+  | BuildCommand
+  | ApproveCommand
+  | AnswerCommand
+  | CancelCommand
+  | UndoCommand
+  | MemoryCommand
+  | ForgetCommand;
+
+/** Reverse the last turn's file changes. `force` must be said either way. */
+export interface UndoCommand {
+  v: typeof DESKTOP_PROTOCOL_VERSION;
+  kind: "command";
+  command: "undo";
+  force: boolean;
+}
+
+/** What every turn is told about this folder. Reads only. */
+export interface MemoryCommand {
+  v: typeof DESKTOP_PROTOCOL_VERSION;
+  kind: "command";
+  command: "memory";
+}
+
+/** Delete the kept findings. */
+export interface ForgetCommand {
+  v: typeof DESKTOP_PROTOCOL_VERSION;
+  kind: "command";
+  command: "forget";
+}
 
 /** Start a build. This SPENDS REAL MONEY, which the shell must have said so. */
 export interface BuildCommand {
@@ -247,6 +311,17 @@ export function parseShellCommand(line: string): { command: ShellCommand } | { p
     }
     case "cancel":
       return { command: { v: DESKTOP_PROTOCOL_VERSION, kind: "command", command: "cancel" } };
+    case "undo":
+      // Same rule as `approved`: overriding the user's own later edits is a
+      // decision, and an absent field is not one.
+      if (typeof obj["force"] !== "boolean") {
+        return { problem: "undo needs force: true or false — an absent decision does not overwrite anyone's edits" };
+      }
+      return { command: { v: DESKTOP_PROTOCOL_VERSION, kind: "command", command: "undo", force: obj["force"] } };
+    case "memory":
+      return { command: { v: DESKTOP_PROTOCOL_VERSION, kind: "command", command: "memory" } };
+    case "forget":
+      return { command: { v: DESKTOP_PROTOCOL_VERSION, kind: "command", command: "forget" } };
     default:
       return { problem: `unknown command ${JSON.stringify(obj["command"])}` };
   }

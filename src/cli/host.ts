@@ -117,6 +117,15 @@ export interface HostDeps {
   ) => Promise<boolean>;
   /** Answers a question. */
   readonly resolveAnswer: (toolCallId: string, sessionId: string, answer: string) => Promise<boolean>;
+  /** `undo`: the lines to show, and whether it refused (changed nothing) or stopped partway. */
+  readonly undo: (
+    projectDir: string,
+    force: boolean,
+  ) => Promise<{ readonly lines: readonly string[]; readonly refused: boolean; readonly failed: boolean }>;
+  /** `memory`: the lines to show. Reads only. */
+  readonly memory: (projectDir: string) => Promise<readonly string[]>;
+  /** `forget`: the lines to show. */
+  readonly forget: (projectDir: string) => Promise<readonly string[]>;
   /** Where the lines come from. Overridable so a test can feed them directly. */
   readonly lines?: AsyncIterable<string>;
   /** True when a person is watching stdout, so the explanatory line is printed. */
@@ -124,7 +133,7 @@ export interface HostDeps {
 }
 
 export async function host(ctx: HostContext, deps: HostDeps): Promise<number> {
-  const reporter = new DesktopReporter({ write: ctx.io.out });
+  const reporter = new DesktopReporter({ write: ctx.io.out, lines: true });
 
   // Printed to STDERR, never stdout. Somebody will type this command; a command
   // that prints nothing and waits is indistinguishable from one that has hung.
@@ -212,6 +221,36 @@ export async function host(ctx: HostContext, deps: HostDeps): Promise<number> {
       }
 
       // command.command === "build"
+      if (command.command === "undo" || command.command === "memory" || command.command === "forget") {
+        const which = command.command;
+        // Not during a turn: undo would reverse files the running turn is
+        // still writing, and its journal is still open; forget would race the
+        // turn's own save. Memory only reads, but answering it mid-turn would
+        // describe a state about to change — refused alike, and said why.
+        if (current !== null) {
+          reporter.result(which, {
+            ok: false,
+            lines: [`A turn is running. ${which} waits until it finishes, so nothing was done.`],
+          });
+          continue;
+        }
+        try {
+          if (which === "undo") {
+            const r = await deps.undo(ctx.projectDir, command.command === "undo" && command.force);
+            reporter.result("undo", { ok: !r.refused && !r.failed, refused: r.refused, lines: r.lines });
+          } else {
+            const lines = which === "memory" ? await deps.memory(ctx.projectDir) : await deps.forget(ctx.projectDir);
+            reporter.result(which, { ok: true, lines });
+          }
+        } catch (err) {
+          reporter.result(which, {
+            ok: false,
+            lines: [`${which} failed: ${err instanceof Error ? err.message : String(err)}`],
+          });
+        }
+        continue;
+      }
+
       if (current !== null) {
         reporter.problem(
           "command",
@@ -242,6 +281,8 @@ export async function host(ctx: HostContext, deps: HostDeps): Promise<number> {
             `the build stopped: ${err instanceof Error ? err.message : String(err)}`,
           );
         } finally {
+          // The model's last words may still be held for a newline.
+          reporter.flushLines();
           reporter.status("idle", `turn ${startedTurn} finished`);
         }
       };

@@ -480,6 +480,23 @@ function started(opts: { driver?: string } = {}): {
     "problem" in sanitiseCommand({ command: "answer", toolCallId: "c", sessionId: "s", answer: 7 }));
   ok("cancel needs nothing", "command" in sanitiseCommand({ command: "cancel" }));
 
+  // undo, memory, forget (2026-12-22). `force` overrides the user's own later
+  // edits, so it has the same rule as `approved`: said, or refused.
+  for (const force of [undefined, null, "true", 1, {}]) {
+    const refused = sanitiseCommand({ command: "undo", force });
+    ok(`undo with force: ${JSON.stringify(force)} is refused`,
+      "problem" in refused && refused.problem.includes("absent decision"), JSON.stringify(refused));
+  }
+  for (const force of [true, false]) {
+    const r = sanitiseCommand({ command: "undo", force, sneaky: "x" });
+    ok(`undo with force: ${force} passes as exactly that, and nothing else`,
+      "command" in r && JSON.stringify(r.command) === JSON.stringify({ command: "undo", force }), JSON.stringify(r));
+  }
+  for (const name of ["memory", "forget"]) {
+    const r = sanitiseCommand({ command: name, extra: "dropped" });
+    ok(`${name} passes with no fields at all`, "command" in r && JSON.stringify(r.command) === JSON.stringify({ command: name }));
+  }
+
   for (const [label, raw] of [
     ["a string", "build"], ["an array", ["build"]], ["null", null], ["a number", 3],
     ["an unknown command", { command: "deploy" }], ["no command at all", { prompt: "hi" }],
@@ -489,7 +506,7 @@ function started(opts: { driver?: string } = {}): {
       "problem" in refused && refused.problem.length > 15, JSON.stringify(refused));
   }
   ok("the refusal of an unknown command lists the known ones",
-    (() => { const r = sanitiseCommand({ command: "deploy" }); return "problem" in r && r.problem.includes("build, approve, answer, cancel"); })());
+    (() => { const r = sanitiseCommand({ command: "deploy" }); return "problem" in r && r.problem.includes("build, approve, answer, cancel, undo, memory, forget"); })());
 }
 
 // ── 11. the window's own rules ─────────────────────────────────────────────
