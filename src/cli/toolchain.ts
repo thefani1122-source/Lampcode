@@ -51,8 +51,65 @@
  */
 
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
+
+/**
+ * How to start `program` by NAME on this platform — the Windows half of it.
+ *
+ * Found on a real Windows machine on 2026-12-22, by the installer workflow's
+ * packaged-engine check: `lampcode doctor` said "npm is not installed" and
+ * "npx is not installed" on a runner that had both, and so refused to build.
+ * On Windows `npm` and `npx` are `npm.cmd` and `npx.cmd`; `spawn("npm")` with
+ * no shell looks for an executable called `npm`, finds none, and fails with
+ * ENOENT — which this module rightly reads as "not on the PATH". Every Windows
+ * user would have been told to install a tool they already had, and refused.
+ *
+ * So the PATH is searched here the way Windows does it, with PATHEXT: an `.exe`
+ * or `.com` starts directly; a `.cmd` or `.bat` can only be run by `cmd.exe`,
+ * which is used then and only then, with the resolved full path. Not found at
+ * all is `null`, which the callers turn into the same ENOENT a POSIX spawn
+ * gives — so "missing" still means missing, rather than a cmd.exe exit code
+ * being read as an answer. Off Windows it is the name itself, unchanged.
+ */
+export function resolveLaunch(
+  program: string,
+  args: string[],
+  opts: {
+    platform?: NodeJS.Platform;
+    env?: Record<string, string | undefined>;
+    exists?: (path: string) => boolean;
+  } = {},
+): { file: string; args: string[]; viaCmd: boolean } | null {
+  const platform = opts.platform ?? process.platform;
+  if (platform !== "win32") return { file: program, args, viaCmd: false };
+  const env = opts.env ?? process.env;
+  const exists = opts.exists ?? existsSync;
+  const pathVar = env["Path"] ?? env["PATH"] ?? "";
+  const exts = (env["PATHEXT"] ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
+  for (const dir of pathVar.split(";").filter(Boolean)) {
+    for (const ext of exts) {
+      const full = `${dir.replace(/[\\/]+$/, "")}\\${program}${ext.toLowerCase()}`;
+      if (!exists(full)) continue;
+      if (/^\.(cmd|bat)$/i.test(ext)) {
+        // cmd.exe reads its own syntax in the line it is handed, so an argument
+        // holding `&`, `|`, `%` or a quote would be a second command, not an
+        // argument. Every caller here passes fixed words; anything else is
+        // REFUSED rather than escaped, because escaping cmd.exe is a known trap.
+        const unsafe = args.find((a) => !/^[\w@.\/\\:=+,-]+$/.test(a));
+        if (unsafe !== undefined) {
+          throw Object.assign(new Error(`refusing to pass ${JSON.stringify(unsafe)} through cmd.exe to ${program}`), { code: "EUNSAFEARG" });
+        }
+        // cmd.exe /d (no AutoRun) /s /c "<"full" args>": the outer quotes are
+        // the ones /s strips, so a path with spaces stays one argument.
+        return { file: env["ComSpec"] ?? env["COMSPEC"] ?? "cmd.exe", args: ["/d", "/s", "/c", `""${full}" ${args.join(" ")}"`], viaCmd: true };
+      }
+      return { file: full, args, viaCmd: false };
+    }
+  }
+  return null;
+}
 
 /**
  * The Node floor, duplicated from `package.json` engines ON PURPOSE.
@@ -193,7 +250,12 @@ async function runProbe(program: string, args: string[], timeoutMs: number): Pro
 
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(program, args, { stdio: ["ignore", "pipe", "pipe"] });
+      const launch = resolveLaunch(program, args);
+      if (launch === null) {
+        finish({ code: null, stdout: "", stderr: "", failure: { code: "ENOENT", message: `${program} was not found on the PATH` } });
+        return;
+      }
+      child = spawn(launch.file, launch.args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, windowsVerbatimArguments: launch.viaCmd });
     } catch (err) {
       const e = err as NodeJS.ErrnoException;
       finish({ code: null, stdout: "", stderr: "", failure: { code: e.code ?? "SPAWN_FAILED", message: e.message } });
@@ -511,7 +573,12 @@ export async function installDependencies(
 
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn("npm", args, { cwd: projectDir, stdio: ["ignore", "pipe", "pipe"] });
+      const launch = resolveLaunch("npm", args);
+      if (launch === null) {
+        finish({ code: null, stdout: "", stderr: "", failure: { code: "ENOENT", message: "npm was not found on the PATH" } });
+        return;
+      }
+      child = spawn(launch.file, launch.args, { cwd: projectDir, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, windowsVerbatimArguments: launch.viaCmd });
     } catch (err) {
       const e = err as NodeJS.ErrnoException;
       finish({ code: null, stdout: "", stderr: "", failure: { code: e.code ?? "SPAWN_FAILED", message: e.message } });

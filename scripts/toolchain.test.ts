@@ -23,6 +23,7 @@
  *     with a command that exits 0 and installs nothing, which must come back
  *     `ok: false` saying so.
  */
+import { readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,6 +38,7 @@ import {
   probeToolchain,
   PROBED_TOOLS,
   PROJECT_TOOLS,
+  resolveLaunch,
 } from "../src/cli/toolchain.js";
 
 let failures = 0;
@@ -401,6 +403,52 @@ function floorStep(step: -1 | 1): string {
     /resolveRun\(/.test(code) && !/throw new Error\(/.test(code.split("async function runProbe")[1]?.split("interface ToolSpec")[0] ?? ""),
     "a probe that threw would make the first caller who forgot to wrap it report a good machine as broken");
 }
+
+// ── Windows: a program named by NAME (2026-12-22, a real Windows runner) ──────
+// `doctor` said npm and npx were "not installed" on a machine that had both,
+// because they are npm.cmd and npx.cmd there and spawn() without a shell found
+// nothing called `npm`. Driven with a fake PATH, so it runs on any OS.
+function windowsCases(): void {
+  const files = new Set([
+    "C:\\Program Files\\nodejs\\npm.cmd",
+    "C:\\Program Files\\nodejs\\node.exe",
+    "C:\\Program Files\\Git\\cmd\\git.exe",
+    "C:\\Tools\\both.exe",
+    "C:\\Tools\\both.cmd",
+  ]);
+  const env = {
+    Path: "C:\\Program Files\\nodejs\\;C:\\Program Files\\Git\\cmd;C:\\Tools",
+    PATHEXT: ".COM;.EXE;.BAT;.CMD",
+    ComSpec: "C:\\Windows\\system32\\cmd.exe",
+  };
+  const win = (program: string, args: string[]) =>
+    resolveLaunch(program, args, { platform: "win32", env, exists: (p) => files.has(p) });
+
+  const npm = win("npm", ["--version"]);
+  ok("Windows: npm is found as npm.cmd and run through cmd.exe, by its full path",
+    npm !== null && npm.viaCmd && npm.file === env.ComSpec &&
+      JSON.stringify(npm.args) === JSON.stringify(["/d", "/s", "/c", '""C:\\Program Files\\nodejs\\npm.cmd" --version"']),
+    JSON.stringify(npm));
+  const git = win("git", ["--version"]);
+  ok("Windows: an .exe starts directly, with no shell between",
+    git !== null && !git.viaCmd && git.file === "C:\\Program Files\\Git\\cmd\\git.exe" && git.args[0] === "--version", JSON.stringify(git));
+  const both = win("both", []);
+  ok("Windows: PATHEXT's order decides — .EXE before .CMD", both !== null && both.file === "C:\\Tools\\both.exe", JSON.stringify(both));
+  ok("Windows: a program on no PATH entry is null — which the callers report as ENOENT, i.e. missing", win("pip3", ["--version"]) === null);
+  let refused = "";
+  try { win("npm", ["install", "left-pad & del /q C:\\x"]); } catch (e) { refused = (e as { code?: string }).code ?? "threw"; }
+  ok("Windows: an argument cmd.exe would read as syntax is refused, not passed", refused === "EUNSAFEARG", refused);
+  const posix = resolveLaunch("npm", ["--version"], { platform: "linux", env, exists: () => false });
+  ok("elsewhere the name is used as it is", posix !== null && posix.file === "npm" && !posix.viaCmd);
+
+  const code = readFileSync(join(process.cwd(), "src", "cli", "toolchain.ts"), "utf8");
+  const probeBody = code.split("async function runProbe")[1]?.split("interface ToolSpec")[0] ?? "";
+  const installBody = code.split("export async function installDependencies")[1] ?? "";
+  ok("the probe starts what resolveLaunch resolved, and a null is ENOENT",
+    /resolveLaunch\(program, args\)/.test(probeBody) && /code: "ENOENT"/.test(probeBody) && /spawn\(launch\.file, launch\.args/.test(probeBody));
+  ok("and so does the dependency install", /resolveLaunch\("npm", args\)/.test(installBody) && /spawn\(launch\.file, launch\.args/.test(installBody));
+}
+windowsCases();
 
 main().then(() => {
   console.log(failures === 0
