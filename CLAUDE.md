@@ -1436,6 +1436,15 @@ terminal the answer is no AT ONCE — before, every `npm install` waited out the
 two-minute timeout and was then refused. A REFUSED command never reaches an
 approval, so `--yes` cannot reach it.
 
+**Memory (2026-12-22, phase 2 M6).** Every local turn is handed the
+repository's own `LAMPCODE.md`, `AGENTS.md` and `CLAUDE.md` (12,000 chars,
+clips named, links out of the project never followed) and the findings
+earlier turns wrote with `note_finding`, kept in
+`<project>/.lampcode/memory/findings.json` — redacted, at most 40, marked as
+possibly stale. A damaged file is reported and never overwritten; `/undo`
+forgets the reversed turn's findings; `/memory` and `/forget` in the session.
+`src/agents/project-memory.ts`; HISTORY, "phase 2, M6".
+
 **The package ships `dist` and nothing else.** `npm pack --dry-run` before the
 `files` field: **551 files, 3.1 MB** — all of `src/`, `scripts/`, the skills,
 `.env.example`, and `HISTORY.md` at 597.9 kB. After: **20 files, 988 kB**.
@@ -1677,7 +1686,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 7,940 cases across 186 suites, costs nothing, needs no credentials
+npm test             # 8,029 cases across 187 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

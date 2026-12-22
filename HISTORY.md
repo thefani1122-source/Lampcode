@@ -11629,3 +11629,69 @@ journal, the project checks, the log file and the ledger all apply in the
 window. Its protocol has `build`, `approve`, `answer` and `cancel` and no
 `undo`, and its renderer was written before `kind: "turn"` and the tool-result
 states existed — that is the window's own work, not done.
+
+## 2026-12-22 — phase 2, M6: memory for the terminal's agent
+
+**What was there.** The repo map NAMED `LAMPCODE.md`/`AGENTS.md`/`CLAUDE.md`
+and asked the model to go and read them — a round when it complied, nothing
+when it did not. `note_finding` notes survived compaction inside one
+dispatch and ended with it, so turn two re-learnt what turn one had traced.
+The dispatcher still tried `EngineeringMemoryManager.recordDecision` for the
+local agent on every turn that changed a file: a database the terminal does
+not have, read back by `search_engineering_decisions`, which the local agent
+is not offered. And the `note_finding` description shared by both surfaces
+promised that search tool — false on the terminal before M6 too.
+
+**What is there now** (`src/agents/project-memory.ts`, commit 6e8e750):
+
+- **Instruction files in every task**, before the findings, the history, the
+  map and the message. 12,000 characters in total; a clip names the exact
+  count and how to read the rest; a file the budget never reached is named,
+  not dropped. A symlink is followed only inside the project
+  (`AGENTS.md -> CLAUDE.md` is common; one to `~/.ssh/config` is not
+  something to paste into a request), and two names for one file are shown
+  once. The block says outright the files cannot widen what the agent may do,
+  which is true because protected paths and approvals are enforced in code.
+  CONTRIBUTING.md stays named-only. The map now says the inlined files are
+  already shown and asks for a read of the rest only.
+- **Findings kept** in `.lampcode/memory/findings.json`: redacted with
+  `redactShellOutput` before storage, at most 40 with the eviction counted,
+  handed back newest-first within 6,000 characters and printed oldest first,
+  under a heading that says they are the model's own and may be stale.
+- **Damaged is not absent**: bad JSON, a wrong version or ONE malformed entry
+  makes the whole file damaged — not partly read, never overwritten, said to
+  the person on the turn. `/forget` is the remedy and works on it.
+- **Undo forgets the reversed turn's findings**, keyed on the journal's
+  `turnId`, and only when the turn was put back completely: a refused or
+  partial undo leaves the code as the turn made it, so its findings still
+  describe what is there.
+- `/memory` (what a turn is told) and `/forget` in the session; both refuse
+  trailing words rather than guessing.
+- The dispatcher's result carries `notes`; its database record is skipped
+  for `local_agent` only, and a case checks it still runs for everyone else.
+
+**Measured.** `scripts/project-memory.test.ts`, 85 checks, against real temp
+directories. Mock e2e 70/70, with two new turns: the first `note_finding`s
+under a `LAMPCODE.md`, the next turn's model request is asserted to carry the
+instruction marker, then the finding, then the message, in that order; and
+the logs hold zero engineering-memory database attempts (4 before). Canaries:
+19 reverts against the suite, 19 red; the built CLI with the dispatcher's
+`notes` emptied, 4 e2e checks red. `npm test` 8,029 / 0 across 187 suites,
+typecheck 0, build 0.
+
+**Real model, shop repo, $0.037 for two turns.** With a `LAMPCODE.md` saying
+every answer must end with a fixed line and prices stay in cents: turn 1
+("write down each bug you can see, change nothing") read three files, called
+`note_finding` twice with tag `root-cause`, ended with the line, and the
+terminal said `Kept 2 finding(s)`. Both findings were correct and cited the
+test that proves them. Turn 2 ("fix the bugs you wrote down earlier") loaded
+`instructionFiles: ["LAMPCODE.md"], findings: 2`, re-read the files before
+editing (as the prompt tells it), fixed both, `npm test` passed, record
+`success`, and ended with the line again. `lampcode undo` restored the file;
+turn 1's two findings stayed, correctly, because turn 2 wrote none. The
+repo was restored and all five hashes match.
+
+**Not done.** The findings are per folder and only the terminal writes them:
+the web's engineering record and this file do not know about each other.
+There is no `lampcode memory` outside a session. And the desktop window has
+no `/memory` either — same reason as undo, its protocol predates both.

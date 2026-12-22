@@ -320,6 +320,14 @@ try {
     const prompt = await readFile(new URL("../src/agents/prompt-builder.ts", import.meta.url), "utf8");
     ok("the local prompt tells the model its notes are kept for later turns", /kept for LATER turns in this folder/.test(prompt));
     ok("and how to treat the two blocks", /PROJECT INSTRUCTIONS[\s\S]{0,200}WHAT YOU FOUND IN EARLIER TURNS/.test(prompt));
+
+    // The tool's own description is shared by both surfaces, so it must be
+    // true on both: before M6 it promised the terminal's agent a search tool
+    // it is not offered.
+    const { AGENTIC_BUILD_TOOLS, TOOL_DEFINITIONS } = await import("../src/agents/tools.js");
+    const noteDef = [...TOOL_DEFINITIONS, ...AGENTIC_BUILD_TOOLS].find((d) => d.name === "note_finding");
+    ok("note_finding's description says where notes go in the terminal",
+      noteDef !== undefined && /in the terminal, a file in the project that every later turn is shown/.test(noteDef.description));
   }
 } finally {
   for (const d of tmp) await rm(d, { recursive: true, force: true }).catch(() => {});

@@ -832,8 +832,10 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
     description:
       "Write down something you worked out, so you still have it later in this build — and, " +
       "for a reason or a cause, so the NEXT build on this project still has it.\n" +
-      "Where the notes go afterwards: when this build ends they are stored as the project's " +
-      "engineering record, which a later build reads back with search_engineering_decisions. " +
+      "Where the notes go afterwards: when this build ends they are kept as the project's " +
+      "memory — on the web, its engineering record, which a later build reads back with " +
+      "search_engineering_decisions; in the terminal, a file in the project that every later " +
+      "turn is shown at its start. " +
       "That record used to carry no reasoning at all, so a model picking this project up again " +
       "could see which files changed and never why. Your notes are now the only thing that " +
       "answers it. Tag a note root-cause when it states the cause of a failure you have " +
