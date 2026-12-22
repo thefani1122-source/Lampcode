@@ -75,7 +75,7 @@ const desktopPkg = JSON.parse(readFileSync(join(DESKTOP, "package.json"), "utf8"
     extraResources?: Array<{ from: string; to?: string }>;
     publish?: unknown;
     linux?: { target?: string[] };
-    mac?: { target?: string[] };
+    mac?: { target?: string[]; identity?: string | null; hardenedRuntime?: boolean };
     win?: { target?: string[] };
   };
 };
@@ -381,6 +381,105 @@ if (existsSync(releaseWorkflowPath)) {
   // boot, so a runner on an older default Node would package an app that dies
   // at start — and the packaging step would not notice.
   ok("the runners are pinned to the Node floor", (wf.match(/node-version: '22\.19\.0'/g) ?? []).length >= 1);
+}
+
+// ---------------------------------------------------------------------------
+// 9. The workflow can RUN, not just read well (2026-12-22).
+//
+//    Every case above passed for four days while GitHub rejected the file
+//    outright: a job-level `if` read `matrix.key`, and a job's `if` is evaluated
+//    before its matrix expands, so `matrix` is not a context there. Each push
+//    made a failed run with zero jobs. These are actionlint's rule for that,
+//    done by hand over the YAML's indentation, because actionlint is not a
+//    dependency here; and the push trigger, because `workflow_dispatch` alone
+//    can only start a file that is on the default branch.
+// ---------------------------------------------------------------------------
+if (existsSync(releaseWorkflowPath)) {
+  const wfLines = readFileSync(releaseWorkflowPath, "utf8").split("\n");
+  const jobsAt = wfLines.findIndex((l) => /^jobs:\s*$/.test(l));
+  ok("the workflow has a jobs: block", jobsAt !== -1);
+  // Job-level keys sit at exactly four spaces under `jobs:`; a key's value runs
+  // until the next line at four spaces or fewer.
+  const jobKeys: Array<{ key: string; text: string }> = [];
+  for (let i = jobsAt + 1; i < wfLines.length; i++) {
+    const m = /^ {4}([a-z-]+):(.*)$/.exec(wfLines[i] ?? "");
+    if (!m) continue;
+    let text = m[2] ?? "";
+    for (let j = i + 1; j < wfLines.length && !/^ {0,4}\S/.test(wfLines[j] ?? ""); j++) text += `\n${wfLines[j] ?? ""}`;
+    jobKeys.push({ key: m[1] ?? "", text });
+  }
+  ok("the job-level keys were found (so the next two cases are not vacuous)", jobKeys.some((k) => k.key === "runs-on"));
+  const badIf = jobKeys.filter((k) => k.key === "if" && /\bmatrix\./.test(k.text.replace(/#.*$/gm, "")));
+  ok("no job-level `if` reads `matrix` — GitHub rejects the whole file for that", badIf.length === 0, badIf.map((k) => k.text).join(" | "));
+  ok("no job is `continue-on-error`, which turned a failed job into a green run",
+    !jobKeys.some((k) => k.key === "continue-on-error"));
+  const onBlock = wfLines.slice(wfLines.findIndex((l) => /^on:\s*$/.test(l)), jobsAt).join("\n");
+  ok("it runs on push as well as by hand, so a branch can prove its packaging",
+    /^ {2}push:/m.test(onBlock) && /^ {2}workflow_dispatch:/m.test(onBlock), onBlock);
+  ok("the push trigger includes the workflow's own file", /- '\.github\/workflows\/desktop-release\.yml'/.test(onBlock));
+
+  // The proof steps, and where they sit: after the upload, so a failing check
+  // never hides an installer — and present at all, which is the point.
+  const wfText = wfLines.filter((l) => !l.trim().startsWith("#")).join("\n");
+  const uploadAt = wfText.indexOf("actions/upload-artifact");
+  const steps = ["node scripts/check-packaged.mjs", "node scripts/e2e/cli-e2e.mjs", "npm run smoke"];
+  for (const step of steps) {
+    const at = wfText.indexOf(step);
+    ok(`the workflow runs \`${step}\``, at !== -1);
+    ok(`  after the artifact upload`, uploadAt !== -1 && at > uploadAt);
+  }
+  ok("one end-to-end run goes THROUGH the packaged engine",
+    /LAMPCODE_E2E_EXEC: \$\{\{ steps\.packaged\.outputs\.exec \}\}/.test(wfText) &&
+      /LAMPCODE_E2E_BIN: \$\{\{ steps\.packaged\.outputs\.bin \}\}/.test(wfText));
+}
+
+// ---------------------------------------------------------------------------
+// 10. The Windows stage could never have run, and the Mac app would not open.
+// ---------------------------------------------------------------------------
+// `npm` is `npm.cmd` on Windows; execFile refuses a .cmd without a shell.
+ok("the stage runs npm through npm's own JS entry, not a bare `npm` executable",
+  /process\.env\.npm_execpath/.test(stage) && /viaNode \? process\.execPath : "npm"/.test(stage));
+ok("  and outside `npm run` it falls back to a shell on Windows only",
+  /shell: !viaNode && process\.platform === "win32"/.test(stage));
+// Unsigned on Apple silicon is "damaged", with no override; ad-hoc is overridable.
+ok("the Mac app is ad-hoc signed", desktopPkg.build?.mac?.identity === "-");
+ok("  with the hardened runtime off, which ad-hoc signing needs to launch", desktopPkg.build?.mac?.hardenedRuntime === false);
+
+// The packaged-engine check, as functions: where electron-builder leaves each
+// platform's unpacked app. Read from a fake release/ folder, not the real one.
+{
+  const { findUnpacked: find, esbuildPackageFor } = await import("../desktop/scripts/check-packaged.mjs");
+  const findUnpacked = (...a: Parameters<typeof find>) => find(...a) as { exec?: string; resources?: string; problem?: string };
+  const { mkdtempSync, mkdirSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const rel = mkdtempSync(join(tmpdir(), "lampcode-release-"));
+  const manifest = { name: "lampcode-desktop", build: { productName: "Lampcode" } };
+  ok("no release/ is a problem, not a path", "problem" in findUnpacked(join(rel, "absent"), "linux", manifest));
+  mkdirSync(join(rel, "mac-arm64", "Lampcode.app"), { recursive: true });
+  mkdirSync(join(rel, "win-unpacked"), { recursive: true });
+  mkdirSync(join(rel, "linux-unpacked"), { recursive: true });
+  const mac = findUnpacked(rel, "darwin", manifest);
+  ok("macOS: the executable inside the .app, whatever the cpu folder is called",
+    mac.exec === join(rel, "mac-arm64", "Lampcode.app", "Contents", "MacOS", "Lampcode") &&
+      mac.resources === join(rel, "mac-arm64", "Lampcode.app", "Contents", "Resources"), JSON.stringify(mac));
+  const win = findUnpacked(rel, "win32", manifest);
+  ok("Windows: Lampcode.exe in win-unpacked", win.exec === join(rel, "win-unpacked", "Lampcode.exe"), JSON.stringify(win));
+  const lin = findUnpacked(rel, "linux", manifest);
+  ok("Linux: named after the PACKAGE, not the product", lin.exec === join(rel, "linux-unpacked", "lampcode-desktop"), JSON.stringify(lin));
+  ok("the esbuild package is named the way npm installs it", esbuildPackageFor("win32", "x64") === "@esbuild/win32-x64");
+  const checkSrc = stripComments(readFileSync(join(DESKTOP, "scripts", "check-packaged.mjs"), "utf8"));
+  ok("the check starts the engine with the app's own Electron acting as node",
+    /ELECTRON_RUN_AS_NODE: "1"/.test(checkSrc) && /spawnSync\(exec, \[bin, \.\.\.args\]/.test(checkSrc));
+  ok("and waits for the window's own ready frame", /frame\.kind === "status" && frame\.status === "ready"/.test(checkSrc));
+}
+
+// The end-to-end run, portable: a HOME-only environment points ~/.lampcode at
+// a Windows runner's real profile, because Node reads USERPROFILE there.
+{
+  const e2e = stripComments(readFileSync(join(ROOT, "scripts", "e2e", "cli-e2e.mjs"), "utf8"));
+  ok("the e2e sets USERPROFILE beside HOME on Windows", /WINDOWS \? \{ HOME: dir, USERPROFILE: dir \}/.test(e2e));
+  ok("  for every temp home it uses", (e2e.match(/\.\.\.homeVars\(/g) ?? []).length >= 3);
+  ok("the e2e can drive a packaged engine", /process\.env\.LAMPCODE_E2E_EXEC/.test(e2e) && /spawn\(EXEC, \[BIN/.test(e2e));
 }
 
 if (failures > 0) {

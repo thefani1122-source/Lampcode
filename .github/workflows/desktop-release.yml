@@ -16,7 +16,29 @@
 # workflow honest; without them these three jobs could all run on Linux and
 # produce two broken artifacts.
 #
-# WHAT THIS DOES NOT DO. It does not SIGN anything. An unsigned .dmg is refused
+# IT NEVER RAN, UNTIL 2026-12-22. The job carried `if: … == matrix.key`, and
+# a job-level `if` is evaluated BEFORE the matrix expands, so `matrix` is not a
+# context it can read. GitHub rejected the whole file: every push to a branch
+# holding it produced a failed run with ZERO jobs, named after the file path
+# rather than the workflow — the shape a file GitHub cannot parse takes. The
+# `targets` input it served is gone; all three are always built, which is the
+# point of the workflow anyway. `scripts/desktop-packaging.test.ts` now runs
+# actionlint's own rule for this, statically, so it cannot come back quietly.
+#
+# PROOF, NOT JUST ARTIFACTS. Each job then runs, ON its own platform:
+#   * `check-packaged.mjs` — the engine inside the app's resources, started by
+#     the app's own Electron as node: its esbuild binary, `--version`, `doctor`,
+#     and the `ready` frame of `host`, which is what the window talks to;
+#   * the terminal end-to-end run (`scripts/e2e/cli-e2e.mjs`, the free mock
+#     model) twice — once on the checkout's dist/, once THROUGH the packaged
+#     engine — which is the first time the local agent, undo, MCP and the
+#     self-authored tools run on a real Windows or macOS machine at all;
+#   * the window's own smoke (`desktop/smoke.mjs`), with a real display.
+# They come AFTER the upload, so a failing check never hides an installer that
+# was produced — but they fail the job, because a green run whose shipped
+# engine cannot start is the thing this project keeps finding.
+#
+# WHAT THIS DOES NOT DO. It does not SIGN anything with a certificate. An unsigned .dmg is refused
 # by Gatekeeper and an unsigned .exe warns through SmartScreen, and signing
 # needs an Apple Developer ID and a Windows certificate — secrets this
 # repository does not hold. `CSC_IDENTITY_AUTO_DISCOVERY: false` is therefore
@@ -25,22 +47,32 @@
 # would read as a broken build instead of an unsigned one. When certificates
 # exist, that line and the two env blocks below are where they go.
 #
+# The macOS app IS ad-hoc signed (`"identity": "-"`, `hardenedRuntime: false`
+# in desktop/package.json). Without any signature an Apple-silicon Mac refuses
+# a downloaded app as "damaged" — there is no Open Anyway for that — because
+# repackaging breaks the signature Electron's own binary arrived with. Ad-hoc
+# is not identity: it gets "Apple could not verify", which the user can
+# override in System Settings → Privacy & Security. macos-latest is arm64, so
+# the dmg is for Apple silicon only; an Intel build needs an Intel runner.
+#
 # It also does not publish a release or touch npm. It uploads artifacts and
 # stops. Deciding what to publish, and under which name (`lampcode` on npm
 # belongs to someone else — see CLAUDE.md), is the owner's call, and a workflow
 # that publishes on push is a workflow that publishes a mistake.
 name: Desktop installers
 
-# Manual only. Three Electron builds are ~290 MB of download each and nothing
-# here gates a merge; CI (typecheck, npm test, build) is what does that.
+# By hand, and on a push that changes the window, its packaging or the
+# end-to-end runs — the files this workflow is the only real-platform proof
+# of. `workflow_dispatch` only appears once this file is on the default
+# branch; the push trigger is what lets a branch prove its packaging first.
+# Nothing here gates a merge; CI (typecheck, npm test, build) does that.
 on:
   workflow_dispatch:
-    inputs:
-      targets:
-        description: 'Which installers to build'
-        type: choice
-        default: all
-        options: [all, linux, mac, win]
+  push:
+    paths:
+      - 'desktop/**'
+      - 'scripts/e2e/**'
+      - '.github/workflows/desktop-release.yml'
 
 concurrency:
   group: desktop-release-${{ github.ref }}
@@ -52,8 +84,9 @@ permissions:
 jobs:
   package:
     name: ${{ matrix.label }}
-    # A failing macOS job must not hide a working Windows artifact.
-    continue-on-error: true
+    # A failing macOS job must not stop a working Windows one: fail-fast off.
+    # NOT continue-on-error, which was here and made a failed job read as a
+    # green run.
     strategy:
       fail-fast: false
       matrix:
@@ -71,10 +104,7 @@ jobs:
             script: package:win
             key: win
     runs-on: ${{ matrix.os }}
-    if: >-
-      github.event.inputs.targets == 'all' ||
-      github.event.inputs.targets == matrix.key
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@v4
@@ -86,6 +116,9 @@ jobs:
         with:
           node-version: '22.19.0'
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
 
       # The ENGINE first. `desktop/` ships no runtime dependencies of its own —
       # it stages the backend's built `dist/` and a production `node_modules`
@@ -151,3 +184,28 @@ jobs:
             desktop/release/*.deb
             desktop/release/*.dmg
             desktop/release/*.exe
+
+      # ── proof, on this platform ────────────────────────────────────────────
+      - name: Run the engine inside the packaged app
+        id: packaged
+        working-directory: desktop
+        run: node scripts/check-packaged.mjs
+
+      - name: Terminal end-to-end, on the checkout's dist/
+        run: node scripts/e2e/cli-e2e.mjs
+
+      - name: Terminal end-to-end, through the packaged engine
+        run: node scripts/e2e/cli-e2e.mjs
+        env:
+          LAMPCODE_E2E_EXEC: ${{ steps.packaged.outputs.exec }}
+          LAMPCODE_E2E_BIN: ${{ steps.packaged.outputs.bin }}
+
+      - name: The window's smoke, with a real display
+        if: runner.os != 'Linux'
+        working-directory: desktop
+        run: npm run smoke
+
+      - name: The window's smoke, under Xvfb
+        if: runner.os == 'Linux'
+        working-directory: desktop
+        run: npm run smoke:headless

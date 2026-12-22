@@ -38,7 +38,13 @@ import {
 } from "./mock-model.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const BIN = join(REPO, "dist", "bin.js");
+// The engine under test. By default the checkout's `dist/bin.js` on this node;
+// with LAMPCODE_E2E_EXEC and LAMPCODE_E2E_BIN, a PACKAGED app's own Electron
+// (acting as node) and the engine inside its resources — so the installer
+// workflow can run every check below against what it is about to ship.
+const BIN = process.env.LAMPCODE_E2E_BIN || join(REPO, "dist", "bin.js");
+const EXEC = process.env.LAMPCODE_E2E_EXEC || process.execPath;
+const WINDOWS = process.platform === "win32";
 const TURN_TIMEOUT_MS = 10 * 60_000;
 const FIRST_PROMPT = "make a counter page";
 const SECOND_PROMPT = "QUESTION: what did you build last time?";
@@ -65,9 +71,23 @@ const home = mkdtempSync(join(tmpdir(), "lampcode-e2e-home-"));
 writeFileSync(join(project, ".env"), USER_ENV);
 writeFileSync(join(project, "README.md"), "# my app\n");
 
+// Windows cannot start much with PATH alone: SystemRoot, TEMP and COMSPEC are
+// what its own programs read, and Node takes the home folder from USERPROFILE,
+// not HOME — so a HOME-only environment would point `~/.lampcode` at the
+// runner's real profile.
+const windowsBase = WINDOWS
+  ? Object.fromEntries(
+      ["SystemRoot", "windir", "COMSPEC", "PATHEXT", "TEMP", "TMP", "SystemDrive", "ProgramFiles", "ProgramData", "APPDATA", "LOCALAPPDATA"]
+        .filter((k) => process.env[k] !== undefined)
+        .map((k) => [k, process.env[k]]),
+    )
+  : {};
+const homeVars = (dir) => (WINDOWS ? { HOME: dir, USERPROFILE: dir } : { HOME: dir });
 const env = {
+  ...windowsBase,
   PATH: process.env.PATH ?? "",
-  HOME: home,
+  ...homeVars(home),
+  ...(process.env.LAMPCODE_E2E_EXEC ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
   LLM_PROVIDER_MODE: "openai",
   LLM_TRANSPORT: "chat",
   LLM_ENDPOINT_URL: mock.url,
@@ -84,7 +104,7 @@ function run(argv, runEnv = env) {
   const started = Date.now();
   const before = mock.requests.length;
   return new Promise((resolveTurn) => {
-    const child = spawn(process.execPath, [BIN, ...argv], {
+    const child = spawn(EXEC, [BIN, ...argv], {
       env: runEnv,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -104,7 +124,7 @@ function run(argv, runEnv = env) {
   });
 }
 
-console.log(`project ${project}\n`);
+console.log(`engine ${EXEC === process.execPath ? "node" : EXEC} ${BIN}\nproject ${project}\n`);
 const t1 = await turn(FIRST_PROMPT);
 writeFileSync(join(home, "turn-1.log"), t1.out);
 const t2 = await turn(SECOND_PROMPT);
@@ -149,7 +169,7 @@ writeFileSync(join(mcpProject, ".mcp.json"), JSON.stringify({ mcpServers: { note
   args: [join(REPO, "scripts", "fixtures", "mcp", "notes-server.mjs")],
   env: { NOTES_LOG: notesLog },
 } } }, null, 2));
-const mcpEnv = { ...env, HOME: mcpHome };
+const mcpEnv = { ...env, ...homeVars(mcpHome) };
 const m1 = await run(["build", MCP_PROMPT, "--dir", mcpProject, "--yes"], mcpEnv);
 const mList1 = await run(["mcp", "--dir", mcpProject], mcpEnv);
 const mApprove = await run(["mcp", "approve", "notes", "--dir", mcpProject], mcpEnv);
@@ -163,7 +183,7 @@ const toolProject = mkdtempSync(join(tmpdir(), "lampcode-e2e-tool-"));
 mkdirSync(join(toolProject, "src"), { recursive: true });
 writeFileSync(join(toolProject, "src", "a.js"), "a\nb\n");
 writeFileSync(join(toolProject, "src", "b.js"), "c\nd\ne\n");
-const toolEnv = { ...env, HOME: toolHome };
+const toolEnv = { ...env, ...homeVars(toolHome) };
 const st1 = await run(["build", TOOL_PROMPT, "--dir", toolProject], toolEnv);
 const st2 = await run(["build", TOOL_AGAIN_PROMPT, "--dir", toolProject], toolEnv);
 const stOff = await run(["build", TOOL_PROMPT, "--dir", toolProject], { ...toolEnv, SELF_TOOLS_ENABLED: "false" });
@@ -309,7 +329,10 @@ const logBodies = logs.map((n) => readFileSync(join(home, ".lampcode", "logs", n
 ok("each invocation that logged anything has its own log file", logs.length >= 6, logs.join(", "));
 ok("the lines that left the terminal are in the log file, not lost",
   logBodies.includes("[stream]") && logBodies.includes('"level":'), logBodies.slice(0, 400));
-ok("the log files are readable by their owner only",
+// Windows has no permission bits for Node to read back: mode is 0o666 there
+// whatever was asked. Said, not skipped quietly.
+if (WINDOWS) console.log("· log-file permissions NOT CHECKED: Windows reports no owner-only mode");
+else ok("the log files are readable by their owner only",
   logs.every((n) => (statSync(join(home, ".lampcode", "logs", n)).mode & 0o777) === 0o600));
 ok("`lampcode undo`, which logs nothing, left no empty log file", logs.length === 6, `${logs.length} files`);
 

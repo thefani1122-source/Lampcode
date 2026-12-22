@@ -108,7 +108,19 @@ cpSync(join(ROOT, "package-lock.json"), join(STAGE, "package-lock.json"));
 //    tree needs one (measured: no `.node` addons, esbuild resolves a prebuilt
 //    binary through an optional dependency).
 process.stdout.write("stage-engine: installing the production tree…\n");
-execFileSync("npm", ["ci", "--omit=dev", "--ignore-scripts"], { cwd: STAGE, stdio: "inherit" });
+// `npm` is `npm.cmd` on Windows, and execFile cannot start a .cmd without a
+// shell — Node refuses it with EINVAL since the 2024 batch-file fix — so the
+// Windows installer could never have been staged. Under `npm run`, npm names
+// its own JS entry in `npm_execpath`; running that with this node works the
+// same everywhere and needs no shell. Outside `npm run`, fall back to `npm`,
+// through a shell only on Windows.
+const npmCli = process.env.npm_execpath;
+const viaNode = typeof npmCli === "string" && /\.c?js$/.test(npmCli);
+execFileSync(
+  viaNode ? process.execPath : "npm",
+  [...(viaNode ? [npmCli] : []), "ci", "--omit=dev", "--ignore-scripts"],
+  { cwd: STAGE, stdio: "inherit", shell: !viaNode && process.platform === "win32" },
+);
 
 if (!existsSync(join(STAGE, "node_modules"))) {
   die("npm ci reported success and there is no node_modules. Nothing has been staged.");
