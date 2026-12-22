@@ -45,7 +45,9 @@ function reply(j, requests) {
   const lastUser = text([...msgs].reverse().find((m) => m.role === "user"));
   const toolNames = Array.isArray(j.tools) ? j.tools.map((t) => t?.function?.name) : [];
   const toolResults = msgs.filter((m) => m.role === "tool").length;
-  requests.push({ tools: toolNames.length, toolNames, toolResults, body: all });
+  // What each offered tool SAYS, so a check can read the description a model was given.
+  const toolText = Array.isArray(j.tools) ? j.tools.map((t) => `${t?.function?.name}: ${t?.function?.description ?? ""} ${JSON.stringify(t?.function?.parameters ?? {})}`).join("\n") : "";
+  requests.push({ tools: toolNames.length, toolNames, toolResults, body: all, toolText });
 
   if (lastUser.includes("intent classifier") || all.includes("You are an intent classifier")) {
     const query = all.includes("QUESTION");

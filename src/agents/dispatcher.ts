@@ -29,6 +29,7 @@ import {
   TOOL_DEFINITIONS,
   AGENTIC_BUILD_TOOLS,
   SELF_AUTHORED_TOOLS,
+  LOCAL_ONLY_TOOLS,
   executeTool,
   type GateOutcome,
   type PageGateOutcome,
@@ -77,7 +78,7 @@ import type { Exchange } from "../verify/http-shape.js";
 import type { JourneyReport, JourneyStep } from "../verify/journey.js";
 import type { Checkpoint } from "../verify/checkpoints.js";
 import { WORKSPACE_BASE } from "../server/workspace-base.js";
-import { LOCAL_AGENT_TOOLS, notOfferedLocally } from "./local-agent-tools.js";
+import { LOCAL_AGENT_TOOLS, LOCAL_TOOL_DESCRIPTIONS, notOfferedLocally } from "./local-agent-tools.js";
 
 // Workspace root: one directory per project.
 //
@@ -944,9 +945,13 @@ export class AgentDispatcher {
           ];
       // The terminal's agent gets an ALLOW-LIST of the tools that work in the
       // user's own folder (local-agent-tools.ts has why each is in or out).
+      // The local list also carries the tools that exist only there, and the
+      // local wording for a tool whose web description would be false here.
       const nativeDefs =
         agentType === "local_agent"
-          ? allNativeDefs.filter((d) => LOCAL_AGENT_TOOLS.has(d.name))
+          ? [...allNativeDefs, ...LOCAL_ONLY_TOOLS]
+              .filter((d) => LOCAL_AGENT_TOOLS.has(d.name))
+              .map((d) => (LOCAL_TOOL_DESCRIPTIONS[d.name] ? { ...d, description: LOCAL_TOOL_DESCRIPTIONS[d.name]! } : d))
           : allNativeDefs;
       const mcpDefs = options.queryMode ? readToolDefs : [...writeProxyDefs, ...readToolDefs];
 

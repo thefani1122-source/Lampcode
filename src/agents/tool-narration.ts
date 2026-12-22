@@ -75,6 +75,10 @@ const PHRASES: Record<string, Phrase> = {
   // Shown because it is work, not chatter: the user sees that the agent is
   // keeping track of what it learned rather than re-deriving it later.
   note_finding: { past: "Wrote down what it found", present: "Writing down what it found" },
+  start_process: { past: "Started a process", present: "Starting a process", arg: "name" },
+  process_output: { past: "Read a process's output", present: "Reading a process's output", arg: "name" },
+  stop_process: { past: "Stopped a process", present: "Stopping a process", arg: "name" },
+  update_plan: { past: "Updated the plan", present: "Updating the plan" },
   find_wiring_gaps: {
     past: "Checked every button and form",
     present: "Checking every button and form",

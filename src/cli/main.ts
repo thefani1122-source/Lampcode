@@ -473,6 +473,14 @@ export function logLines(env: Readonly<Record<string, string | undefined>> = pro
   return path ? [`Full log: ${path}`] : [];
 }
 
+async function stopOneShotProcesses(projectId: string, io: CliIo): Promise<void> {
+  const { stopAllProcesses } = await import("../agents/tools/processes.js");
+  const stopped = await stopAllProcesses(projectId).catch(() => 0);
+  if (stopped > 0) {
+    io.out(`Stopped ${stopped} background process(es) this build started; \`lampcode session\` keeps them running between turns.`);
+  }
+}
+
 /** The lines `/where` prints, and the ones a session opens with. */
 function whereLines(ctx: CommandContext, identity: LocalIdentity): string[] {
   return [
@@ -608,6 +616,9 @@ async function buildInner(
     for (const l of logLines()) io.err(l);
     return 1;
   } finally {
+    // A one-shot build ends here, and so would anything it left running —
+    // stopped by name, failed build or not, rather than left holding a port.
+    if (ctx.driverName === "local") await stopOneShotProcesses(identity.projectId, io);
     pieces.restore();
   }
 }

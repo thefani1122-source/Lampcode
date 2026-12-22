@@ -22,6 +22,23 @@ import type { ToolExecutionContext } from "../tools.js";
  *    including the output of commands that looked harmless, because the output
  *    of `npm run build` can carry a connection string in an error message.
  */
+/** The longest a single shell command may run, in seconds. */
+export const MAX_COMMAND_SECONDS = 600;
+
+/**
+ * The deadline for one command. In the user's own folder the default is two
+ * minutes, because a first `npm install` or a project generator routinely
+ * takes longer than the sandbox's one; the model may ask for up to ten. A
+ * value that is not a positive number is the default, never "no limit": a NaN
+ * deadline never fires (bite 26).
+ */
+export function commandTimeoutMs(raw: unknown, userFolder: boolean): number {
+  const fallback = userFolder ? 120 : 60;
+  const n = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() !== "" ? Number(raw) : NaN;
+  const seconds = Number.isFinite(n) && n > 0 ? Math.min(Math.ceil(n), MAX_COMMAND_SECONDS) : fallback;
+  return seconds * 1000;
+}
+
 export const shellHandler: ToolHandler = async (
   args: Record<string, unknown>,
   ctx: ToolExecutionContext,
@@ -42,57 +59,8 @@ export const shellHandler: ToolHandler = async (
   }
 
   if (verdict.tier === "approval") {
-    const sessionId = ctx.sessionId ?? "";
-    const toolCallId = ctx.toolCallId ?? randomUUID();
-
-    // Same fail-all rule as the MCP write proxies: once the user has denied
-    // something this turn, the rest of the turn is denied without asking
-    // again. Half of a sequence of changes is worse than none of it.
-    if (ctx.writeDenied?.value) return "Cancelled: a previous action was denied this turn.";
-
-    const pending = createPendingApproval(toolCallId, sessionId);
-    let asked = false;
-    try {
-      requireReporter("build:write_action_approval_required").emitToRoom(sessionId, "build:write_action_approval_required", {
-        toolCallId,
-        serverSlug: "sandbox",
-        toolName: "shell",
-        toolInput: { command },
-        timeoutMs: APPROVAL_TIMEOUT_MS,
-        tier: "approval",
-        tierNote: isUserWorkspace(projectId)
-          ? `Runs in your project folder: ${verdict.reason}.`
-          : `Runs a command in this project's sandbox: ${verdict.reason}.`,
-        sessionId,
-      });
-      asked = true;
-    } catch {
-      // Nobody is listening, so nobody can answer. Deny.
-      resolveApproval(toolCallId, sessionId, false);
-    }
-
-    let approved = false;
-    if (asked) {
-      approved = await Promise.race([
-        pending,
-        new Promise<boolean>((resolve) =>
-          setTimeout(() => {
-            resolveApproval(toolCallId, sessionId, false);
-            resolve(false);
-          }, APPROVAL_TIMEOUT_MS),
-        ),
-      ]);
-    }
-
-    if (!approved) {
-      if (ctx.writeDenied) ctx.writeDenied.value = true;
-      try {
-        buildReporter()?.emitToRoom(sessionId, "build:write_action_denied", {
-          toolCallId, toolName: "shell", serverSlug: "sandbox", sessionId,
-        });
-      } catch { /* ws unavailable */ }
-      return "Denied: the user did not approve that command. Carry on without it, or do the same thing with a tool that does not need approval.";
-    }
+    const refusal = await askForCommandApproval(command, verdict.reason, ctx, "shell");
+    if (refusal !== null) return refusal;
   }
 
   // In the user's own folder, a command that may change something is written
@@ -107,7 +75,8 @@ export const shellHandler: ToolHandler = async (
     }
   }
 
-  const result = await runShellCommand(projectId, command);
+  const timeoutMs = commandTimeoutMs(args["timeout_seconds"], isUserWorkspace(projectId));
+  const result = await runShellCommand(projectId, command, timeoutMs);
   if (!result.ran) {
     return (
       "The sandbox is not available, so nothing was run — and nothing can be: the type " +
@@ -130,10 +99,81 @@ export const shellHandler: ToolHandler = async (
     );
   }
 
-  const status = result.exitCode === 0 ? "exit 0" : `exit ${result.exitCode}`;
+  const status = result.timedOut === true
+    ? `TIMED OUT after ${Math.round(timeoutMs / 1000)} s and was stopped. A server, watcher or game that keeps running belongs in start_process, not shell; a long install or build can be given more time with timeout_seconds (up to ${MAX_COMMAND_SECONDS}).`
+    : result.exitCode === 0 ? "exit 0" : `exit ${result.exitCode}`;
   const body = out.text.trim() || "(no output)";
   const note = out.redacted > 0
     ? `\n\n${out.redacted} secret value(s) were removed from this output. They are in the sandbox's .env; you do not need them and must not try to read them.`
     : "";
   return `$ ${command}\n${status}\n\n${body}${note}`;
 };
+
+/**
+ * Asks the person to approve one approval-tier command, the same way for every
+ * tool that runs one (shell, start_process). Null means approved; a string is
+ * the refusal to hand back to the model.
+ */
+export async function askForCommandApproval(
+  command: string,
+  reason: string,
+  ctx: ToolExecutionContext,
+  toolName: string,
+): Promise<string | null> {
+  const projectId = ctx.projectId ?? "";
+  const sessionId = ctx.sessionId ?? "";
+  const toolCallId = ctx.toolCallId ?? randomUUID();
+
+  // Same fail-all rule as the MCP write proxies: once the user has denied
+  // something this turn, the rest of the turn is denied without asking
+  // again. Half of a sequence of changes is worse than none of it.
+  if (ctx.writeDenied?.value) return "Cancelled: a previous action was denied this turn.";
+
+  const pending = createPendingApproval(toolCallId, sessionId);
+  let asked = false;
+  try {
+    requireReporter("build:write_action_approval_required").emitToRoom(sessionId, "build:write_action_approval_required", {
+      toolCallId,
+      serverSlug: "sandbox",
+      toolName,
+      toolInput: { command },
+      timeoutMs: APPROVAL_TIMEOUT_MS,
+      tier: "approval",
+      tierNote: isUserWorkspace(projectId)
+        ? `Runs in your project folder: ${reason}.`
+        : `Runs a command in this project's sandbox: ${reason}.`,
+      sessionId,
+    });
+    asked = true;
+  } catch {
+    // Nobody is listening, so nobody can answer. Deny.
+    resolveApproval(toolCallId, sessionId, false);
+  }
+
+  let approved = false;
+  if (asked) {
+    // The deadline is cleared once answered: left armed, it held a finished
+    // one-shot `lampcode build` open for the rest of the two minutes.
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    approved = await Promise.race([
+      pending,
+      new Promise<boolean>((resolve) => {
+        deadline = setTimeout(() => {
+          resolveApproval(toolCallId, sessionId, false);
+          resolve(false);
+        }, APPROVAL_TIMEOUT_MS);
+      }),
+    ]).finally(() => clearTimeout(deadline));
+  }
+
+  if (!approved) {
+    if (ctx.writeDenied) ctx.writeDenied.value = true;
+    try {
+      buildReporter()?.emitToRoom(sessionId, "build:write_action_denied", {
+        toolCallId, toolName, serverSlug: "sandbox", sessionId,
+      });
+    } catch { /* ws unavailable */ }
+    return "Denied: the user did not approve that command. Carry on without it, or do the same thing with a tool that does not need approval.";
+  }
+  return null;
+}

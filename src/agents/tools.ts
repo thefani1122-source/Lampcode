@@ -916,6 +916,11 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
             "One command line, run from the project root. Write it out in full — $(…) and " +
             "backticks are refused because they can hide what is really being run.",
         },
+        timeout_seconds: {
+          type: "number",
+          description:
+            "How long to wait before stopping the command, up to 600. Default 60 in the sandbox, 120 in the user's own folder. Raise it for a slow install or build; a server that never ends belongs in start_process where it exists.",
+        },
       },
       required: ["command"],
     },
@@ -1263,6 +1268,77 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
  * to searching before writing, because the failure mode of this whole feature
  * is a catalogue that fills up with six slightly different spreadsheet parsers.
  */
+/**
+ * Tools that exist only when working in the user's own folder (the terminal
+ * and the window), added 2026-12-22. Offered by the dispatcher to `local_agent`
+ * alone; each handler also refuses anywhere else.
+ */
+export const LOCAL_ONLY_TOOLS: ToolDefinition[] = [
+  {
+    name: "start_process",
+    description:
+      "Start a command that keeps running — a dev server, an API, a watcher, a game — in the background, in the user's folder, and get back its first output and any localhost URL it printed. " +
+      "Use this instead of shell for anything that does not end on its own: shell waits for a command to finish and stops it at its deadline. " +
+      "Then check it: `curl -s -o /dev/null -w '%{http_code}' http://localhost:<port>/` for a status, `curl -s http://localhost:<port>/ | head -40` for what it serves, process_output for its log. " +
+      "The same rules as shell apply: refused commands are refused, and some ask the user first. At most 4 run at once. They keep running between turns so the user can open the app, and stop when the user leaves Lampcode. Stop one you no longer need with stop_process.",
+    input_schema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "A short label to refer to it by, e.g. \"dev\" or \"api\"." },
+        command: { type: "string", description: "The command line, run from the project root, e.g. `npm run dev` or `python3 -m http.server 8000`." },
+      },
+      required: ["name", "command"],
+    },
+  },
+  {
+    name: "process_output",
+    description:
+      "Read the latest output of a process started with start_process, and whether it is still running or has exited (with its exit code). Use it after a change to see whether the server reloaded cleanly or printed an error.",
+    input_schema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "The label given to start_process." },
+        lines: { type: "number", description: "How many of the last lines to show (default 80, at most 400)." },
+      },
+      required: ["name"],
+    },
+  },
+  {
+    name: "stop_process",
+    description: "Stop a process started with start_process, with everything it started, and show its last output.",
+    input_schema: {
+      type: "object",
+      properties: { name: { type: "string", description: "The label given to start_process." } },
+      required: ["name"],
+    },
+  },
+  {
+    name: "update_plan",
+    description:
+      "Keep a short checklist for work that takes many steps — building an app or a game from an empty folder, a change across many files. The user sees it as it changes. " +
+      "Each call REPLACES the whole list, so always send every step. Each step is pending, in_progress or done, and at most one is in_progress. Mark a step done only once you have checked it (it ran, it passed), not when you have written it. " +
+      "Skip it for a small task that one or two edits finish.",
+    input_schema: {
+      type: "object",
+      properties: {
+        steps: {
+          type: "array",
+          description: "The whole plan, in order.",
+          items: {
+            type: "object",
+            properties: {
+              step: { type: "string", description: "One concrete step, e.g. \"Scaffold a Vite + TypeScript project\"." },
+              status: { type: "string", enum: ["pending", "in_progress", "done"] },
+            },
+            required: ["step", "status"],
+          },
+        },
+      },
+      required: ["steps"],
+    },
+  },
+];
+
 export const SELF_AUTHORED_TOOLS: ToolDefinition[] = [
   {
     name: "search_tools",

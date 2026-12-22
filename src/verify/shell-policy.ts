@@ -189,6 +189,29 @@ const IDENTITY = [
   /\bgit\s+remote\s+(?:add|set-url)\b/,
 ];
 
+/**
+ * Project generators: they download a package and write a whole project into
+ * the folder. Asked, like an install, with a reason that says so — they used
+ * to fall through to "not one the policy recognises", which tells the person
+ * nothing about what they are approving.
+ */
+const SCAFFOLD = [
+  /^(?:npm|pnpm|yarn|bun)\s+create\b/,
+  /^(?:npm\s+init|pnpm\s+dlx|bunx|npx)\s+(?:(?:-y|--yes)\s+)?(?:@[\w.-]+\/)?create-[\w.-]+/,
+  /^npm\s+init\s+(?!-y\b|--yes\b)\S/,
+  /^(?:django-admin|rails|flutter|dotnet)\s+(?:startproject|new|create)\b/,
+];
+
+/** Installs for the languages beyond Node. Asked, like `npm install`. */
+const OTHER_INSTALLS = [
+  /\b(?:pip3?|pipx|uv|poetry|pdm|conda)\s+(?:install|uninstall|add|remove|sync)\b/,
+  /\bpython3?\s+-m\s+pip\s+(?:install|uninstall)\b/,
+  /\b(?:cargo)\s+(?:add|install|remove|uninstall)\b/,
+  /\bgo\s+(?:get|install)\b/,
+  /\b(?:gem|bundle)\s+install\b/,
+  /\bcomposer\s+(?:install|require|update)\b/,
+];
+
 /** Destructive, but only to this project — worth asking rather than refusing. */
 const NEEDS_APPROVAL = [
   /\brm\b[^;|&]*-[a-z]*r/,
@@ -226,6 +249,21 @@ const SANDBOX_SAFE = [
   /^(?:mkdir|touch|cp|mv|ln)\b/,
   /^sed\s+-i\b/,
   /^(?:printf|echo)\b[^|;&]*>\s*[^/]/,
+  // Running the project's OWN code and toolchain. `npm run dev` and `npm test`
+  // have always run here unprompted, and they run whatever the project's
+  // scripts say; a project written in another language deserves the same, or
+  // every `python3 main.py` of a game the user asked for is a y/N prompt.
+  // `-e`/`-c`/`--eval` are excluded: inline code is not the project's own.
+  /^(?:node|tsx|deno\s+run|bun\s+run|bun)\s+(?!-(?:e|p|c)\b|--(?:eval|print)\b)\S/,
+  /^python3?\s+(?!-c\b)\S/,
+  /^(?:pytest|py\.test|unittest)\b/,
+  /^cargo\s+(?:build|run|test|check|fmt|clippy|new|init|bench|doc)\b/,
+  /^go\s+(?:run|build|test|vet|fmt|mod\s+init)\b/,
+  /^(?:make|cmake|ninja|gradle|\.\/gradlew|mvn|dotnet\s+(?:build|run|test))\b/,
+  /^(?:npx\s+)?(?:vite|next|jest|mocha|webpack|rollup|esbuild|tsup|playwright\s+test|astro|nuxt|svelte-kit)\b/,
+  /^(?:npm|pnpm|yarn|bun)\s+(?:run|test|exec|build|start|dev|lint)\b/,
+  /^npm\s+init\s+(?:-y|--yes)\b/,
+  /^git\s+init\b/,
 ];
 
 /**
@@ -334,6 +372,12 @@ function classifyOne(segment: string): ShellVerdict {
   }
   if (IDENTITY.some((re) => re.test(s))) {
     return { tier: "refused", reason: "that acts as the user somewhere outside this sandbox. deploy_app and the connected-service tools exist for that, behind their own approval." };
+  }
+  if (SCAFFOLD.some((re) => re.test(s))) {
+    return { tier: "approval", reason: "it downloads a project generator and writes a new project into this folder" };
+  }
+  if (OTHER_INSTALLS.some((re) => re.test(s))) {
+    return { tier: "approval", reason: "it downloads and installs packages" };
   }
   if (NEEDS_APPROVAL.some((re) => re.test(s))) {
     return { tier: "approval", reason: "it deletes, installs or changes something in the project" };

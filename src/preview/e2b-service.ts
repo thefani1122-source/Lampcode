@@ -512,6 +512,42 @@ export async function noteWorkspaceCommand(projectId: string, command: string): 
   await turnJournals.get(projectId)?.noteCommand(command);
 }
 
+/**
+ * Starts a long-running command (a dev server, a watcher, a game) in the
+ * user's own folder and returns at once. Only the user's folder: the web
+ * sandbox runs its own dev server and has no use for this. `marker` must be
+ * unique — it is how `stopWorkspaceProcess` finds this one process and no
+ * other, because the driver stops by matching the command it started.
+ */
+export async function startWorkspaceProcess(
+  projectId: string,
+  command: string,
+  marker: string,
+  onOutput: (text: string) => void,
+): Promise<boolean> {
+  const handle = userWorkspaces.get(projectId);
+  if (!handle) return false;
+  // The trailing line reports how it ended when it ends on its own; a process
+  // stopped by stop_process is killed with its whole group and prints nothing.
+  const wrapped = `${command}\necho "[lampcode] the process exited with code $?" # ${marker}`;
+  await handle.commands.run(wrapped, { background: true, timeoutMs: 0, onStdout: onOutput, onStderr: onOutput });
+  return true;
+}
+
+export async function workspaceProcessRunning(projectId: string, marker: string): Promise<boolean> {
+  const handle = userWorkspaces.get(projectId);
+  return handle ? handle.commands.running(marker) : false;
+}
+
+export async function stopWorkspaceProcess(projectId: string, marker: string): Promise<void> {
+  await userWorkspaces.get(projectId)?.commands.stop(marker);
+}
+
+/** The values a command's output must never show, for redaction. */
+export function workspaceSecrets(projectId: string): string[] {
+  return [...(sandboxSecrets.get(projectId) ?? [])];
+}
+
 function noteSeen(projectId: string, path: string, content: string | null): void {
   const seen = seenInWorkspace.get(projectId);
   if (!seen) return;
@@ -2327,7 +2363,7 @@ export async function runShellCommand(
   projectId: string,
   command: string,
   timeoutMs = 60_000,
-): Promise<{ ran: boolean; exitCode: number | null; stdout: string; stderr: string; secrets: string[] }> {
+): Promise<{ ran: boolean; exitCode: number | null; stdout: string; stderr: string; secrets: string[]; timedOut?: boolean }> {
   await awaitWarming(projectId);
   const sandbox = workspaceFor(projectId);
   const secrets = [...(sandboxSecrets.get(projectId) ?? [])];
@@ -2339,6 +2375,17 @@ export async function runShellCommand(
     const r = await sandbox.commands.run(`cd ${sandbox.projectDir} && ${command}`, { timeoutMs });
     return { ran: true, exitCode: r.exitCode ?? 0, stdout: r.stdout ?? "", stderr: r.stderr ?? "", secrets };
   } catch (err) {
+    // A command stopped by its deadline RAN. Reporting it as "the sandbox is
+    // not available" sends the model chasing infrastructure for a command
+    // that simply takes longer than the limit (or never ends, like a server).
+    const t = err as { timedOut?: unknown; name?: unknown; stdout?: unknown; stderr?: unknown };
+    if (t?.timedOut === true || t?.name === "TimeoutError") {
+      return {
+        ran: true, exitCode: null, timedOut: true, secrets,
+        stdout: typeof t.stdout === "string" ? t.stdout : "",
+        stderr: typeof t.stderr === "string" ? t.stderr : "",
+      };
+    }
     // A non-zero exit arrives here as a throw. That is a RESULT, not a
     // failure of the tool — a failing test run is exactly what the model asked
     // to see — so it is reported with whatever output came with it.

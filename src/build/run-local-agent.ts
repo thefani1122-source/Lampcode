@@ -386,6 +386,10 @@ export async function runLocalAgent(
 
     const recorded = await endWorkspaceTurn(projectId);
     const undoable = recorded !== null && (recorded.files.length > 0 || recorded.commands.length > 0);
+    // A server the agent left running is something the person can open, and
+    // something still using a port and memory: either way they are told.
+    const { runningProcessesSentence } = await import("../agents/tools/processes.js");
+    const stillRunning = await runningProcessesSentence(projectId);
 
     server?.buildComplete(sessionId, {
       sessionId,
@@ -398,14 +402,16 @@ export async function runLocalAgent(
       totalFiles: changed.length,
       kind: "turn",
       summary,
-      ...(changed.length > 0 || undoable
+      ...(changed.length > 0 || undoable || stillRunning !== ""
         ? {
-            hint:
+            hint: (
               (changed.length > 0
                 ? `Changed: ${changed.slice(0, 12).join(", ")}${changed.length > 12 ? `, …and ${changed.length - 12} more` : ""}. `
                 : "") +
               (changed.length > 0 ? `${verificationLine(verdict)} ` : "") +
-              (undoable ? UNDO_HINT : ""),
+              (stillRunning !== "" ? `${stillRunning} ` : "") +
+              (undoable ? UNDO_HINT : "")
+            ).trim(),
           }
         : {}),
     });

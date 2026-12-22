@@ -282,9 +282,31 @@ const RENDERERS: Record<string, (d: Record<string, unknown>) => Line[]> = {
   // connector call it can carry a credential. The command goes through
   // `commandForDisplay`, which redacts before it shortens.
   "build:tool_call": (d) => {
-    const command = str(d, "tool") === "shell" ? shellCommandOf(d["args"]) : "";
-    if (command !== "") return [line(`  → Ran ${commandForDisplay(command)}`, "dim")];
+    const tool = str(d, "tool");
+    const command = tool === "shell" || tool === "start_process" ? shellCommandOf(d["args"]) : "";
+    if (command !== "") {
+      return [line(`  → ${tool === "shell" ? "Ran" : "Started in the background:"} ${commandForDisplay(command)}`, "dim")];
+    }
     return [line(`  → ${str(d, "label") || str(d, "active") || str(d, "tool") || "a tool"}`, "dim")];
+  },
+  // The model's checklist (update_plan). Printed whole on each change, because
+  // a person who only sees the newest step cannot tell what is left.
+  "build:plan": (d) => {
+    const steps = Array.isArray(d["steps"]) ? (d["steps"] as Array<Record<string, unknown>>) : [];
+    if (steps.length === 0) return [line(`  plan: ${compact(d)}`, "dim")];
+    const done = steps.filter((s) => s["status"] === "done").length;
+    return [
+      line(`  plan (${done}/${steps.length} done)`, "cyan"),
+      ...steps.map((s) => {
+        const status = s["status"];
+        const text = typeof s["step"] === "string" ? s["step"] : "";
+        return status === "done"
+          ? line(`    ✓ ${text}`, "green")
+          : status === "in_progress"
+            ? line(`    ▸ ${text}`, "cyan")
+            : line(`    · ${text}`, "dim");
+      }),
+    ];
   },
   "build:mcp_tool_call": (d) => [
     line(

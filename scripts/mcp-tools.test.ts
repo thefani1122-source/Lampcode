@@ -343,6 +343,8 @@ const staticToolNames = [
   // how a handler reachable by name ends up with no definition anywhere — and
   // this pair of cases caught exactly that when the array was first added.
   ...getArrayNames(parsedDefinitions, "SELF_AUTHORED_TOOLS"),
+  // Offered to the local agent only (2026-12-22); same static REGISTRY.
+  ...getArrayNames(parsedDefinitions, "LOCAL_ONLY_TOOLS"),
 ];
 const registryDeclaration = parsedRegistry.statements
   .flatMap((statement) => ts.isVariableStatement(statement) ? [...statement.declarationList.declarations] : [])

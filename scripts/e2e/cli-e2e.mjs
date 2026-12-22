@@ -172,8 +172,15 @@ ok("it was offered the folder tools",
   firstToolRound !== undefined && ["read_file", "edit_file", "write_files", "shell", "grep"].every((n) => firstToolRound.toolNames.includes(n)),
   firstToolRound?.toolNames.join(", "));
 ok("and not the web sandbox's preview or deploy tools",
-  firstToolRound !== undefined && !["look_at_page", "browser_interact", "deploy_app", "web_fetch", "ask_user"].some((n) => firstToolRound.toolNames.includes(n)),
+  firstToolRound !== undefined && !["look_at_page", "browser_interact", "deploy_app", "ask_user"].some((n) => firstToolRound.toolNames.includes(n)),
   firstToolRound?.toolNames.join(", "));
+// P1 (2026-12-22): a server, a checklist and a page reader on this machine.
+ok("it was offered background processes, a plan and web_fetch",
+  firstToolRound !== undefined && ["start_process", "process_output", "stop_process", "update_plan", "web_fetch"].every((n) => firstToolRound.toolNames.includes(n)),
+  firstToolRound?.toolNames.join(", "));
+ok("and the shell it was offered is described for this machine, not the web preview",
+  firstToolRound !== undefined && /shell: Run a command in the user's own project folder/.test(firstToolRound.toolText) && firstToolRound.toolText.includes("timeout_seconds"),
+  (firstToolRound?.toolText ?? "").split("\n").find((l) => l.startsWith("shell:"))?.slice(0, 160));
 // Lines that ARE the answer — not a debug log line quoting it (M5's noise).
 const answerLines = t1.out.split("\n").filter((l) => l.trim() === BUILD_REPLY || l.trim() === `  ${BUILD_REPLY}`.trim()).length;
 ok("the answer is printed once, not again as the closing summary", answerLines === 1, `${answerLines} lines`);

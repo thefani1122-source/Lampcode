@@ -61,13 +61,20 @@ export class LocalCommandExitError extends Error implements SandboxCommandResult
   readonly exitCode: number;
   readonly stdout: string;
   readonly stderr: string;
+  /** Set when the command was stopped by its deadline rather than exiting. */
+  readonly timedOut: boolean;
 
   constructor(result: SandboxCommandResult, command: string) {
-    super(`command exited with ${result.exitCode}: ${command}`);
+    super(
+      result.error !== undefined
+        ? `command ${result.error} and was stopped: ${command}`
+        : `command exited with ${result.exitCode}: ${command}`,
+    );
     this.name = "LocalCommandExitError";
     this.exitCode = result.exitCode;
     this.stdout = result.stdout;
     this.stderr = result.stderr;
+    this.timedOut = result.error !== undefined;
   }
 }
 
@@ -215,7 +222,66 @@ async function descendantsOf(pid: number): Promise<number[]> {
 }
 
 /** Stops a child this driver started, and everything it started. */
+/**
+ * On POSIX every command runs in a process group of its own (`detached`), so
+ * the whole of what it started can be stopped with one signal to `-pgid` —
+ * including a child it backgrounded and that was re-parented away from it,
+ * which `descendantsOf` can no longer see. Windows has no process groups in
+ * this sense; it keeps the descendant walk.
+ */
+const GROUPS = process.platform !== "win32";
+
+function killGroup(pid: number | undefined): void {
+  if (!GROUPS || pid === undefined) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    // ESRCH: nothing left in the group, which is the goal.
+  }
+}
+
+/**
+ * Every child any handle has started and that is still alive. Because each
+ * runs in a group of its own, none of them dies with Lampcode on its own — a
+ * dev server started by start_process would keep the port and run on after
+ * the terminal closed. So when this process exits, for any reason, every group
+ * still alive is killed. `process.kill` is synchronous, which is what an
+ * `exit` listener requires.
+ */
+const LIVE = new Set<ChildProcess>();
+let exitHookInstalled = false;
+function track(child: ChildProcess): void {
+  LIVE.add(child);
+  child.once("exit", () => LIVE.delete(child));
+  if (!exitHookInstalled) {
+    exitHookInstalled = true;
+    process.once("exit", () => {
+      for (const c of LIVE) {
+        killGroup(c.pid);
+        try {
+          c.kill("SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
+    });
+  }
+}
+
+/** Resolves when the child has exited, or after `ms` — never rejects. */
+function exited(child: ChildProcess, ms: number): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    child.once("exit", () => {
+      clearTimeout(t);
+      resolve();
+    });
+  });
+}
+
 async function killTree(child: ChildProcess): Promise<void> {
+  killGroup(child.pid);
   if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
   for (const pid of await descendantsOf(child.pid)) {
     try {
@@ -244,6 +310,7 @@ function makeHandle(projectDir: string, sandboxId: string, hidden: ReadonlySet<s
       cwd,
       env: commandEnvironment(process.env, opts.envs, hidden),
       stdio: ["ignore", "pipe", "pipe"],
+      detached: GROUPS,
     });
 
     let stdout = "";
@@ -259,9 +326,14 @@ function makeHandle(projectDir: string, sandboxId: string, hidden: ReadonlySet<s
       opts.onStderr?.(text);
     });
 
+    // Every child is tracked, foreground ones too: with its own process group
+    // a foreground command no longer receives the terminal's Ctrl-C, so
+    // `kill()` — which the interrupt handler calls — has to reach it.
+    children.set(child, command);
+    child.once("exit", () => children.delete(child));
+    track(child);
+
     if (opts.background === true) {
-      children.set(child, command);
-      child.once("exit", () => children.delete(child));
       // A background command has not exited, so there is no exit code to
       // report. E2B returns a handle here; this interface does not model one,
       // and the callers that pass `background: true` never read the result.
@@ -277,13 +349,20 @@ function makeHandle(projectDir: string, sandboxId: string, hidden: ReadonlySet<s
       timeoutMs > 0
         ? setTimeout(() => {
             timedOut = true;
-            child.kill("SIGKILL");
+            void killTree(child);
           }, timeoutMs)
         : undefined;
 
+    // EXIT, not `close`. `close` waits for every holder of the output pipes,
+    // and anything the command left running holds them: measured 2026-12-22,
+    // `sleep 8; echo done` with a 1 s timeout returned after 8,021 ms, and a
+    // dev server started this way never returns at all — the turn hung for
+    // ever. After exit the streams get a moment to drain, then whatever the
+    // command left behind in its group is stopped: a foreground command does
+    // not get to leave processes running (start_process exists for that).
     const exitCode = await new Promise<number>((resolveExit, rejectExit) => {
       child.once("error", rejectExit);
-      child.once("close", (code, signal) =>
+      child.once("exit", (code, signal) =>
         // A command killed by a signal has no exit code; E2B reports non-zero
         // for anything that did not succeed, so a signal is 1, not 0.
         resolveExit(code ?? (signal ? 1 : 0)),
@@ -291,6 +370,17 @@ function makeHandle(projectDir: string, sandboxId: string, hidden: ReadonlySet<s
     }).finally(() => {
       if (timer) clearTimeout(timer);
     });
+    await new Promise<void>((settle) => {
+      if (child.stdout?.readableEnded !== false && child.stderr?.readableEnded !== false) return settle();
+      const grace = setTimeout(settle, 250);
+      let open = 2;
+      const one = (): void => { if (--open === 0) { clearTimeout(grace); settle(); } };
+      if (child.stdout) child.stdout.once("end", one); else one();
+      if (child.stderr) child.stderr.once("end", one); else one();
+    });
+    killGroup(child.pid);
+    child.stdout?.destroy();
+    child.stderr?.destroy();
 
     const result: SandboxCommandResult = {
       exitCode,
@@ -320,6 +410,10 @@ function makeHandle(projectDir: string, sandboxId: string, hidden: ReadonlySet<s
       async stop(pattern: string) {
         const matching = [...children.entries()].filter(([, cmd]) => cmd.includes(pattern));
         await Promise.all(matching.map(([child]) => killTree(child)));
+        // A signal is delivered, not obeyed, by the time kill() returns. Wait
+        // (bounded) for each to be gone, so "stopped" means its port is free —
+        // otherwise restarting a server on the same port can fail EADDRINUSE.
+        await Promise.all(matching.map(([child]) => exited(child, 3000)));
         for (const [child] of matching) children.delete(child);
       },
       async running(pattern: string) {
