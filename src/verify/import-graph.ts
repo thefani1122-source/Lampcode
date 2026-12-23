@@ -52,19 +52,36 @@ function joinPath(fromDir: string, spec: string): string {
  * Turn one import specifier into a path in the file set, or null.
  *
  * Handles what generated apps actually write: a relative path with or without
- * an extension, a directory with an `index.*` inside it, and the `@/` alias
- * that the template's tsconfig maps to `src/`. A bare package name resolves to
- * nothing, which is correct — `react` is not a file under review.
+ * an extension, a directory with an `index.*` inside it, and the `@/` alias.
+ * A bare package name resolves to nothing, which is correct — `react` is not a
+ * file under review.
+ *
+ * `@/` is tried as `src/` and then as the project ROOT, because the two
+ * templates disagree (bite 21): React/Vite maps `@/*` to `./src/*`, Next.js —
+ * the default framework — to `./*`. This read `src/` only until 2026-12-23,
+ * and a real Next.js build showed the cost: `@/lib/expenses` was reported as a
+ * broken import while `tsc` passed, a repair with no tools rewrote the real
+ * file from memory, and a suite that passed inside the loop failed at the
+ * end. The compiler layer (`ts-project.ts` DEFAULT_PATHS) already tried both.
  */
+export function aliasBases(rest: string): string[] {
+  return [`src/${rest}`, rest];
+}
+
 export function resolveSpecifier(
   fromPath: string,
   spec: string,
   files: Set<string>,
 ): string | null {
-  let base: string;
   if (spec.startsWith("@/")) {
-    base = `src/${spec.slice(2)}`;
-  } else if (spec.startsWith("./") || spec.startsWith("../")) {
+    for (const candidate of aliasBases(spec.slice(2))) {
+      const hit = resolveBase(candidate, files);
+      if (hit !== null) return hit;
+    }
+    return null;
+  }
+  let base: string;
+  if (spec.startsWith("./") || spec.startsWith("../")) {
     const dir = normalise(fromPath).split("/").slice(0, -1).join("/");
     base = joinPath(dir, spec);
   } else if (spec.startsWith("/")) {
@@ -72,7 +89,11 @@ export function resolveSpecifier(
   } else {
     return null; // a bare package: not part of this project
   }
+  return resolveBase(base, files);
+}
 
+/** A project path, with or without an extension or an `index.*`, or null. */
+function resolveBase(base: string, files: Set<string>): string | null {
   if (files.has(base)) return base;
   for (const ext of CODE_EXT) {
     if (files.has(base + ext)) return base + ext;

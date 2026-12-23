@@ -25,6 +25,8 @@ import { fileURLToPath } from "node:url";
 import { devServerAnswered, typeCheckVerdict } from "../src/preview/e2b-service.js";
 import { autoCheckReason } from "../src/verify/auto-check.js";
 import { gateNudgeMessage, typeErrorLines, TYPE_ERROR_LINES, unfinishedGates } from "../src/agents/unfinished-gates.js";
+import { findBrokenImports, resolveSpecifier } from "../src/verify/import-graph.js";
+import { findOrphanExports } from "../src/agents/manifest-generator.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let failures = 0;
@@ -104,6 +106,44 @@ ok("a fail with no write since is not re-checked", autoCheckReason({ checkPage: 
 ok("a PASS still waits for three writes", autoCheckReason({ checkPage: "pass", writesAfterCheckPage: 1 }) === null &&
   autoCheckReason({ checkPage: "pass", writesAfterCheckPage: 3 }) === "stale");
 ok("an unavailable verdict is not swept on every write", autoCheckReason({ checkPage: "unavailable", writesAfterCheckPage: 1 }) === null);
+
+// ---------------------------------------------------------------- 5. the root `@/` alias
+// From the first real E2B build (2026-12-23): Next.js maps `@/*` to the ROOT,
+// the import graph read it as src/ only, called `@/lib/expenses` missing while
+// tsc passed, and a repair with no tools rewrote the real file from memory.
+console.log("\n5. `@/` means src/ on React/Vite and the root on Next.js");
+const nextApp = {
+  "app/page.tsx": "import { greet } from '@/lib/greet'\nexport default function P() { return greet('x') }\n",
+  "components/tracker.tsx": "import { total } from '@/lib/expenses'\nexport function Tracker() { return total }\n",
+  "lib/greet.ts": "export function greet(n: string) { return n }\n",
+  "lib/expenses.ts": "export const total = 1\n",
+};
+ok("a Next.js import through the root alias is not reported missing", findBrokenImports(nextApp).length === 0,
+  JSON.stringify(findBrokenImports(nextApp)));
+ok("the React/Vite meaning still resolves", resolveSpecifier("src/App.tsx", "@/lib/x", new Set(["src/lib/x.ts"])) === "src/lib/x.ts");
+ok("and src/ wins when both exist, as the Vite template's tsconfig says",
+  resolveSpecifier("src/App.tsx", "@/lib/x", new Set(["src/lib/x.ts", "lib/x.ts"])) === "src/lib/x.ts");
+const noTarget = findBrokenImports({ "app/page.tsx": "import { F } from '@/components/fancy'\nexport default F\n" });
+ok("an alias that names nothing in EITHER place is still broken", noTarget.length === 1 && noTarget[0]?.specifier === "@/components/fancy");
+const orphanApp = {
+  "app/page.tsx": "import { Tracker } from '@/components/tracker'\nexport default function P() { return Tracker }\n",
+  "components/tracker.tsx": "export function Tracker() { return null }\n",
+  "components/unused.tsx": "export function Unused() { return null }\n",
+};
+const orphans = findOrphanExports(orphanApp).map((x) => `${x.path}:${x.name}`);
+ok("an export used only through `@/` is not an orphan", !orphans.includes("components/tracker.tsx:Tracker"), JSON.stringify(orphans));
+ok("an export nothing imports still is one", orphans.includes("components/unused.tsx:Unused"), JSON.stringify(orphans));
+
+// ---------------------------------------------------------------- 6. edit_file re-opens the page
+// The same real build: the model fixed a failing page with edit_file, which
+// never re-opened it, spent two nudge rounds, then rewrote the whole file with
+// write_files only so that it would be looked at.
+console.log("\n6. a fix made with edit_file is looked at, as one made with write_files is");
+const editSrc = strip(read("src/agents/tools/edit-file.ts"));
+const writeSrc = strip(read("src/agents/tools/write-files.ts"));
+ok("edit_file returns the shared after-write sweep", /return sweepAfterWrite\(ctx, projectId, url, /.test(editSrc));
+ok("write_files returns the same one", /return sweepAfterWrite\(ctx, projectId, url, head\)/.test(writeSrc));
+ok("and only that function runs the sweep", (writeSrc.match(/runPageSweep\(/g) ?? []).length === 1 && !/runPageSweep\(/.test(editSrc));
 
 console.log(failures === 0 ? "\nAll pipeline-gate checks passed." : `\n${failures} pipeline-gate check(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);

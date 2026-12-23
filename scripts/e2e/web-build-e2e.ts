@@ -42,6 +42,8 @@ const requests: Array<{ tools: number; toolResults: number; lastUser: string; to
 const text = (m: Msg | undefined) => (typeof m?.content === "string" ? m.content : JSON.stringify(m?.content ?? ""));
 
 type Files = Array<{ path: string; content: string }>;
+type Edit = { path: string; old_string: string; new_string: string };
+type Step = Files | Edit;
 const page = (body: string, head = "'use client'\nimport { useState } from 'react'\n") => [{ path: "app/page.tsx", content: `${head}${body}` }];
 const GOOD = page(`export default function Page() {
   const [n, setN] = useState(0)
@@ -103,11 +105,32 @@ describe('counter', () => {
   it('adds', () => { expect(1 + 1).toBe(2) })
 })
 ` }];
+// Next.js maps `@/*` to the project ROOT, not to src/ (bite 21). A real build
+// on 2026-12-23 imported `@/lib/expenses`; the import graph read that as
+// src/lib/expenses, called it missing, and a repair with no tools rewrote the
+// real file. This is that shape, with nothing wrong in it.
+const ALIAS_ROOT: Files = [
+  ...page(`export default function Page() {
+  const [n, setN] = useState(0)
+  return (
+    <main className="p-8">
+      <h1>{greet("Counter")}</h1>
+      <p>{n}</p>
+      <button onClick={() => setN(n + 1)}>+</button>
+      <button onClick={() => setN(n - 1)}>-</button>
+    </main>
+  )
+}
+`, "'use client'\nimport { useState } from 'react'\nimport { greet } from '@/lib/greet'\n"),
+  { path: "lib/greet.ts", content: "export function greet(name: string): string {\n  return `Hello, ${name}`\n}\n" },
+];
+// The fix for CRASH, made the way the prompt prefers for a small change.
+const CRASH_EDIT: Edit = { path: "app/page.tsx", old_string: "const items = (undefined as unknown as string[])", new_string: "const items: string[] = []" };
 const PROMPT = "Build a counter page with a plus button and a minus button.";
 const DONE = "I built the counter page in app/page.tsx with + and - buttons. Done.";
 // steps: what the model writes on each round in turn; after the last step it
 // says it is done, whatever the checks said.
-const SCENARIOS: Record<string, { prompt: string; steps: Files[]; reply: string; onEvidence?: { says: string; files: Files } }> = {
+const SCENARIOS: Record<string, { prompt: string; steps: Step[]; reply: string; onEvidence?: { says: string; files: Files } }> = {
   // Writes the broken page, says done, and fixes it ONLY once a message quotes
   // the type error itself — the loop proving the evidence reached the model.
   "typeerror-responsive": { prompt: PROMPT, steps: [TYPE_ERROR], reply: DONE, onEvidence: { says: "TS2322", files: GOOD } },
@@ -116,6 +139,8 @@ const SCENARIOS: Record<string, { prompt: string; steps: Files[]; reply: string;
   "typeerror-stubborn": { prompt: PROMPT, steps: [TYPE_ERROR], reply: DONE },
   "crash-fix": { prompt: PROMPT, steps: [CRASH, GOOD], reply: DONE },
   "crash-stubborn": { prompt: PROMPT, steps: [CRASH], reply: DONE },
+  "crash-edit-fix": { prompt: PROMPT, steps: [CRASH, CRASH_EDIT], reply: DONE },
+  "alias-root": { prompt: PROMPT, steps: [ALIAS_ROOT], reply: DONE },
   "badimport-stubborn": { prompt: PROMPT, steps: [BAD_IMPORT], reply: DONE },
   "test-fail-stubborn": { prompt: PROMPT, steps: [FAILING_TEST], reply: DONE },
   "test-pass": { prompt: PROMPT, steps: [PASSING_TEST], reply: DONE },
@@ -152,12 +177,15 @@ function reply(j: { messages?: Msg[]; tools?: Array<{ function?: { name?: string
     ] }) };
   }
   if (tools.includes("write_files")) {
-    const writes = msgs.filter((m) => Array.isArray(m.tool_calls) && JSON.stringify(m.tool_calls).includes("write_files")).length;
+    const writes = msgs.filter((m) => Array.isArray(m.tool_calls) && /"(write_files|edit_file)"/.test(JSON.stringify(m.tool_calls))).length;
     const ev = SC().onEvidence;
     if (ev && writes === SC().steps.length && lastUser.includes(ev.says)) {
       return { tool_calls: [{ index: 0, id: "call_ev", type: "function", function: { name: "write_files", arguments: JSON.stringify({ files: ev.files }) } }], finish: "tool_calls" };
     }
     const step = SC().steps[writes];
+    if (step && !Array.isArray(step)) {
+      return { tool_calls: [{ index: 0, id: `call_${writes + 1}`, type: "function", function: { name: "edit_file", arguments: JSON.stringify(step) } }], finish: "tool_calls" };
+    }
     if (step) {
       return { tool_calls: [{ index: 0, id: `call_${writes + 1}`, type: "function", function: { name: "write_files", arguments: JSON.stringify({ files: step }) } }], finish: "tool_calls" };
     }
@@ -265,7 +293,7 @@ async function runOne(name: string, redisUrl: string, out: string): Promise<void
   const ms = Date.now() - t0;
   const session = await buildStore().readSession(sessionId);
   const files: Record<string, string> = {};
-  for (const f of ["app/page.tsx", "app/counter.test.ts"]) {
+  for (const f of ["app/page.tsx", "app/counter.test.ts", "lib/greet.ts"]) {
     try { files[f] = readFileSync(join(dirs[0] ?? "/nonexistent", f), "utf8"); } catch { /* absent */ }
   }
   writeFileSync(out, JSON.stringify({ ms, outcome: session?.buildOutcome ?? null, sandboxes: dirs.length, files, requests, events }));
@@ -360,6 +388,18 @@ const EXPECT: Record<string, Check[]> = {
     ["the fix re-opened the page and said so in the same call", (r) => r.requests.some((q) => /is fixed — it renders now/.test(q.toolText))],
     ["no round was spent objecting to the crash that was gone", (r) => loopRounds(r) === 3],
     ["the build ends with the page passing", (r) => o(r, "checkPage") === "pass"],
+    fast,
+  ],
+  "crash-edit-fix": [
+    ["a fix made with edit_file re-opened the page too", (r) => r.requests.some((q) => /is fixed — it renders now/.test(q.toolText))],
+    ["no round was spent objecting to the crash that was gone", (r) => loopRounds(r) === 3],
+    ["the build ends with the page passing", (r) => o(r, "checkPage") === "pass"],
+    fast,
+  ],
+  "alias-root": [
+    ["an import through the root `@/` alias is not reported missing", (r) => !handed(r, "point at a file that does not exist") && !r.events.some((e) => e.a.includes("still missing"))],
+    ["and the file it names is left exactly as the model wrote it", (r) => r.files["lib/greet.ts"] === ALIAS_ROOT[1]!.content],
+    ["the page and the types pass", (r) => o(r, "checkPage") === "pass" && o(r, "checkTypes") === "pass"],
     fast,
   ],
   "badimport-stubborn": [

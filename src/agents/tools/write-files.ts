@@ -141,45 +141,63 @@ export const writeFilesHandler: ToolHandler = async (args: Record<string, unknow
       //
       // Fires only when the verdict is missing or stale (see autoCheckReason),
       // so a model that checks after its own writes never pays for this twice.
-      const reason = autoCheckReason(ctx.gateResults);
-      // The AUTOMATIC sweep obeys the same rule as the explicit one. Guarding
-      // only `check_page` would have left this path running the sweep on a
-      // task with no page to open — and this path is the one that actually
-      // ran it on 2026-12-05, since the model never asked for it.
-      //
-      // Note this is checked AFTER the write: `pageGateApplies` reads the
-      // files this build has produced, so the write that creates the first
-      // page turns the gate on, in the same call.
-      if (reason !== null && !pageGateApplies(ctx)) {
-        if (ctx.gateResults) {
-          ctx.gateResults.checkPage = "not-applicable";
-          ctx.gateResults.writesAfterCheckPage = 0;
-        }
-      } else if (reason !== null) {
-        const swept = await runPageSweep(ctx, projectId, reason);
-        if ("text" in swept) {
-          return `${head}\n\nThe app is running at ${url}. I opened it for you:\n\n${swept.text}`;
-        }
-        // The sweep could not run — and this branch now carries the CAUSE.
-        //
-        // It used to be one fixed sentence with nothing in it, which is what
-        // `check_page`'s deleted `unavailable` branch existed to avoid: a model
-        // told only that a check failed, with no cause, rewrites working files
-        // to chase it (bite 32, and `gate-evidence.test.ts` pins this wording).
-        // Nothing about the page is verified, and that is said outright rather
-        // than left to be inferred from silence.
-        return (
-          `${head}\nThe app is running at ${url}, but I could not open it, so NOTHING about ` +
-          `what it renders has been verified — do not treat this as working.\n` +
-          `Why: ${swept.unavailable}\n` +
-          `This is infrastructure, not your code: do not rewrite working files to chase it. ` +
-          `Ask the server yourself — \`curl -s -o /dev/null -w '%{http_code}' ${url}\` tells ` +
-          `you whether anything is listening, and read_logs gives you its own output. If it ` +
-          `stays unavailable, say so in your report rather than claiming the page renders.`
-        );
-      }
-
-      return `${head}\nThe app is running at ${url}.`;
+      return sweepAfterWrite(ctx, projectId, url, head);
     
 };
 
+/**
+ * What a write returns once the files are in the sandbox: the page sweep when
+ * the verdict is missing or stale (autoCheckReason), else the URL alone.
+ *
+ * Shared by write_files AND edit_file since 2026-12-23. Only write_files ran
+ * it before, so a model that repaired a failing page with edit_file — the
+ * tool the prompt prefers for a small change — kept a stale FAIL on the
+ * record: on a real build it spent two nudge rounds, then rewrote the whole
+ * file with write_files just to have it looked at.
+ */
+export async function sweepAfterWrite(
+  ctx: ToolExecutionContext,
+  projectId: string,
+  url: string | undefined,
+  head: string,
+): Promise<string> {
+  const reason = autoCheckReason(ctx.gateResults);
+  // The AUTOMATIC sweep obeys the same rule as the explicit one. Guarding
+  // only `check_page` would have left this path running the sweep on a
+  // task with no page to open — and this path is the one that actually
+  // ran it on 2026-12-05, since the model never asked for it.
+  //
+  // Note this is checked AFTER the write: `pageGateApplies` reads the
+  // files this build has produced, so the write that creates the first
+  // page turns the gate on, in the same call.
+  if (reason !== null && !pageGateApplies(ctx)) {
+    if (ctx.gateResults) {
+      ctx.gateResults.checkPage = "not-applicable";
+      ctx.gateResults.writesAfterCheckPage = 0;
+    }
+  } else if (reason !== null) {
+    const swept = await runPageSweep(ctx, projectId, reason);
+    if ("text" in swept) {
+      return `${head}\n\nThe app is running at ${url}. I opened it for you:\n\n${swept.text}`;
+    }
+    // The sweep could not run — and this branch now carries the CAUSE.
+    //
+    // It used to be one fixed sentence with nothing in it, which is what
+    // `check_page`'s deleted `unavailable` branch existed to avoid: a model
+    // told only that a check failed, with no cause, rewrites working files
+    // to chase it (bite 32, and `gate-evidence.test.ts` pins this wording).
+    // Nothing about the page is verified, and that is said outright rather
+    // than left to be inferred from silence.
+    return (
+      `${head}\nThe app is running at ${url}, but I could not open it, so NOTHING about ` +
+      `what it renders has been verified — do not treat this as working.\n` +
+      `Why: ${swept.unavailable}\n` +
+      `This is infrastructure, not your code: do not rewrite working files to chase it. ` +
+      `Ask the server yourself — \`curl -s -o /dev/null -w '%{http_code}' ${url}\` tells ` +
+      `you whether anything is listening, and read_logs gives you its own output. If it ` +
+      `stays unavailable, say so in your report rather than claiming the page renders.`
+    );
+  }
+
+  return `${head}\nThe app is running at ${url}.`;
+}

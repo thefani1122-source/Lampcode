@@ -4,6 +4,8 @@
  * Output is ~100-300 tokens and injected into the system prompt for edits.
  */
 
+import { resolveSpecifier } from "../verify/import-graph.js";
+
 // ── Regex patterns ────────────────────────────────────────────────────────────
 
 // export function/const/class/type/interface Foo
@@ -28,9 +30,12 @@ const NEXTJS_HANDLER_RE = /export\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|
 // FastAPI: @app.get('/path')
 const FASTAPI_ROUTE_RE = /@app\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"`]([^'"`]+)['"`]/g;
 
-// import { A, B as C } from "./x"  |  import X from "./x"  — relative specifiers only
-// (bare-package imports like "react" are irrelevant to intra-project wiring).
-const IMPORT_RE = /import\s+(?:\{([^}]+)\}|(\w+))\s+from\s+['"](\.[^'"]+)['"]/g;
+// import { A, B as C } from "./x"  |  import X from "./x"  — project specifiers
+// only: relative, or the `@/` alias (bare-package imports like "react" are
+// irrelevant to intra-project wiring). `@/` was left out until 2026-12-23, so an
+// export consumed only through `@/` — the import style the prompt teaches —
+// read as an orphan and drew a tool-less repair at working code.
+const IMPORT_RE = /import\s+(?:type\s+)?(?:\{([^}]+)\}|(\w+))\s+from\s+['"]((?:\.|@\/)[^'"]+)['"]/g;
 
 // ── Path → purpose inference ──────────────────────────────────────────────────
 
@@ -171,6 +176,9 @@ function resolveImportSpecifier(
   specifier: string,
   knownPaths: Set<string>,
 ): string | null {
+  // `@/` is an alias, not a relative path: walking it as one gives `<dir>/@/x`,
+  // which never exists. One resolver decides it, for every caller.
+  if (specifier.startsWith("@/")) return resolveSpecifier(fromPath, specifier, knownPaths);
   const fromDir = fromPath.includes("/") ? fromPath.slice(0, fromPath.lastIndexOf("/")) : "";
   const stack = fromDir ? fromDir.split("/") : [];
   for (const part of specifier.split("/")) {

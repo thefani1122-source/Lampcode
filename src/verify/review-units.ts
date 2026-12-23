@@ -1,4 +1,4 @@
-import { buildImportGraph, type ImportGraph } from "./import-graph.js";
+import { aliasBases, buildImportGraph, type ImportGraph } from "./import-graph.js";
 import { findDeadCode } from "./dead-code.js";
 import { findFrameworkGaps, type FrameworkKind } from "./framework-rules.js";
 import { findPaymentGaps, type PaymentKind } from "./payment-rules.js";
@@ -288,9 +288,11 @@ const isTemplateOwnedFile = templateOwnsFile;
 function existsOutsideTheSet(spec: string, fromPath: string): boolean {
   if (ASSET_SPEC_RE.test(spec)) return true;
   const dir = normalise(fromPath).split("/").slice(0, -1).join("/");
-  const base = spec.startsWith("@/")
-    ? `src/${spec.slice(2)}`
-    : [...dir.split("/").filter(Boolean), ...spec.split("/")]
+  if (spec.startsWith("@/")) {
+    // Both of the templates' meanings of `@/` — see aliasBases.
+    return aliasBases(spec.slice(2)).some((base) => ownedByTemplate(base));
+  }
+  const base = [...dir.split("/").filter(Boolean), ...spec.split("/")]
         .reduce<string[]>((acc, piece) => {
           if (piece === "" || piece === ".") return acc;
           if (piece === "..") { acc.pop(); return acc; }
@@ -298,6 +300,10 @@ function existsOutsideTheSet(spec: string, fromPath: string): boolean {
           return acc;
         }, [])
         .join("/");
+  return ownedByTemplate(base);
+}
+
+function ownedByTemplate(base: string): boolean {
   if (isTemplateOwnedFile(base)) return true;
   for (const ext of [".ts", ".tsx", ".js", ".jsx", ".css"]) {
     if (isTemplateOwnedFile(base + ext)) return true;

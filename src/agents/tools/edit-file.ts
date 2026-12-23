@@ -5,6 +5,7 @@ import { persistFilesAsWritten } from "../../storage/project-files.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
 import { noteChurn, noteWrite, NOT_READY, isNoSandbox } from "./shared.js";
+import { sweepAfterWrite } from "./write-files.js";
 export const editFileHandler: ToolHandler = async (args: Record<string, unknown>, ctx: ToolExecutionContext) => {
   const projectId = ctx.projectId!;
 
@@ -112,10 +113,9 @@ export const editFileHandler: ToolHandler = async (args: Record<string, unknown>
       if (inUserFolder) {
         return `Edited ${path} — ${removed ? "removed" : "replaced"} 1 occurrence.\n${USER_FOLDER_NO_PREVIEW}`;
       }
-      return (
-        `Edited ${path} — ${removed ? "removed" : "replaced"} 1 occurrence.\n` +
-        `The app is running at ${url}.`
-      );
+      // The same page check write_files runs: a fix made with edit_file must
+      // be looked at too, or the failing verdict it repaired stays on record.
+      return sweepAfterWrite(ctx, projectId, url, `Edited ${path} — ${removed ? "removed" : "replaced"} 1 occurrence.`);
     
 };
 
