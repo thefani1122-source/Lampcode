@@ -248,8 +248,10 @@ console.log("\n— the shape that caused it is banned —");
     site("Faked persistence found — dispatching removal", false));
   ok("the broken-import repair applies its files, and may create them",
     site("New files ARE allowed here", true));
-  ok("the dead-code cut applies its files, existing only",
-    site("Existing files only. A cut that CREATES a file", false));
+  // The cut is made by program since 2026-12-23 (dead-code-cut.ts) and no
+  // longer parses a reply; what it must still never do is create a file.
+  ok("the dead-code cut edits only files the record already holds",
+    /const before = allFiles\[path\];\s*\n\s*if \(before === undefined/.test(build));
   ok("every repair site refuses template-owned paths",
     (build.match(/refuse: isTemplateOwnedFile/g) ?? []).length >= 3);
 

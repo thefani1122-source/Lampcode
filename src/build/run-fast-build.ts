@@ -3949,6 +3949,16 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
           }
           const touched = cutPaths.length;
           if (touched === 0) {
+            // MEASURED 2026-10-18, session dc1fbc17: `dead=23 touched=0` — a
+            // removal dispatch paid for and not one file changed. That was read
+            // at the time as a reply in prose rather than fenced files. It was
+            // not: the loop applied its files with `Object.entries()` over an
+            // ARRAY, so its own string-type guard on each value was
+            // permanently false and `touched` could never be anything but 0
+            // (fixed 2026-10-21, applyParsedFiles). Kept because a confident
+            // root cause that turned out to be wrong is worth leaving visible.
+            // Since 2026-12-23 nothing is paid for here at all; touched=0 now
+            // means every finding was skipped as uncertain, and says how many.
             console.log(`[build] cut session=${sessionId} dead=${dead.length} touched=0 skipped=${skippedCount} verdict=no-op`);
           } else if (await applyRepairWriteToSandbox("dead-code-cut", cutPaths)) {
             const typesAfter = await runTypeCheck(projectId).catch(() => null);
