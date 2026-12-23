@@ -12155,3 +12155,79 @@ permission lines reported not checked), and the window smoke. Artifacts: Linux
 published; the installers were not installed and launched by a person.
 `npm test` 8,455 pass, 0 fail, 183 suites. No model money was spent.
 
+
+## 2026-12-23 — the web build loop, run end to end for free, and four gate defects
+
+**How.** `runFastBuild` — the path every browser build takes — had never been run
+anywhere but production, so every finding about it came from a paid build's logs.
+`scripts/e2e/web-build-e2e.ts` (`npm run e2e:web`) runs it on this machine against
+the REAL Next.js template (installed once from `NEXTJS_SCAFFOLD_COMMANDS`, ~600 MB),
+a fake E2B driver (`createLocalDriver` underneath, `usesTemplates: true`, files
+written straight to disk because a VM has no protected paths) and a scripted model
+that writes one prepared file per round and then says it is done. Everything between
+the model and the receipt is real: classifier and planner parsing, the tool loop,
+`next dev`, the Chromium page sweep, `tsc`, `vitest`, the nudges, the repair loops,
+the audit, the recorded outcome. Nine scenarios; ~18 s each; no model money.
+
+Harness traps worth knowing, all measured: a SYMLINKED `node_modules` makes
+Turbopack answer 500 with ENOENT on `.next/dev/server/pages/_app/build-manifest.json`
+(it is hard-linked now); hard-linking the SOURCE files too lets the sandbox's write
+rewrite the template's own inode (only `node_modules` is linked); with no Redis the
+loop cannot find its sandbox again and makes a second one; and on the first runs the
+loop's scratch copy went to `<repo>/workspace`, and 208 of those files were committed
+before anyone noticed — `/workspace/` is gitignored now and the e2e sets
+`WORKSPACE_BASE` to a temp folder.
+
+**1. A crashing page made a running dev server look absent.** Readiness was
+`res.ok || res.status < 500`, and a Next.js page whose component throws answers
+**500 from a server that is up**. So every write after a crash waited out the 90 s
+readiness budget, the dev server was "restarted" twice, a second sandbox was created
+— on E2B, a second bill — and the build recorded the page as **not checked**
+instead of failing it with the browser's error. Measured: 279 s → 16 s, and the
+verdict went from `never` to `fail` with evidence. Only 502/503/504 mean nothing is
+listening (E2B's edge answers 502 for a closed port, e2b-dev/E2B#863);
+`devServerAnswered` decides at both call sites. `dev-server-probe.test.ts` had a
+case pinning the old expression; it now pins the property — bite 35, once more.
+
+**2. `runTypeCheck` read tsc's refusals as a pass.** It was
+`ok: issues.length === 0`, with issues parsed only from `file(line,col)` lines, so
+`error TS18003: No inputs were found` (exit 2), an unreadable tsconfig, and exit 127
+— tsc not installed — all came back **`pass`**. `typeCheckVerdict` reads the exit
+code: a global `error TS…` line is a failure quoting it, any other non-zero exit is
+`unavailable` with the reason. The real tsc is driven against a project with no
+inputs in the suite.
+
+**3. Type errors never reached the model while it had tools.** A page with a type
+error RENDERS — `next dev` does not type-check — so the write's sweep said "no
+runtime errors" and the model ended its turn. Types were checked only after the loop,
+where the repair is a tool-less dispatch (bite 29). The done-gate now runs
+`runProjectTypeCheck` (supplied as `() => runTypeCheck(projectId)`) exactly where it
+already ran the tests, records `checkTypes`, and the nudge quotes up to twelve errors
+as `file: TSxxxx: message (line n)`, counting the rest. `unavailable` records
+nothing. Unlike the tests it is not once per build: a stale FAIL is re-measured,
+because re-measuring is free and objecting to code that is gone is not. The
+`typeerror-responsive` scenario has a model that fixes the file ONLY when a message
+contains `TS2322`; it ends `types: pass`, which is the proof the evidence arrives.
+
+**4. A fix was not looked at, and the model paid to hear about the crash it had
+fixed.** `autoCheckReason` re-sweeps after three writes; after a FAILING sweep the
+next write is almost always the fix, so the page stayed `fail`, and the done-gate
+spent two nudge rounds objecting to it. `crash-fix` took 5 rounds where 3 were
+needed. A failing verdict now goes stale on the next write; a pass still waits for
+three. The fix's own result now says "/ is fixed — it renders now".
+
+**Results, all nine scenarios after the fixes (`npm run e2e:web`, 24/24):** counter
+2 rounds, all pass; typeerror-stubborn records types fail with the error handed to
+the model; typeerror-responsive ends type-checked; crash-stubborn records page fail
+with `Cannot read properties of undefined` shown to the model; crash-fix 3 rounds
+and ends passing; badimport fails page and types; a failing test is recorded with
+its assertion; a passing one passes; a model that writes nothing is `buildFailed`.
+Each fix was canaried against the e2e as well as `scripts/pipeline-gates.test.ts`
+(30 checks, 14 canaries red).
+
+**Not fixed, noted.** On the LOCAL driver, `commands.stop/running(pattern)` match
+the command string the process was launched with ("npm run dev"), not process
+command lines, so the pattern "next" matches nothing: a live `next dev` reads as
+DEAD and a restart hits EADDRINUSE. Reachable only when a template runs on the local
+driver, which no shipped surface does today. And nothing here proves a REAL E2B
+sandbox behaves like the fake one — the fake is the local driver with E2B's name.

@@ -98,6 +98,11 @@ evidence instead (`curl` on loopback for a status code, `read_logs`, `npx tsc --
 `npx vitest run <file>`, the sweep's own output with the servers' logs attached). The rule that
 decided each deletion: a tool returning EVIDENCE stays, a tool returning a VERDICT goes.
 
+**Types are checked INSIDE the loop since 2026-12-23**, at the done-gate beside the test run,
+and the nudge quotes the errors. Before, a page with a type error rendered — `next dev` does
+not type-check — so the model was told "no errors" and the type check only ran after the loop,
+where its repair has no tools. `npm run e2e:web` is where this was measured (HISTORY).
+
 **What the deletion broke, fixed 2026-12-10: the deleted tools were also the only RECORDERS of
 `types` and `tests`.** The first build on the new code read `checkTypes: "never"` and
 `checkTests: "never"` while the model had run both itself through `shell` and said so. The
@@ -1796,11 +1801,12 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 8,455 cases across 183 suites, costs nothing, needs no credentials
+npm test             # 8,489 cases across 184 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json
 npm run audit-probe  # completion-audit probe set, ~$0.02, no builds
+npm run e2e:web      # runFastBuild end to end, real Next.js template, fake E2B, scripted model: free, opt-in
 ```
 
 `npm test` is the free gate and CI runs it on every push along with typecheck and the build.

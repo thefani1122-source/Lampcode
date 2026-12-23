@@ -140,9 +140,12 @@ ok(
     'a clamped probe can never be zero or negative',
     /Math\.max\(1_000,/.test(body),
   )
+  // Was `res.ok || res.status < 500`, which pinned the defect itself: a page
+  // that throws answers 500 from a RUNNING server, and that rule kept polling
+  // it for 90 s (2026-12-23, scripts/pipeline-gates.test.ts has the account).
   ok(
-    'a non-5xx answer still ends the poll',
-    /res\.ok \|\| res\.status < 500/.test(body),
+    'any answer from the server ends the poll, a 500 included — only a gateway status waits',
+    /if \(devServerAnswered\(res\.status\)\) return true;/.test(body),
   )
 }
 
