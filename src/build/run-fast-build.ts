@@ -72,7 +72,8 @@ import { hasRecoverableAppEntrypoint } from "../verify/build-recovery.js";
 import { uploadProjectFiles, downloadProjectFiles, signPreviewScreenshot, uploadPreviewScreenshot, persistFilesAsWritten } from "../storage/project-files.js";
 import { classifyBuild, type BuildClassification } from "../agents/build-classifier.js";
 import { formatBuildShapeForPrompt, inferExistingDatabase, shouldUseFullstackEdit, type PlanningBuildShape } from "../agents/build-planner.js";
-import { findDeadCode, formatDeadCode, tallyDeadCode, type DeadCodeKind } from "../verify/dead-code.js";
+import { findDeadCode, tallyDeadCode, type DeadCodeKind } from "../verify/dead-code.js";
+import { cutDeadCode } from "../verify/dead-code-cut.js";
 import { diffBrokenImports, findBrokenImports, formatBrokenImports, importRepairSentence } from "../verify/import-graph.js";
 import { findArchitectureGaps, formatArchitectureGaps, type ArchitectureKind } from "../verify/architecture.js";
 import { findFrameworkGaps, formatFrameworkGaps, tallyFrameworkGaps } from "../verify/framework-rules.js";
@@ -3912,8 +3913,6 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
         console.log(
           `[build] cut skipped session=${sessionId} dead=${dead.length} reason=no-sandbox-to-verify-in`,
         );
-      } else if (cumulativeCostUsd >= MAX_BUILD_COST_USD) {
-        console.log(`[build] cut skipped session=${sessionId} dead=${dead.length} reason=cost-ceiling`);
       } else {
         // The gates must be green BEFORE the cut, or a revert cannot tell
         // "my deletion broke this" from "it was already broken".
@@ -3924,94 +3923,60 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
           );
         } else {
           const snapshot: Record<string, string> = { ...allFiles };
-          const paths = [...new Set(dead.map((d) => d.path))].filter((p) => allFiles[p] !== undefined).slice(0, 8);
 
           server?.thinking(sessionId, {
             sessionId,
             text: `Removing ${dead.length} leftover(s) from earlier edits…`,
           });
 
-          try {
-            const fixResult = await dispatcher.dispatch({
-              agentType: "frontend",
-              provider,
-              task: {
-                description:
-                  `${formatDeadCode(dead)}\n\n` +
-                  `Return the COMPLETE corrected file for EACH file you change (no diffs, no ` +
-                  `truncation):\n\n` +
-                  (repairFilesBlock(allFiles, paths) ?? ""),
-                requirements: [
-                  "Delete ONLY the symbols and imports named in the findings.",
-                  "Do NOT delete anything else, do not rename, do not reformat, and do not " +
-                  "'tidy up' while you are in the file — an unrelated change here cannot be " +
-                  "reviewed and will be reverted along with the rest.",
-                  "If a finding looks wrong to you — the symbol IS used somewhere — leave that " +
-                  "one alone and remove the others. Saying so is better than deleting it.",
-                  "Return the COMPLETE corrected file for each file you touch.",
-                  "Use the exact format: ```filename:<path> for each file.",
-                ],
-                outputFormat: "code",
-              },
-              sessionId,
-              userId,
-              projectId,
-              enableTools: false,
-              costGuard: { cumulativeUsd: cumulativeCostUsd, maxUsd: MAX_BUILD_COST_USD },
-            });
-            cumulativeCostUsd += fixResult.costUsd ?? 0;
-
-            // Existing files only. A cut that CREATES a file has
-            // misunderstood, and letting it through turns a deletion into an
-            // unreviewed rewrite.
-            const cutPaths = applyParsedFiles(
-              allFiles,
-              parseFilesFromContent(fixResult.content ?? ""),
-              { allowNew: false, refuse: isTemplateOwnedFile },
-            );
-            const touched = cutPaths.length;
-            if (touched === 0) {
-              // MEASURED 2026-10-18, session dc1fbc17: `dead=23 touched=0` —
-              // a removal dispatch paid for and not one file changed. That was
-              // read at the time as a reply in prose rather than fenced files.
-              // It was not: this loop applied its files with
-              // `Object.entries()` over an ARRAY, so its own `typeof code ===
-              // "string"` guard was permanently false and `touched` could
-              // never be anything but 0 (fixed 2026-10-21, applyParsedFiles).
-              // The reading is kept because the lesson stands — a paid-for
-              // dispatch that changes nothing is the worst value for money
-              // available — and because a confident root cause that turned out
-              // to be wrong is worth leaving visible. Logged loudly so a run of
-              // these is visible rather than mistaken for "nothing to cut".
-              logger.warn(
-                { sessionId, projectId, dead: dead.length },
-                "Cut dispatch returned no usable files — paid for nothing",
-              );
-              console.log(`[build] cut session=${sessionId} dead=${dead.length} touched=0 verdict=no-op`);
-            } else if (await applyRepairWriteToSandbox("dead-code-cut", cutPaths)) {
-              const typesAfter = await runTypeCheck(projectId).catch(() => null);
-              if (typesAfter?.ok === true) {
-                codeCut = dead.length - findDeadCode(allFiles).filter((f) => CUTTABLE.has(f.kind)).length;
-                if (codeCut > 0) recorder.record({ type: "repair/applied", kind: "dead-code-cut" });
-                console.log(
-                  `[build] cut session=${sessionId} dead=${dead.length} files=${touched} removed=${codeCut} verdict=kept`,
-                );
-              } else {
-                codeCutReverted = true;
-                for (const k of Object.keys(allFiles)) delete allFiles[k];
-                Object.assign(allFiles, snapshot);
-                const restored = await applyRepairWriteToSandbox("dead-code-cut-revert", cutPaths);
-                console.log(
-                  `[build] cut session=${sessionId} dead=${dead.length} files=${touched} verdict=${restored ? "REVERTED types-broke" : "rollback-unavailable"}`,
-                );
-                if (restored) server?.thinking(sessionId, {
-                  sessionId,
-                  text: "That removal broke the type check, so I put everything back exactly as it was.",
-                });
-              }
+          // Made by program since 2026-12-23 (src/verify/dead-code-cut.ts).
+          // It was a tool-less dispatch returning whole files, which paid for a
+          // rewrite of every file it touched to drop a keyword or an import —
+          // and a rewrite from memory is the damage the repair guard exists to
+          // catch. The findings already name file, symbol and kind; the parser
+          // removes exactly those, and skips anything it cannot be sure of.
+          const cutPaths: string[] = [];
+          let skippedCount = 0;
+          for (const path of [...new Set(dead.map((d) => d.path))]) {
+            const before = allFiles[path];
+            if (before === undefined || isTemplateOwnedFile(path)) continue;
+            const cut = cutDeadCode(path, before, dead);
+            skippedCount += cut.skipped.length;
+            if (cut.code !== before) {
+              allFiles[path] = cut.code;
+              cutPaths.push(path);
             }
-          } catch (err) {
-            logger.warn({ sessionId, err }, "Dead-code cut dispatch failed — nothing removed");
+          }
+          const touched = cutPaths.length;
+          if (touched === 0) {
+            console.log(`[build] cut session=${sessionId} dead=${dead.length} touched=0 skipped=${skippedCount} verdict=no-op`);
+          } else if (await applyRepairWriteToSandbox("dead-code-cut", cutPaths)) {
+            const typesAfter = await runTypeCheck(projectId).catch(() => null);
+            if (typesAfter?.ok === true) {
+              codeCut = dead.length - findDeadCode(allFiles).filter((f) => CUTTABLE.has(f.kind)).length;
+              if (codeCut > 0) recorder.record({ type: "repair/applied", kind: "dead-code-cut" });
+              console.log(
+                `[build] cut session=${sessionId} dead=${dead.length} files=${touched} removed=${codeCut} skipped=${skippedCount} verdict=kept`,
+              );
+            } else {
+              codeCutReverted = true;
+              for (const k of Object.keys(allFiles)) delete allFiles[k];
+              Object.assign(allFiles, snapshot);
+              const restored = await applyRepairWriteToSandbox("dead-code-cut-revert", cutPaths);
+              console.log(
+                `[build] cut session=${sessionId} dead=${dead.length} files=${touched} verdict=${restored ? "REVERTED types-broke" : "rollback-unavailable"}`,
+              );
+              if (restored) server?.thinking(sessionId, {
+                sessionId,
+                text: "That removal broke the type check, so I put everything back exactly as it was.",
+              });
+            }
+          } else {
+            // The sandbox write failed and verification has stopped, so the
+            // cut was never type-checked. What is stored and synced is the
+            // version that last passed, not an unchecked deletion.
+            for (const k of Object.keys(allFiles)) delete allFiles[k];
+            Object.assign(allFiles, snapshot);
           }
         }
       }
