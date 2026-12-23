@@ -192,9 +192,11 @@ ok(
   'the broken-import repair no longer caps the files it shows at three',
   !/new Set\(broken\.map\(\(b\) => b\.path\)\)\]?\s*\n?\s*\.slice\(/.test(buildCode),
 )
+// Three since 2026-12-23: the dead-code cut was the fourth, and it is made by
+// program now (dead-code-cut.ts), so it has no prompt to show files in.
 ok(
-  'all four repair prompts go through repairFilesBlock',
-  (buildCode.match(/repairFilesBlock\(/g) ?? []).length >= 4,
+  'all three repair prompts go through repairFilesBlock',
+  (buildCode.match(/repairFilesBlock\(/g) ?? []).length >= 3,
   `found ${(buildCode.match(/repairFilesBlock\(/g) ?? []).length}`,
 )
 
