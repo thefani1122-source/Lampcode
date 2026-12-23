@@ -245,7 +245,10 @@ async function main(): Promise<void> {
 
   const dispatchCalls = (buildSrc.match(/dispatcher\.dispatch\(|getDispatcher\(\)\.dispatch\(/g) ?? []).length;
   const carrying = (buildSrc.match(/^\s+mcpServers,?$|^\s+mcpServers: \w+,$/gm) ?? []).length;
-  ok("build.ts makes many dispatches", dispatchCalls >= 15, `${dispatchCalls} dispatches`);
+  // A floor, not a count: it exists so the "exactly two carry mcpServers" case
+  // below is measured against many dispatches. 14 since 2026-12-23, when the
+  // dead-code cut stopped being one.
+  ok("build.ts makes many dispatches", dispatchCalls >= 10, `${dispatchCalls} dispatches`);
   ok("but passes mcpServers to exactly TWO of them — the build and the query turn",
     carrying === 2,
     `${carrying} dispatch(es) carry mcpServers. If this grew, a build's handshake count grew with it ` +
