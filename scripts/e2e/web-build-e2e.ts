@@ -137,6 +137,15 @@ const VERIFIED_THEN_REPAIRED: Files = [
   { path: "components/badge.tsx", content: "export function Badge() {\n  return <span>new</span>\n}\n" },
 ];
 const BROKEN_MATH = "export function add(a: number, b: number): number {\n  return a - b\n}\n";
+// A repair that renders nothing: the page crashes, the types and tests still pass.
+const CRASHING_PAGE = CRASH[0]!.content;
+// A repair that type-errors and still renders and passes its tests.
+const MISTYPED_MATH = "export function add(a: number, b: number): number {\n  const label: number = 'sum'\n  return a + b + (label ? 0 : 0)\n}\n";
+// A harmless repair beside a suite that fails from its second run on, whatever
+// the files say: the loop's run passes, every later one fails, so putting the
+// verified files back cannot help and the repair must be kept.
+const COMMENTED_MATH = "// adds two numbers\n" + MATH;
+const FLAKY_TEST = { path: "app/flaky.test.ts", content: "import { describe, it, expect } from 'vitest'\nimport { existsSync, writeFileSync } from 'node:fs'\ndescribe('flaky', () => {\n  it('passes the first time only', () => {\n    const first = !existsSync('.flaky-ran')\n    writeFileSync('.flaky-ran', 'x')\n    expect(first).toBe(true)\n  })\n})\n" };
 const PROMPT = "Build a counter page with a plus button and a minus button.";
 const DONE = "I built the counter page in app/page.tsx with + and - buttons. Done.";
 // steps: what the model writes on each round in turn; after the last step it
@@ -153,6 +162,9 @@ const SCENARIOS: Record<string, { prompt: string; steps: Step[]; reply: string; 
   "crash-edit-fix": { prompt: PROMPT, steps: [CRASH, CRASH_EDIT], reply: DONE },
   "alias-root": { prompt: PROMPT, steps: [ALIAS_ROOT], reply: DONE },
   "repair-breaks-tests": { prompt: PROMPT, steps: [VERIFIED_THEN_REPAIRED], reply: DONE, repairWrites: [{ path: "lib/math.ts", content: BROKEN_MATH }] },
+  "repair-breaks-page": { prompt: PROMPT, steps: [VERIFIED_THEN_REPAIRED], reply: DONE, repairWrites: [{ path: "app/page.tsx", content: CRASHING_PAGE }] },
+  "repair-breaks-types": { prompt: PROMPT, steps: [VERIFIED_THEN_REPAIRED], reply: DONE, repairWrites: [{ path: "lib/math.ts", content: MISTYPED_MATH }] },
+  "repair-not-the-cause": { prompt: PROMPT, steps: [[...VERIFIED_THEN_REPAIRED, FLAKY_TEST]], reply: DONE, repairWrites: [{ path: "lib/math.ts", content: COMMENTED_MATH }] },
   "badimport-stubborn": { prompt: PROMPT, steps: [BAD_IMPORT], reply: DONE },
   "test-fail-stubborn": { prompt: PROMPT, steps: [FAILING_TEST], reply: DONE },
   "test-pass": { prompt: PROMPT, steps: [PASSING_TEST], reply: DONE },
@@ -424,6 +436,24 @@ const EXPECT: Record<string, Check[]> = {
     ["a post-loop repair really did rewrite the verified module", (r) => handed(r, "never imported or rendered anywhere")],
     ["the guard put the verified version back", (r) => r.files["lib/math.ts"] === MATH && JSON.stringify(o(r, "repairsReverted") ?? []).includes("lib/math.ts")],
     ["and the build ends with the tests passing", (r) => o(r, "checkTests") === "pass" && row(r, "tests") === "pass"],
+    fast,
+  ],
+  "repair-breaks-page": [
+    ["a post-loop repair really did rewrite the verified page", (r) => handed(r, "never imported or rendered anywhere")],
+    ["the guard put the verified page back", (r) => r.files["app/page.tsx"] === GOOD[0]!.content && JSON.stringify(o(r, "repairsReverted") ?? []).includes("app/page.tsx")],
+    ["and the build ends with the page passing", (r) => o(r, "checkPage") === "pass" && row(r, "opens") === "pass"],
+    fast,
+  ],
+  "repair-breaks-types": [
+    ["a post-loop repair really did rewrite the verified module", (r) => handed(r, "never imported or rendered anywhere")],
+    ["the guard put the verified version back", (r) => r.files["lib/math.ts"] === MATH && JSON.stringify(o(r, "repairsReverted") ?? []).includes("lib/math.ts")],
+    ["and the build ends type-checked", (r) => o(r, "checkTypes") === "pass" && row(r, "compiles") === "pass"],
+    fast,
+  ],
+  "repair-not-the-cause": [
+    ["a post-loop repair really did run", (r) => handed(r, "never imported or rendered anywhere")],
+    ["a revert that cannot help is not kept: the repaired file stays", (r) => (r.files["lib/math.ts"] ?? "").trimEnd() === COMMENTED_MATH.trimEnd() && o(r, "repairsReverted") === undefined],
+    ["and the failing suite is recorded, not hidden", (r) => o(r, "checkTests") === "fail"],
     fast,
   ],
   "badimport-stubborn": [

@@ -41,7 +41,7 @@ import { getDispatcher } from "../agents/dispatcher.js";
 import { ContextOrchestrator } from "../context/orchestrator.js";
 import { ProjectIndex } from "../context/project-index.js";
 import { currentProjectFiles } from "../agents/file-deletion.js";
-import { pathsToRevert, revertSentence, testsVerifiedAtLoopEnd } from "./repair-guard.js";
+import { keepRevert, pathsToRevert, revertSentence, verifiedGatesAtLoopEnd, type GateReading, type GuardGate } from "./repair-guard.js";
 import { tierModel } from "../agents/model-gateway.js";
 import { expandUserPrompt, type FullstackFramework } from "../agents/prompt-builder.js";
 import { detectFrameworkFromFiles } from "../agents/framework-selection.js";
@@ -2298,12 +2298,14 @@ export async function runFastBuild(
       durationMs: Date.now() - buildStartedMs,
     };
 
-    // The project exactly as the loop left it, when its own suite passed on it
-    // with nothing written since — taken BEFORE any post-loop repair runs, and
-    // copied, because those repairs edit the objects they are handed. Null when
-    // the loop verified nothing: then there is no version to fall back to, and
-    // the guard below stays out of the way (see repair-guard.ts).
-    const loopVerifiedFiles: Record<string, string> | null = testsVerifiedAtLoopEnd(result.gateResults)
+    // The project exactly as the loop left it, and which of the suite, the
+    // type check and the page passed on it with nothing written since — taken
+    // BEFORE any post-loop repair runs, and copied, because those repairs edit
+    // the objects they are handed. Null when the loop verified nothing: then
+    // there is no version to fall back to, and the guard below stays out of the
+    // way (see repair-guard.ts).
+    const loopVerifiedGates = verifiedGatesAtLoopEnd(result.gateResults);
+    const loopVerifiedFiles: Record<string, string> | null = loopVerifiedGates.length > 0
       ? { ...currentProjectFiles(hasExistingCode ? existingFiles : undefined, result.generatedFiles, new Set(result.deletedFiles)) }
       : null;
 
@@ -5002,43 +5004,181 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     // the true one — so each run clears it rather than appending to history.
     const stillStale: string[] = [];
 
+    // ── Measure and record each gate: one copy, for the freshness pass and
+    // the repair guard alike, so a verdict recorded by either carries the same
+    // reason beside it.
+    const measurePage = () => checkRender(
+      projectId,
+      // The routes the shipping files declare, read when the check runs.
+      routesToVisit([...new Set(Object.values(allFiles).flatMap((code) => declaredRoutes(code)))]),
+      shouldRequireInitialContent({
+        agentType: "frontend",
+        taskDescription,
+        userPrompt: prompt,
+        projectFiles: hasExistingCode ? existingFiles : undefined,
+      }),
+      shouldRequireCollectionSurface({
+        agentType: "frontend",
+        taskDescription,
+        userPrompt: prompt,
+      }),
+    ).catch(() => null);
+    type PageReport = NonNullable<NonNullable<Awaited<ReturnType<typeof measurePage>>>["report"]>;
+    const recordPage = (report: PageReport): boolean => {
+      const page = { report };
+      const pagePassed = allRoutesOk(page.report);
+      recorder.record({
+        type: "verification/result",
+        gate: "page",
+        status: pagePassed ? "pass" : "fail",
+      });
+      // The REASON, from the same report that decided the verdict.
+      //
+      // This site recorded the verdict and dropped the report on the
+      // floor. The fold owns `checkPage`, `pageFailure` rides on
+      // `outcomeDraft`, and nothing here touched the draft — so a build
+      // whose page PASSED during the loop (which clears the reason, by
+      // design in shared.ts) and then failed this re-run ended with
+      // `checkPage: "fail"` beside `pageFailure: null`, and the receipt
+      // fell back to "the page is blank, missing expected first-run
+      // content, or reports a browser error": a three-way guess shown to
+      // the user in place of the measurement we had in hand.
+      //
+      // Measured on build fc514b16 (2026-12-11, the habit tracker): the
+      // row carried exactly that pair, while the engineering record
+      // written mid-build said `page=pass`. One build, two records, and
+      // the only thing that could have told them apart was discarded
+      // here. Bite 32 in a third place.
+      //
+      // Written the same way as `tools/shared.ts` does it so the two can
+      // never diverge: cleared on a pass, and on a fail never left blank —
+      // a summary that comes back null is itself recorded, because "the
+      // gate failed and the summary found nothing" is a finding about US.
+      if (outcomeDraft) {
+        if (pagePassed) {
+          delete outcomeDraft.pageFailure;
+        } else {
+          outcomeDraft.pageFailure = summarisePageFailure(page.report) ?? {
+            routes: [{
+              route: "(unknown)",
+              kinds: ["no-reason-recorded"],
+              reasons: ["the page was re-checked after a repair and failed, but the sweep summary found nothing to report"],
+            }],
+            routesOmitted: 0,
+            kindCounts: { "no-reason-recorded": 1 },
+            failingRoutes: 1,
+            routesChecked: page.report.routes.length,
+          };
+        }
+        // The advisory findings come from the fresh report too, for the
+        // same reason the reason does: the stale ones describe the page
+        // before the repair. Both are overwritten whatever the verdict,
+        // because an absence here means "this re-run saw none", which is
+        // true, rather than "the sweep never ran".
+        const layout = summariseLayoutFindings(page.report);
+        if (layout) outcomeDraft.layoutFindings = layout;
+        else delete outcomeDraft.layoutFindings;
+        const empties = summariseEmptyStateFindings(page.report);
+        if (empties) outcomeDraft.emptyStateFindings = empties;
+        else delete outcomeDraft.emptyStateFindings;
+      }
+      return pagePassed;
+    };
+    const recordTypes = (ok: boolean): void => {
+      recorder.record({ type: "verification/result", gate: "types", status: ok ? "pass" : "fail" });
+    };
+    const recordTests = (tests: Awaited<ReturnType<typeof runTests>>): void => {
+      recorder.record({
+        type: "verification/result",
+        gate: "tests",
+        // "none" is its own verdict and must survive: a suite that does not
+        // exist has not passed.
+        status: tests.outcome === "none" ? "none" : tests.outcome === "passed" ? "pass" : "fail",
+      });
+      // And the reason, for the same reason the page branch carries one: a
+      // revalidated verdict with a stale explanation beside it is worse than
+      // no explanation, because the next reader trusts it.
+      if (outcomeDraft) {
+        const summary = summariseTestFailures(tests);
+        if (summary) outcomeDraft.testFailure = summary;
+        else delete outcomeDraft.testFailure;
+      }
+    };
+
     // ── A repair must not make a verified build worse ───────────────────────
-    // Runs before each freshness pass, so the verdict that pass records is
-    // about the files that ship. Costs nothing unless a repair changed a file
-    // the loop had verified: then one `vitest run` here, and a second only if
-    // that one fails. See repair-guard.ts for the rule and the build behind it.
-    const guardVerifiedTests = async (): Promise<void> => {
+    // Runs before each freshness pass. Costs nothing unless a repair changed a
+    // file the loop had verified: then each verified gate is measured on the
+    // shipping files, cheapest first, stopping at the first failure. With no
+    // failure those readings are recorded here — they are about the current
+    // files, so the freshness pass that follows does not pay for them again.
+    // See repair-guard.ts for the rule and the build behind it.
+    const measureGate = async (gate: GuardGate): Promise<{ reading: GateReading; record: () => void }> => {
+      if (gate === "tests") {
+        const t = await runTests(projectId).catch(() => null);
+        if (!t || t.outcome === "unavailable" || t.outcome === "none") return { reading: "unknown", record: () => {} };
+        return { reading: t.outcome === "passed" ? "pass" : "fail", record: () => recordTests(t) };
+      }
+      if (gate === "types") {
+        const t = await runTypeCheck(projectId).catch(() => null);
+        if (!t || t.unavailable) return { reading: "unknown", record: () => {} };
+        return { reading: t.ok ? "pass" : "fail", record: () => recordTypes(t.ok) };
+      }
+      const page = await measurePage();
+      if (!page?.ran || !page.report) return { reading: "unknown", record: () => {} };
+      const report = page.report;
+      return { reading: allRoutesOk(report) ? "pass" : "fail", record: () => { recordPage(report); } };
+    };
+    const guardVerifiedGates = async (): Promise<void> => {
       if (!loopVerifiedFiles || !hasSandbox(projectId) || sandboxWriteFailed) return;
       const paths = pathsToRevert(loopVerifiedFiles, allFiles);
       if (paths.length === 0) return;
-      const now = await runTests(projectId).catch(() => null);
-      if (now?.outcome !== "failed") return;
+
+      const before: Partial<Record<GuardGate, GateReading>> = {};
+      const measured: Array<() => void> = [];
+      for (const gate of loopVerifiedGates) {
+        const m = await measureGate(gate);
+        before[gate] = m.reading;
+        measured.push(m.record);
+        if (m.reading === "fail") break;
+      }
+      const broke = loopVerifiedGates.filter((g) => before[g] === "fail");
+      if (broke.length === 0) {
+        for (const record of measured) record();
+        await recorder.flush();
+        return;
+      }
 
       const repaired: Record<string, string | undefined> = {};
       for (const path of paths) {
         repaired[path] = allFiles[path];
         allFiles[path] = loopVerifiedFiles[path]!;
       }
-      if (!(await applyRepairWriteToSandbox("verified-tests-revert", paths))) return;
-      const after = await runTests(projectId).catch(() => null);
-      if (after?.outcome === "passed") {
-        // Recorded AFTER the write's files/written event, so the tests verdict
-        // is fresh while the page and the types go stale and are re-measured
-        // by the freshness pass that follows.
-        recorder.record({ type: "verification/result", gate: "tests", status: "pass" });
-        recorder.record({ type: "repair/applied", kind: "verified-tests-revert" });
-        if (outcomeDraft) {
-          delete outcomeDraft.testFailure;
-          outcomeDraft.repairsReverted = paths;
-        }
+      if (!(await applyRepairWriteToSandbox("verified-gates-revert", paths))) return;
+      const after: Partial<Record<GuardGate, GateReading>> = {};
+      const afterRecords: Array<() => void> = [];
+      for (const gate of loopVerifiedGates) {
+        const m = await measureGate(gate);
+        after[gate] = m.reading;
+        afterRecords.push(m.record);
+      }
+      if (keepRevert(before, after)) {
+        // Recorded AFTER the revert's own files/written event, so these
+        // verdicts are fresh and describe the files that ship.
+        for (const record of afterRecords) record();
+        recorder.record({ type: "repair/applied", kind: "verified-gates-revert" });
+        if (outcomeDraft) outcomeDraft.repairsReverted = paths;
         await persistFilesAsWritten(projectId, Object.fromEntries(paths.map((p) => [p, allFiles[p]!])));
-        server?.thinking(sessionId, { sessionId, text: revertSentence(paths) });
-        console.log(`[build] repair guard session=${sessionId} reverted=${paths.join(",")} tests=pass`);
+        server?.thinking(sessionId, { sessionId, text: revertSentence(paths, broke) });
+        console.log(
+          `[build] repair guard session=${sessionId} reverted=${paths.join(",")} ` +
+          `broke=${broke.join(",")} after=${JSON.stringify(after)}`,
+        );
         await recorder.flush();
         return;
       }
-      // The verified files fail too, so the repairs did not cause this — and
-      // they may have fixed the page or the types. Put them back.
+      // The verified files do not do better, so the repairs did not cause this —
+      // or the revert trades one failure for another. Put the repairs back; the
+      // freshness pass then measures them.
       for (const path of paths) {
         const v = repaired[path];
         if (v === undefined) {
@@ -5046,10 +5186,10 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
           await deleteProjectFileFromSandbox(projectId, path).catch(() => {});
         } else allFiles[path] = v;
       }
-      await applyRepairWriteToSandbox("verified-tests-revert-undone", paths);
+      await applyRepairWriteToSandbox("verified-gates-revert-undone", paths);
       console.log(
-        `[build] repair guard session=${sessionId} kept repairs: the verified files fail too ` +
-        `(after=${after?.outcome ?? "unavailable"})`,
+        `[build] repair guard session=${sessionId} kept repairs: broke=${broke.join(",")} ` +
+        `before=${JSON.stringify(before)} after=${JSON.stringify(after)}`,
       );
     };
 
@@ -5064,107 +5204,21 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       if ((staleBefore.staleCheckTypes ?? 0) > 0) {
         const types = await runTypeCheck(projectId).catch(() => null);
         if (types && !types.unavailable) {
-          recorder.record({ type: "verification/result", gate: "types", status: types.ok ? "pass" : "fail" });
+          recordTypes(types.ok);
           revalidated.push("types");
         } else stillStale.push("types");
       }
       if ((staleBefore.staleCheckPage ?? 0) > 0) {
-        const pageRoutes = routesToVisit(
-          [...new Set(Object.values(allFiles).flatMap((code) => declaredRoutes(code)))],
-        );
-        const page = await checkRender(
-          projectId,
-          pageRoutes,
-          shouldRequireInitialContent({
-            agentType: "frontend",
-            taskDescription,
-            userPrompt: prompt,
-            projectFiles: hasExistingCode ? existingFiles : undefined,
-          }),
-          shouldRequireCollectionSurface({
-            agentType: "frontend",
-            taskDescription,
-            userPrompt: prompt,
-          }),
-        ).catch(() => null);
+        const page = await measurePage();
         if (page?.ran && page.report) {
-          const pagePassed = allRoutesOk(page.report);
-          recorder.record({
-            type: "verification/result",
-            gate: "page",
-            status: pagePassed ? "pass" : "fail",
-          });
-          // The REASON, from the same report that decided the verdict.
-          //
-          // This site recorded the verdict and dropped the report on the
-          // floor. The fold owns `checkPage`, `pageFailure` rides on
-          // `outcomeDraft`, and nothing here touched the draft — so a build
-          // whose page PASSED during the loop (which clears the reason, by
-          // design in shared.ts) and then failed this re-run ended with
-          // `checkPage: "fail"` beside `pageFailure: null`, and the receipt
-          // fell back to "the page is blank, missing expected first-run
-          // content, or reports a browser error": a three-way guess shown to
-          // the user in place of the measurement we had in hand.
-          //
-          // Measured on build fc514b16 (2026-12-11, the habit tracker): the
-          // row carried exactly that pair, while the engineering record
-          // written mid-build said `page=pass`. One build, two records, and
-          // the only thing that could have told them apart was discarded
-          // here. Bite 32 in a third place.
-          //
-          // Written the same way as `tools/shared.ts` does it so the two can
-          // never diverge: cleared on a pass, and on a fail never left blank —
-          // a summary that comes back null is itself recorded, because "the
-          // gate failed and the summary found nothing" is a finding about US.
-          if (outcomeDraft) {
-            if (pagePassed) {
-              delete outcomeDraft.pageFailure;
-            } else {
-              outcomeDraft.pageFailure = summarisePageFailure(page.report) ?? {
-                routes: [{
-                  route: "(unknown)",
-                  kinds: ["no-reason-recorded"],
-                  reasons: ["the page was re-checked after a repair and failed, but the sweep summary found nothing to report"],
-                }],
-                routesOmitted: 0,
-                kindCounts: { "no-reason-recorded": 1 },
-                failingRoutes: 1,
-                routesChecked: page.report.routes.length,
-              };
-            }
-            // The advisory findings come from the fresh report too, for the
-            // same reason the reason does: the stale ones describe the page
-            // before the repair. Both are overwritten whatever the verdict,
-            // because an absence here means "this re-run saw none", which is
-            // true, rather than "the sweep never ran".
-            const layout = summariseLayoutFindings(page.report);
-            if (layout) outcomeDraft.layoutFindings = layout;
-            else delete outcomeDraft.layoutFindings;
-            const empties = summariseEmptyStateFindings(page.report);
-            if (empties) outcomeDraft.emptyStateFindings = empties;
-            else delete outcomeDraft.emptyStateFindings;
-          }
+          recordPage(page.report);
           revalidated.push("page");
         } else stillStale.push("page");
       }
       if ((staleBefore.staleCheckTests ?? 0) > 0) {
         const tests = await runTests(projectId).catch(() => null);
         if (tests && tests.outcome !== "unavailable") {
-          recorder.record({
-            type: "verification/result",
-            gate: "tests",
-            // "none" is its own verdict and must survive: a suite that does not
-            // exist has not passed.
-            status: tests.outcome === "none" ? "none" : tests.outcome === "passed" ? "pass" : "fail",
-          });
-          // And the reason, for the same reason the page branch above carries
-          // one: a revalidated verdict with a stale explanation beside it is
-          // worse than no explanation, because the next reader trusts it.
-          if (outcomeDraft) {
-            const summary = summariseTestFailures(tests);
-            if (summary) outcomeDraft.testFailure = summary;
-            else delete outcomeDraft.testFailure;
-          }
+          recordTests(tests);
           revalidated.push("tests");
         } else stillStale.push("tests");
       }
@@ -5185,7 +5239,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     );
     if (revalidated.length > 0) await recorder.flush();
     };
-    await guardVerifiedTests();
+    await guardVerifiedGates();
     await revalidateStaleGates();
 
     // ── Update build session ────────────────────────────────────────────────
@@ -5598,7 +5652,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       );
       const line = describeRepair(outcome, fixed, remaining);
       if (line) server?.thinking(sessionId, { sessionId, text: line });
-      await guardVerifiedTests();
+      await guardVerifiedGates();
       await revalidateStaleGates();
     }
 

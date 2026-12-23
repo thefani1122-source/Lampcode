@@ -346,7 +346,7 @@ console.log("\n— the wiring —");
   // Where it always did: straight after its own definition. The repair guard
   // (2026-12-23) may run first, and only that — it must see the files before
   // the verdicts are re-measured, never after.
-  ok("it runs once where it always did", /\};\n    (?:await guardVerifiedTests\(\);\n    )?await revalidateStaleGates\(\);/.test(build));
+  ok("it runs once where it always did", /\};\n    (?:await guardVerifiedGates\(\);\n    )?await revalidateStaleGates\(\);/.test(build));
   ok("and again after the repair", build.lastIndexOf("await revalidateStaleGates();") > build.indexOf("planAuditRepair(completionAudit)"));
 
   // A revert restores the old bytes but the stream already says a write

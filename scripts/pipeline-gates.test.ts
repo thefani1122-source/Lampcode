@@ -27,7 +27,7 @@ import { autoCheckReason } from "../src/verify/auto-check.js";
 import { gateNudgeMessage, typeErrorLines, TYPE_ERROR_LINES, unfinishedGates } from "../src/agents/unfinished-gates.js";
 import { findBrokenImports, resolveSpecifier } from "../src/verify/import-graph.js";
 import { findOrphanExports } from "../src/agents/manifest-generator.js";
-import { pathsToRevert, revertSentence, testsVerifiedAtLoopEnd } from "../src/build/repair-guard.js";
+import { keepRevert, pathsToRevert, revertSentence, testsVerifiedAtLoopEnd, verifiedGatesAtLoopEnd } from "../src/build/repair-guard.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let failures = 0;
@@ -149,7 +149,7 @@ ok("and only that function runs the sweep", (writeSrc.match(/runPageSweep\(/g) ?
 // ---------------------------------------------------------------- 7. the repair guard
 // The same real build: the suite passed in the loop, a tool-less post-loop
 // repair rewrote a module from memory, and the build ended with it failing.
-console.log("\n7. a post-loop repair cannot make a verified suite fail");
+console.log("\n7. a post-loop repair cannot make a verified suite, type check or page fail");
 ok("a pass with nothing written since is verified", testsVerifiedAtLoopEnd({ checkTests: "pass", writesAfterCheckTests: 0 }));
 ok("and so is a pass whose counter was never set", testsVerifiedAtLoopEnd({ checkTests: "pass" }));
 ok("a pass followed by a write verifies nothing", !testsVerifiedAtLoopEnd({ checkTests: "pass", writesAfterCheckTests: 1 }));
@@ -162,6 +162,19 @@ ok("it reverts what the repairs changed AND what they removed", JSON.stringify(p
 ok("and never a file they added", !pathsToRevert(verified, repairedSet).includes("lib/new.ts"));
 ok("nothing to revert when nothing changed", pathsToRevert(verified, { ...verified }).length === 0);
 ok("the sentence names the files, and counts past three", revertSentence(["a", "b", "c", "d", "e"]).includes("a, b, c and 2 more"));
+ok("and what broke", revertSentence(["a"], ["types", "page"]).includes("broke the type check and the page"));
+ok("every gate that passed on the loop's files with nothing since is verified",
+  JSON.stringify(verifiedGatesAtLoopEnd({ checkTests: "pass", checkTypes: "pass", writesAfterCheckTypes: 0, checkPage: "pass", writesAfterCheckPage: 0 })) === JSON.stringify(["tests", "types", "page"]));
+ok("a stale type or page pass is not",
+  verifiedGatesAtLoopEnd({ checkTypes: "pass", writesAfterCheckTypes: 1, checkPage: "pass", writesAfterCheckPage: 2 }).length === 0);
+ok("not-applicable, unavailable and fail verify nothing",
+  verifiedGatesAtLoopEnd({ checkTests: "none", checkTypes: "unavailable", checkPage: "not-applicable" }).length === 0 &&
+  verifiedGatesAtLoopEnd({ checkTypes: "fail", checkPage: "fail" }).length === 0);
+ok("a revert is kept when every gate that failed now passes", keepRevert({ tests: "fail" }, { tests: "pass", types: "pass", page: "pass" }));
+ok("not when the failure stays", !keepRevert({ tests: "fail" }, { tests: "fail", types: "pass" }));
+ok("not when it cannot be measured — unknown is not a pass", !keepRevert({ page: "fail" }, { page: "unknown" }));
+ok("not when it trades one failure for another", !keepRevert({ tests: "fail" }, { tests: "pass", page: "fail" }));
+ok("and never when nothing failed", !keepRevert({ tests: "pass", types: "pass" }, { tests: "pass", types: "pass" }));
 const build = strip(read("src/build/run-fast-build.ts"));
 const snapAt = build.indexOf("const loopVerifiedFiles");
 const firstRepairAt = build.indexOf("Syntax errors or orphan exports — dispatching fix");
@@ -169,11 +182,15 @@ ok("the verified snapshot is taken", snapAt !== -1);
 ok("BEFORE the first post-loop repair", firstRepairAt !== -1 && snapAt < firstRepairAt);
 ok("and copied, since repairs edit the objects they are handed", /\? \{ \.\.\.currentProjectFiles\(/.test(build));
 ok("the guard runs before EVERY freshness pass",
-  (build.match(/await revalidateStaleGates\(\);/g) ?? []).length === (build.match(/await guardVerifiedTests\(\);\s*await revalidateStaleGates\(\);/g) ?? []).length &&
+  (build.match(/await revalidateStaleGates\(\);/g) ?? []).length === (build.match(/await guardVerifiedGates\(\);\s*await revalidateStaleGates\(\);/g) ?? []).length &&
   (build.match(/await revalidateStaleGates\(\);/g) ?? []).length >= 2);
-ok("a revert is kept only when the suite then passes", /if \(after\?\.outcome === "passed"\) \{/.test(build));
-ok("otherwise the repairs are put back", /"verified-tests-revert-undone"/.test(build));
-ok("and the guard does nothing unless the suite fails now", /if \(now\?\.outcome !== "failed"\) return;/.test(build));
+ok("it guards every gate the loop verified", /const loopVerifiedGates = verifiedGatesAtLoopEnd\(result\.gateResults\);/.test(build) &&
+  /for \(const gate of loopVerifiedGates\)/.test(build));
+ok("a revert is kept only by keepRevert", /if \(keepRevert\(before, after\)\) \{/.test(build));
+ok("otherwise the repairs are put back", /"verified-gates-revert-undone"/.test(build));
+ok("and nothing is reverted unless a verified gate fails now", /if \(broke\.length === 0\) \{/.test(build));
+ok("the freshness pass and the guard measure the page through one function",
+  (build.match(/await measurePage\(\)/g) ?? []).length === 2 && (build.match(/checkRender\(/g) ?? []).length === 1);
 
 console.log(failures === 0 ? "\nAll pipeline-gate checks passed." : `\n${failures} pipeline-gate check(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);
