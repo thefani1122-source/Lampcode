@@ -130,7 +130,7 @@ const f = (path: string, kind: DeadCodeFinding["kind"], symbol: string): DeadCod
 {
   // Declared twice, exported once: the declaration-count guard is what stops
   // this — the "exported in one place" check above passes it.
-  const src = `interface Half { a: 1 }\nexport interface Half { b: 2 }\n`;
+  const src = `export interface Half { b: 2 }\ninterface Half { a: 1 }\n`;
   const r = cutDeadCode("m.ts", src, [f("m.ts", "unreferenced-export", "Half")]);
   ok("a merge exported from only one of its halves is skipped too", r.code === src && r.skipped.length === 1, JSON.stringify(r));
 }
