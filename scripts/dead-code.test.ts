@@ -338,9 +338,11 @@ ok("formatDeadCode tells the model to confirm first", report.includes("read_file
   // leaves the broken copy running behind a restored file map.
   ok("it restores the snapshot when the check breaks", /Object\.assign\(allFiles, snapshot\)/.test(block));
   ok("and rewrites the sandbox from the restored copy", /REVERTED[\s\S]{0,400}|writeFilesToSandbox[\s\S]{0,200}REVERTED/.test(block));
-  ok("it only replaces files that already exist", /allFiles\[p\] !== undefined/.test(block));
+  // Since 2026-12-23 the cut is made by program (dead-code-cut.ts), so it
+  // edits only files the record already holds and spends no model money.
+  ok("it only edits files that already exist", /if \(before === undefined/.test(block));
   ok("it cannot fail the build", !/throw |buildFailed/.test(block));
-  ok("it respects the cost ceiling", /MAX_BUILD_COST_USD/.test(block));
+  ok("it pays no model to make the cut", !/dispatcher\.dispatch\(/.test(block) && /cutDeadCode\(/.test(block));
 }
 
 // ── COMPILER-BACKED FACTS, 2026-12-02 ─────────────────────────────────────
