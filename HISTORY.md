@@ -12364,3 +12364,48 @@ still failing, puts the repair back, and the build records `tests: fail` with no
 
 **Still not covered.** Files a repair ADDS are never removed, by design. And none
 of this has run on a real paid build yet — only the free harness.
+
+## 2026-12-23 — every journey report was unreadable; a quoted pipe was a command
+
+Two defects read out of the real E2B build's log (`run5.log`), after the repair
+guard. Neither needed a new build to find or to prove.
+
+**The journey.** The build's checks card said *"A main user workflow works end to
+end — the journey driver's last line of output was not JSON"*, and the model said
+in the loop that the browser driver's "result wrapper was malformed". The line it
+quoted was a complete, correct report ending `"exchanges":[]}\n` — the `\n` as two
+characters. `JOURNEY_SCRIPT` is a `String.raw` template, so its `+ "\\n"` reached
+node as a backslash and an n; `parseJourneyReport` takes the last line, and
+`JSON.parse` refused every one. The line is in the earliest commit this history has
+(f552f1c, 2026-12-04), so **no journey report has ever been read**: every build
+that wanted a journey recorded it as not run, and the "this build is NOT finished"
+banner on that build came from here, not from the app. `STORAGE_SCRIPT` prints
+the same `"\\n"` correctly because it is an ordinary template — the same text means
+opposite things in the two kinds of literal, which is why reading the source could
+not catch it and `node --check` never would.
+
+`sandbox-scripts.test.ts` now RUNS the journey, render and storage drivers with
+node against a stand-in `playwright` module written into a temp folder (no
+dependency added, no browser needed): one whose launch throws, one that serves a
+page of known text. Each report is read back by the production parser. A journey
+of four steps is read as having run, stopped at the failing third, not complete,
+out of four, with its final URL. Canary: the old line back → 6 red.
+
+Same class, smaller: the missing-files repair prompt in `run-fast-build.ts` sent
+`\\n` in an ordinary template, so the model received literal `\n` between lines.
+
+**The quoted pipe.** The model checked its page with
+`curl -s localhost:3000/ | grep -o 'Make sense\|Recent expenses' | head -10`, and
+it went to approval — on a build nobody watches, a refusal, and a lost round.
+`shellSegments` split on every `|`, including the one inside the quoted grep
+alternation, and the second half was unrecognised. It now splits only where bash
+would: not inside quotes, not after a backslash. Nothing becomes looser —
+substitution is refused for the whole command before splitting, an unbalanced
+quote falls back to the old split-everywhere reading, and a secret read after a
+real pipe is still refused. 10 cases; canaries 3/3 red (old split, no fallback, no
+backslash handling).
+
+`npm test` 8,542 / 0; typecheck, build, `e2e:cli` 85/85, `e2e:web` 48/48.
+**Not proven on a paid build:** that a real journey in a real E2B sandbox is now
+read as run. The driver, the print and the parser are the production ones; the
+browser is not.
