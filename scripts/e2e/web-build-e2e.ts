@@ -146,6 +146,27 @@ const MISTYPED_MATH = "export function add(a: number, b: number): number {\n  co
 // verified files back cannot help and the repair must be kept.
 const COMMENTED_MATH = "// adds two numbers\n" + MATH;
 const FLAKY_TEST = { path: "app/flaky.test.ts", content: "import { describe, it, expect } from 'vitest'\nimport { existsSync, writeFileSync } from 'node:fs'\ndescribe('flaky', () => {\n  it('passes the first time only', () => {\n    const first = !existsSync('.flaky-ran')\n    writeFileSync('.flaky-ran', 'x')\n    expect(first).toBe(true)\n  })\n})\n" };
+// What an edit leaves behind: an import nothing uses, a superseded function
+// nothing calls, and a type only its own file reads. The cut removes these by
+// program since 2026-12-23; before, a tool-less model rewrote the whole file.
+const LEFTOVER_MATH = "export interface Step { by: number }\n" +
+  "export function step(n: number, s: Step): number {\n  return n + s.by\n}\n" +
+  "\n/** The first version, replaced by step(). */\nexport function oldStep(n: number): number {\n  return n + 1\n}\n";
+const LEFTOVERS: Files = [
+  ...page(`export default function Page() {
+  const [n, setN] = useState(0)
+  return (
+    <main className="p-8">
+      <h1>Counter</h1>
+      <p>{n}</p>
+      <button onClick={() => setN(step(n, { by: 1 }))}>+</button>
+      <button onClick={() => setN(step(n, { by: -1 }))}>-</button>
+    </main>
+  )
+}
+`, "'use client'\nimport { useState, useEffect } from 'react'\nimport { step } from '../lib/math'\n"),
+  { path: "lib/math.ts", content: LEFTOVER_MATH },
+];
 const PROMPT = "Build a counter page with a plus button and a minus button.";
 const DONE = "I built the counter page in app/page.tsx with + and - buttons. Done.";
 // steps: what the model writes on each round in turn; after the last step it
@@ -165,6 +186,7 @@ const SCENARIOS: Record<string, { prompt: string; steps: Step[]; reply: string; 
   "repair-breaks-page": { prompt: PROMPT, steps: [VERIFIED_THEN_REPAIRED], reply: DONE, repairWrites: [{ path: "app/page.tsx", content: CRASHING_PAGE }] },
   "repair-breaks-types": { prompt: PROMPT, steps: [VERIFIED_THEN_REPAIRED], reply: DONE, repairWrites: [{ path: "lib/math.ts", content: MISTYPED_MATH }] },
   "repair-not-the-cause": { prompt: PROMPT, steps: [[...VERIFIED_THEN_REPAIRED, FLAKY_TEST]], reply: DONE, repairWrites: [{ path: "lib/math.ts", content: COMMENTED_MATH }] },
+  "dead-code-cut": { prompt: PROMPT, steps: [LEFTOVERS], reply: DONE },
   "badimport-stubborn": { prompt: PROMPT, steps: [BAD_IMPORT], reply: DONE },
   "test-fail-stubborn": { prompt: PROMPT, steps: [FAILING_TEST], reply: DONE },
   "test-pass": { prompt: PROMPT, steps: [PASSING_TEST], reply: DONE },
@@ -454,6 +476,14 @@ const EXPECT: Record<string, Check[]> = {
     ["a post-loop repair really did run", (r) => handed(r, "never imported or rendered anywhere")],
     ["a revert that cannot help is not kept: the repaired file stays", (r) => (r.files["lib/math.ts"] ?? "").trimEnd() === COMMENTED_MATH.trimEnd() && o(r, "repairsReverted") === undefined],
     ["and the failing suite is recorded, not hidden", (r) => o(r, "checkTests") === "fail"],
+    fast,
+  ],
+  "dead-code-cut": [
+    ["the unused import is gone and the used one stays", (r) => /import \{ useState \} from 'react'/.test(r.files["app/page.tsx"] ?? "")],
+    ["the superseded function is gone, with its comment", (r) => !(r.files["lib/math.ts"] ?? "oldStep").includes("oldStep") && !(r.files["lib/math.ts"] ?? "first version").includes("first version")],
+    ["a type only its own file reads keeps its body and loses `export`", (r) => (r.files["lib/math.ts"] ?? "").startsWith("interface Step { by: number }\nexport function step(")],
+    ["no model was asked to make the cut", (r) => !r.requests.some((q) => q.tools === 0 && /never used in this file|exported but no other file imports it/.test(q.lastUser))],
+    ["and the build ends with the page and the types passing", (r) => o(r, "checkPage") === "pass" && o(r, "checkTypes") === "pass"],
     fast,
   ],
   "badimport-stubborn": [
