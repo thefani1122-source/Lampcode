@@ -467,10 +467,15 @@ ok("non-frontend agents do not require browser journeys", !shouldRequireCoreJour
   ok("the agentic sweep carries the separate collection-surface policy", dispatcher.includes("shouldRequireCollectionSurface({"));
   ok("the tool context receives the collection-surface flag", dispatcher.includes("requireCollectionSurface,") && readFileSync(new URL("../src/agents/tools.ts", import.meta.url), "utf8").includes("requireCollectionSurface?: boolean"));
   const buildRoute = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8");
-  const start = buildRoute.indexOf("const revalidateStaleGates");
+  // The page check is ONE function (`measurePage`, 2026-12-23), shared by the
+  // freshness pass and the repair guard, and recorded by one (`recordPage`):
+  // the properties below are read from there, and the pass must call it.
+  const start = buildRoute.indexOf("const measurePage = () => checkRender(");
   const end = buildRoute.indexOf("await revalidateStaleGates();", start);
   const block = start >= 0 && end > start ? buildRoute.slice(start, end) : "";
-  ok("post-repair page revalidation uses the multi-route sweep", block.includes("await checkRender(") && block.includes("allRoutesOk(page.report)"));
+  const pass = block.slice(block.indexOf("const revalidateStaleGates"));
+  ok("post-repair page revalidation uses the multi-route sweep",
+    block.includes("checkRender(") && block.includes("allRoutesOk(page.report)") && pass.includes("await measurePage()"));
   ok("post-repair page revalidation does not downgrade to the homepage-only check", !block.includes("verifyBrowserRender("));
   ok("post-repair page revalidation preserves the same seeded-content rule", block.includes("shouldRequireInitialContent({"));
   ok("post-repair page revalidation repeats the collection-surface rule", block.includes("shouldRequireCollectionSurface({"));

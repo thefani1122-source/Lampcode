@@ -12327,3 +12327,40 @@ now names the guard as the only thing allowed between them.
 types on a build whose suite still passes is caught by the freshness pass as a
 failing verdict, not reverted; doing the same for those needs the same snapshot and
 a verdict comparison, and has not been done.
+
+## 2026-12-23 — the repair guard covers the type check and the page
+
+The "Not covered" line of the entry above, closed. The guard now protects every
+gate the loop left verified (`verifiedGatesAtLoopEnd`: a pass with nothing written
+since, for the suite, the type check and the page; `not-applicable`, `unavailable`
+and a stale pass verify nothing).
+
+**How it decides.** If a repair changed a verified file, the verified gates are
+measured on the shipping files, cheapest first (tests, types, page), stopping at the
+first failure. No failure: those readings are recorded on the spot, so the freshness
+pass after it does not pay for them again. A failure: the verified files go back and
+every verified gate is measured again; `keepRevert` keeps the revert only if every
+gate that failed now passes AND none fails — "unknown" (a gate that could not run)
+is not a pass, and a revert that fixes the suite by breaking the page is not kept.
+Otherwise the repairs are restored and the freshness pass records what they give.
+
+**One page check, not two.** The page sweep and its recording (`pageFailure`,
+layout and empty-state findings) were inline in the freshness pass; they are now
+`measurePage` / `recordPage`, used by both the pass and the guard, with
+`recordTests` / `recordTypes` beside them. Three cases in `render.test.ts` sliced the
+pass's source to find `checkRender` and went red on the move — rewritten to read the
+shared function and to require that the pass calls it (canaried: a pass that calls
+`checkRender` directly again is red).
+
+**Proved, `npm run e2e:web` 48/48 across fourteen scenarios.** New:
+`repair-breaks-page` (the orphan repair rewrites the page so it crashes) and
+`repair-breaks-types` (it adds a type error that still renders and passes) — both
+red on the tests-only guard (four checks), green now, files back byte for byte. And
+`repair-not-the-cause`: a suite that fails from its second run on whatever the
+files say, beside a harmless repair — the guard reverts, measures, finds the suite
+still failing, puts the repair back, and the build records `tests: fail` with no
+`repairsReverted`. That is the undo path, exercised for real. `pipeline-gates.test.ts`
++11 checks; 8 canaries, all red.
+
+**Still not covered.** Files a repair ADDS are never removed, by design. And none
+of this has run on a real paid build yet — only the free harness.
