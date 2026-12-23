@@ -12484,3 +12484,102 @@ three prompts still show files. The `dead=23 touched=0` reading of
 2026-10-18 is kept where it was written, as the doctrine asks. Its comment
 was reworded, because `apply-parsed`'s guard reads comments as code
 (bite 27).
+
+## 2026-12-23 — a second paid E2B build, and the cut's first real regression
+
+**The run.** `runFastBuild` on the real E2B driver and `gpt-6-sol` through
+`/v1/responses`, effort `medium`, with the same harness as the morning's run.
+The prompt was the same task (an in-memory expense tracker: add, list, total,
+delete, with tests) but **not byte-identical**, because the morning's exact
+prompt was saved nowhere. Do not read the numbers as a controlled comparison.
+
+| | morning run | this run |
+|---|---|---|
+| rounds | 22 | 11 |
+| model cost (`costUsd`) | $0.65 | **$0.38** |
+| prompt cache | 86.6% | 88.5% of 344,273 input tokens |
+| page / types / tests | pass / pass / fail | pass / pass / pass |
+| journey | "not run" (parser bug) | **ran, 11 of 11 steps, passed** |
+| completion audit | 7/7 proven | 6/6 proven |
+| post-loop repairs reverted | — | none needed |
+
+All five card rows passed. This is the first time a journey report has
+ever been read back from a real browser: the newline fix of this morning
+holds end to end. One sandbox was created and killed.
+
+**The first attempt never reached the model.** Every request got a 401. The
+cause was in the harness, not the product: Node's own `fetch` ignores
+`HTTPS_PROXY`, and this container's proxy is what injects the key. The
+morning run had passed its probe, so something in the session environment
+differed. The harness now installs root undici's `EnvHttpProxyAgent` before
+anything else. Railway has no proxy, so production is unaffected. Nothing was
+spent on the failed attempt.
+
+**Defect 1 — the cut deleted Next.js `metadata`. This was today's own
+regression.** The cut has been made by program since this morning (entry
+above). The finder's `ENTRY_FILES` knew only the Vite entries, while
+`nextjs` is the default framework. So `export const metadata` in
+`app/layout.tsx` read as "exported but no other file imports it". The cut
+deleted the declaration, the app lost its `<title>` and description, and
+`tsc` still passed, so nothing reverted it. The log showed it only
+indirectly: `dead=2 … removed=1 skipped=0`, because deleting `metadata` left
+`import type { Metadata }` unused, a new finding. Replaying the cut on the
+build's saved files reproduced it exactly. The model that used to make this
+cut had left `metadata` alone and said why. The program had only the list.
+
+Fixed in the finder, not just in the cut. `isConventionEntry()` in
+`dead-code.ts` covers:
+
+- Next.js App Router segments and metadata files under `app/` or `src/app/`
+  (page, layout, template, loading, error, global-error, not-found,
+  forbidden, unauthorized, default, route, sitemap, robots, manifest, icon,
+  apple-icon, opengraph-image, twitter-image);
+- everything under `pages/`;
+- `middleware`, `proxy`, `instrumentation` and `instrumentation-client`;
+- any `*.config.*` file.
+
+Three places use it:
+
+- the finder, so the model is no longer told these exports are dead;
+- `review-units.ts`'s `orphan-file`, which had the same Vite-only list and
+  would have called `app/page.tsx` an orphan to "wire up or delete";
+- the cut, as a second line of defence.
+
+An unused IMPORT inside such a file is still reported.
+
+**Defect 2 — template files read as missing imports.** The post-loop
+broken-import check resolved only against the record, which holds what this
+build wrote. `components/expense-tracker.tsx` imported
+`@/components/ui/dialog` and `app/layout.tsx` imported `./providers`. Both
+are template files, and the model had read both in the loop. So
+`count=2`, the user was shown *"2 import(s) point at files that were never
+written — writing them now…"*, and a dispatch with no tools (~12k input
+tokens) returned both files written from memory. The template-owned guard
+then discarded them: `Writing 6 files`, not 8. Nothing was damaged, but the
+money was wasted, the message was false, and the log read `fixed=0
+unfixed=2`. `findBrokenImports` now takes `alsoPresent` (resolution only,
+never scanned), and the build passes it the code paths actually on the
+sandbox (`listProjectCodePaths`). No sandbox means `null`, which keeps the
+old behaviour.
+
+**Proof.**
+
+- Unit cases: 19 convention paths and 6 ordinary ones; `metadata`, `dynamic`
+  and `GET` not reported while a real unused helper is; the cut refusing a
+  convention file; `orphan-file` on a Next.js tree; `findBrokenImports`
+  with and without the disk list.
+- `e2e:web`'s `dead-code-cut` scenario now has the model write a layout like
+  the real one, importing `./providers` and exporting `metadata`, plus a page
+  importing `@/lib/utils`. The layout survives byte-for-byte, and no
+  broken-import repair is asked for.
+- Canaries, all red:
+  - the disk list dropped: 1 unit check and 1 e2e check;
+  - the finder fix dropped: 1 check;
+  - the cut guard dropped: 1 check;
+  - both dropped: 1 e2e check;
+  - the `review-units` fix dropped: 1 check.
+
+**The lesson, again.** Replacing a model step with a program moved the
+judgement from the model into a list, and the list was a Vite-era list on a
+Next.js default. The free e2e could not catch it, because its pages never
+exported anything a framework reads. A real build did.
