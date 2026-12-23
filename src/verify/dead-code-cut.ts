@@ -35,7 +35,7 @@
  * `never-rendered` and `orphan-stylesheet` are never cut — see the caller.
  */
 import ts from "typescript";
-import type { DeadCodeFinding } from "./dead-code.js";
+import { isConventionEntry, type DeadCodeFinding } from "./dead-code.js";
 
 export type CutAction =
   | "removed-import"
@@ -218,6 +218,14 @@ export function cutDeadCode(path: string, code: string, findings: readonly DeadC
         s.exportClause.elements.some((e) => e.name.text === name),
     );
     const skip = (reason: string) => skipped.push({ symbol: name, kind: finding.kind, reason });
+
+    // Second line of defence: the finder already leaves these files out. A
+    // framework reads their exports (Next.js `metadata` in a layout) with no
+    // import anywhere — the real build of 2026-12-23 lost its <title> to this.
+    if (isConventionEntry(path)) {
+      skip("this file is loaded by its framework, which reads its exports without an import");
+      continue;
+    }
 
     if (listing.length + declaring.filter(hasExportModifier).length !== 1) {
       skip("it is exported in more than one place, or nowhere this cut can read");

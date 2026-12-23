@@ -305,5 +305,31 @@ const B = (path: string, specifier: string) => ({ path, specifier });
     !build.includes("${after.length} of those"));
 }
 
+// ── the template's files are on disk, not in the record ────────────────────
+// The real E2B build of 2026-12-23 imported `@/components/ui/dialog` and
+// `./providers` — template files the model had read — and both read as
+// missing, so a tool-less dispatch wrote them from memory (and the
+// template-owned guard discarded it). `alsoPresent` carries what is on disk.
+{
+  const written = {
+    "components/expense-tracker.tsx": `import { Dialog } from '@/components/ui/dialog'\nexport function T() { return <Dialog /> }`,
+    "app/layout.tsx": `import { Providers } from './providers'\nimport { Gone } from './gone'\nexport default function L() { return <Providers><Gone /></Providers> }`,
+  };
+  const disk = ["components/ui/dialog.tsx", "app/providers.tsx", "lib/utils.ts"];
+  ok("with only the record, the template's files read as missing (the old behaviour)",
+    findBrokenImports(written).length === 3);
+  const broken = findBrokenImports(written, disk);
+  ok("with the files on disk, only the genuinely absent one is reported",
+    broken.length === 1 && broken[0]!.path === "app/layout.tsx" && broken[0]!.specifier === "./gone");
+  ok("a file that exists only on disk is never itself scanned",
+    findBrokenImports({}, ["app/x.tsx"]).length === 0);
+}
+{
+  const build = readFileSync(new URL("../src/build/run-fast-build.ts", import.meta.url), "utf8")
+    .split("\n").filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l)).join("\n");
+  const calls = build.match(/findBrokenImports\([^)]*\)/g) ?? [];
+  ok("both build-loop calls resolve against the files on disk", calls.length === 2 && calls.every((c) => c.includes("onDisk")));
+}
+
 console.log(failures === 0 ? "\nall cases passed" : `\n${failures} case(s) failed`);
 process.exit(failures === 0 ? 0 : 1);

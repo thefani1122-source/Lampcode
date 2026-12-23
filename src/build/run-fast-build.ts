@@ -75,6 +75,7 @@ import { formatBuildShapeForPrompt, inferExistingDatabase, shouldUseFullstackEdi
 import { findDeadCode, tallyDeadCode, type DeadCodeKind } from "../verify/dead-code.js";
 import { cutDeadCode } from "../verify/dead-code-cut.js";
 import { diffBrokenImports, findBrokenImports, formatBrokenImports, importRepairSentence } from "../verify/import-graph.js";
+import { listProjectCodePaths } from "../agents/analysis-source.js";
 import { findArchitectureGaps, formatArchitectureGaps, type ArchitectureKind } from "../verify/architecture.js";
 import { findFrameworkGaps, formatFrameworkGaps, tallyFrameworkGaps } from "../verify/framework-rules.js";
 import { findPaymentGaps, formatPaymentGaps, tallyPaymentGaps } from "../verify/payment-rules.js";
@@ -3782,7 +3783,10 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     // the files exist, and it is exactly decidable. It runs before everything
     // that shows the app to anyone.
     {
-      const broken = findBrokenImports(allFiles);
+      // The template's own files are on disk and not in the record; without
+      // them every import of a template component reads as missing.
+      const onDisk = hasSandbox(projectId) ? await listProjectCodePaths(projectId) : null;
+      const broken = findBrokenImports(allFiles, onDisk ?? undefined);
       if (broken.length > 0) {
         console.log(
           `[build] broken imports session=${sessionId} count=${broken.length} ` +
@@ -3842,7 +3846,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
             // was arithmetically impossible — a real build said "3 import(s)
             // point at files that were never written" and then "4 of those are
             // still missing". So the two sets are diffed and named separately.
-            const after = findBrokenImports(allFiles);
+            const after = findBrokenImports(allFiles, onDisk ?? undefined);
             const delta = diffBrokenImports(broken, after);
             console.log(
               `[build] broken imports session=${sessionId} before=${broken.length} ` +

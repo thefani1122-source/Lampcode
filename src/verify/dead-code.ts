@@ -57,6 +57,47 @@ const ENTRY_FILES = new Set([
   "vitest.setup.ts",
 ]);
 
+/**
+ * Files a framework or a tool LOADS BY CONVENTION, so their exports are read
+ * by something no import statement shows.
+ *
+ * Found on the real E2B build of 2026-12-23: `ENTRY_FILES` above knew only the
+ * Vite entries, while `nextjs` is `DEFAULT_BUILD_FRAMEWORK`. So
+ * `export const metadata` in `app/layout.tsx` — which Next.js reads for the
+ * page's <title> — was reported as "exported but no other file imports it",
+ * and the dead-code cut, made by program that day, deleted it. `tsc` still
+ * passed, so nothing reverted it. The model that used to make the cut had left
+ * it alone and said why; the program had only this list to go on.
+ *
+ * Broad on purpose, in the direction the rest of this module leans: an export
+ * missed here is a finding not made, while one wrongly included is code
+ * deleted.
+ *
+ *  - Next.js App Router route segments and metadata files, under `app/` or
+ *    `src/app/` at any depth: page, layout, template, loading, error,
+ *    global-error, not-found, forbidden, unauthorized, default, route, and
+ *    sitemap, robots, manifest, icon, apple-icon, opengraph-image,
+ *    twitter-image.
+ *  - Next.js Pages Router: everything under `pages/` or `src/pages/`.
+ *  - `middleware`, `proxy` (its Next 16 name), `instrumentation` and
+ *    `instrumentation-client`, at the root or in `src/`.
+ *  - Any `*.config.*` file: next, vitest, tailwind, postcss, eslint, drizzle
+ *    and the rest are all read by their tool, never imported.
+ */
+export function isConventionEntry(rawPath: string): boolean {
+  const path = rawPath.replace(/^\.?\//, "");
+  if (ENTRY_FILES.has(path)) return true;
+  const ext = "\\.(?:m|c)?[tj]sx?$";
+  const segment = new RegExp(
+    `^(?:src/)?app/(?:.*/)?(?:page|layout|template|loading|error|global-error|not-found|forbidden|unauthorized|default|route|sitemap|robots|manifest|icon|apple-icon|opengraph-image|twitter-image)${ext}`,
+  );
+  if (segment.test(path)) return true;
+  if (new RegExp(`^(?:src/)?pages/.+${ext}`).test(path)) return true;
+  if (new RegExp(`^(?:src/)?(?:middleware|proxy|instrumentation|instrumentation-client)${ext}`).test(path)) return true;
+  if (new RegExp(`(?:^|/)[^/]+\\.config${ext}`).test(path)) return true;
+  return false;
+}
+
 const CODE_EXT_RE = /\.(tsx?|jsx?|mts|mjs)$/;
 const TEST_FILE_RE = /\.(test|spec)\.[tj]sx?$/;
 
@@ -354,7 +395,7 @@ export function findDeadCode(
 
   // ── 2 & 3. Exports nothing imports ─────────────────────────────────────────
   for (const [path, stripped] of Object.entries(code)) {
-    if (ENTRY_FILES.has(path)) continue;
+    if (isConventionEntry(path)) continue;
     if (TEST_FILE_RE.test(path)) continue;
 
     // From the compiler when the graph is whole, from text when it is not.

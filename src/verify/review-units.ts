@@ -1,5 +1,5 @@
 import { aliasBases, buildImportGraph, type ImportGraph } from "./import-graph.js";
-import { findDeadCode } from "./dead-code.js";
+import { findDeadCode, isConventionEntry } from "./dead-code.js";
 import { findFrameworkGaps, type FrameworkKind } from "./framework-rules.js";
 import { findPaymentGaps, type PaymentKind } from "./payment-rules.js";
 
@@ -376,7 +376,9 @@ export function prePass(
   for (const [path] of Object.entries(g.importedBy)) {
     if (!CODE_EXT_RE.test(path)) continue;
     if (TEST_FILE_RE.test(path)) continue;
-    if (ENTRY_FILES.has(path)) continue;
+    // A file the framework loads by convention (Next.js app/page.tsx,
+    // layout.tsx, route.ts, a *.config file) has no importer by design.
+    if (ENTRY_FILES.has(path) || isConventionEntry(path)) continue;
     if ((g.importedBy[path] ?? []).length > 0) continue;
     out.push({
       path,

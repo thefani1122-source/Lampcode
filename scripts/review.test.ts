@@ -300,6 +300,23 @@ check(
   prePass(ORPHANED).filter((f) => f.kind === "orphan-file" && f.path === "src/App.tsx"),
   [],
 );
+// Next.js loads app/page.tsx, layout.tsx and route.ts by convention, so on the
+// default framework none of them is ever imported. Found 2026-12-23, beside
+// the same gap in dead-code.ts that deleted a layout's metadata.
+{
+  const NEXT = {
+    "app/layout.tsx": `export const metadata = { title: "x" }\nexport default function L({ children }: { children: React.ReactNode }) { return <html><body>{children}</body></html> }`,
+    "app/page.tsx": `export default function Page() { return <main /> }`,
+    "app/api/items/route.ts": `export async function GET() { return Response.json([]) }`,
+    "next.config.ts": `export default {}`,
+    "components/stray.tsx": `export default function Stray() { return <p /> }`,
+  };
+  check(
+    "Next.js convention files are never called orphans, and a real orphan still is",
+    prePass(NEXT).filter((f) => f.kind === "orphan-file").map((f) => f.path).sort(),
+    ["components/stray.tsx"],
+  );
+}
 check(
   "an imported file is not an orphan",
   prePass(ORPHANED).filter((f) => f.path === "src/components/ShiftForm.tsx" && f.kind === "orphan-file"),

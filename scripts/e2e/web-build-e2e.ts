@@ -152,6 +152,10 @@ const FLAKY_TEST = { path: "app/flaky.test.ts", content: "import { describe, it,
 const LEFTOVER_MATH = "export interface Step { by: number }\n" +
   "export function step(n: number, s: Step): number {\n  return n + s.by\n}\n" +
   "\n/** The first version, replaced by step(). */\nexport function oldStep(n: number): number {\n  return n + 1\n}\n";
+const LAYOUT_WITH_METADATA = "import type { Metadata } from 'next'\nimport './globals.css'\nimport { Providers } from './providers'\n\n" +
+  "export const metadata: Metadata = {\n  title: 'Counter',\n  description: 'A counter',\n}\n\n" +
+  "export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {\n" +
+  "  return (\n    <html lang=\"en\">\n      <body>\n        <Providers>{children}</Providers>\n      </body>\n    </html>\n  )\n}\n";
 const LEFTOVERS: Files = [
   ...page(`export default function Page() {
   const [n, setN] = useState(0)
@@ -164,8 +168,12 @@ const LEFTOVERS: Files = [
     </main>
   )
 }
-`, "'use client'\nimport { useState, useEffect } from 'react'\nimport { step } from '../lib/math'\n"),
+`, "'use client'\nimport { useState, useEffect } from 'react'\nimport { cn } from '@/lib/utils'\nimport { step } from '../lib/math'\n").map((f) => ({ ...f, content: f.content.replace('<main className="p-8">', '<main className={cn("p-8")}>') })),
   { path: "lib/math.ts", content: LEFTOVER_MATH },
+  // The real build of 2026-12-23 rewrote the layout like this: it imports the
+  // template's ./providers (on disk, not in the record) and exports the
+  // metadata Next.js reads for <title>. Both were mishandled that day.
+  { path: "app/layout.tsx", content: LAYOUT_WITH_METADATA },
 ];
 const PROMPT = "Build a counter page with a plus button and a minus button.";
 const DONE = "I built the counter page in app/page.tsx with + and - buttons. Done.";
@@ -345,7 +353,7 @@ async function runOne(name: string, redisUrl: string, out: string): Promise<void
   const ms = Date.now() - t0;
   const session = await buildStore().readSession(sessionId);
   const files: Record<string, string> = {};
-  for (const f of ["app/page.tsx", "app/counter.test.ts", "lib/greet.ts", "lib/math.ts"]) {
+  for (const f of ["app/page.tsx", "app/layout.tsx", "app/counter.test.ts", "lib/greet.ts", "lib/math.ts"]) {
     try { files[f] = readFileSync(join(dirs[0] ?? "/nonexistent", f), "utf8"); } catch { /* absent */ }
   }
   writeFileSync(out, JSON.stringify({ ms, outcome: session?.buildOutcome ?? null, sandboxes: dirs.length, files, requests, events }));
@@ -480,6 +488,8 @@ const EXPECT: Record<string, Check[]> = {
   ],
   "dead-code-cut": [
     ["the unused import is gone and the used one stays", (r) => /import \{ useState \} from 'react'/.test(r.files["app/page.tsx"] ?? "")],
+    ["the layout's metadata, which Next.js reads with no import, is left exactly as written", (r) => r.files["app/layout.tsx"] === LAYOUT_WITH_METADATA],
+    ["imports of the template's own files are not reported missing", (r) => !handed(r, "point at a file that does not exist") && !r.events.some((e) => e.a.includes("were never written"))],
     ["the superseded function is gone, with its comment", (r) => !(r.files["lib/math.ts"] ?? "oldStep").includes("oldStep") && !(r.files["lib/math.ts"] ?? "first version").includes("first version")],
     ["a type only its own file reads keeps its body and loses `export`", (r) => (r.files["lib/math.ts"] ?? "").startsWith("interface Step { by: number }\nexport function step(")],
     ["no model was asked to make the cut", (r) => !r.requests.some((q) => q.tools === 0 && /never used in this file|exported but no other file imports it/.test(q.lastUser))],

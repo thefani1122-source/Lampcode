@@ -155,6 +155,14 @@ const f = (path: string, kind: DeadCodeFinding["kind"], symbol: string): DeadCod
   ok("no findings, no change", r.code === src && r.applied.length === 0);
 }
 
+{
+  // The real build of 2026-12-23 lost its <title>: the finder had called this
+  // unreferenced. Even handed such a finding, the cut leaves it.
+  const src = `import type { Metadata } from 'next'\nexport const metadata: Metadata = { title: 'tally.' }\nexport default function L() { return null }\n`;
+  const r = cutDeadCode("app/layout.tsx", src, [f("app/layout.tsx", "unreferenced-export", "metadata")]);
+  ok("an export in a file the framework loads by convention is never cut", r.code === src && r.skipped.length === 1, JSON.stringify(r));
+}
+
 // ── round trip: what the finder reported, the cut removes, and nothing more ─
 {
   const files: Record<string, string> = {

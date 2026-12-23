@@ -189,8 +189,21 @@ export function buildImportGraph(files: Record<string, string>): ImportGraph {
  */
 export function findBrokenImports(
   files: Record<string, string>,
+  /**
+   * Paths that exist on disk although the record does not hold them — the
+   * template's own files. Used ONLY to resolve a specifier, never scanned.
+   *
+   * The real E2B build of 2026-12-23 imported `@/components/ui/dialog` and
+   * `./providers`, both template files the model had read in the loop. The
+   * record holds only what the build wrote, so both read as missing, a paid
+   * dispatch with no tools wrote them from memory, and the template-owned
+   * guard threw the result away. Absent means "nothing beyond the record is
+   * known", which keeps the old behaviour where no sandbox is attached.
+   */
+  alsoPresent?: Iterable<string>,
 ): Array<{ path: string; specifier: string }> {
   const names = new Set(Object.keys(files).map((p) => p.replace(/^\.?\//, "")));
+  for (const p of alsoPresent ?? []) names.add(p.replace(/^\.?\//, ""));
   const out: Array<{ path: string; specifier: string }> = [];
   const seen = new Set<string>();
 

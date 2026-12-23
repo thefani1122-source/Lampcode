@@ -92,6 +92,32 @@ export function readCommand(): string {
 }
 
 /**
+ * The project's code file PATHS on the sandbox, with no contents — for a check
+ * that only needs to know a file exists. `null` when there is no sandbox or
+ * the listing failed, which a caller must read as "unknown", never as "empty".
+ */
+export async function listProjectCodePaths(projectId: string): Promise<Set<string> | null> {
+  try {
+    const r = await runShellCommand(
+      projectId,
+      `find . -type f \\( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' ` +
+        `-o -name '*.mjs' -o -name '*.mts' \\) ${FIND_EXCLUDES} | head -5000`,
+      30_000,
+    );
+    if (!r.ran || r.exitCode !== 0) return null;
+    const out = new Set<string>();
+    for (const line of r.stdout.split("\n")) {
+      const p = line.trim().replace(/^\.\//, "");
+      if (p !== "") out.add(p);
+    }
+    return out;
+  } catch (err) {
+    logger.warn({ projectId, err }, "[analysis] project listing threw");
+    return null;
+  }
+}
+
+/**
  * Split the concatenated read back into a file map.
  *
  * Deliberately tolerant: a file whose own content contains the marker would

@@ -17,6 +17,7 @@ import {
   parseNamedExports,
   stripComments,
   identifierCount,
+  isConventionEntry,
 } from "../src/verify/dead-code.js";
 
 let failures = 0;
@@ -584,6 +585,38 @@ check(
 // regression. Found 2026-12-02 when two of them genuinely broke and the suite
 // still passed. A check that cannot fail is not a check — so this goes last,
 // and the success line below is conditional on it.
+// ── files a framework loads by convention ──────────────────────────────────
+// The real E2B build of 2026-12-23: `export const metadata` in app/layout.tsx
+// was reported unreferenced and the cut deleted it, taking the page's <title>
+// with it. Next.js reads it without any import, so it is not a finding.
+{
+  for (const p of [
+    "app/layout.tsx", "app/page.tsx", "app/(shop)/cart/page.tsx", "app/api/items/route.ts",
+    "src/app/layout.tsx", "app/not-found.tsx", "app/error.tsx", "app/loading.tsx",
+    "app/sitemap.ts", "app/opengraph-image.tsx", "pages/index.tsx", "pages/api/x.ts",
+    "middleware.ts", "src/proxy.ts", "instrumentation.ts", "next.config.ts",
+    "vitest.config.mts", "tailwind.config.js", "src/main.tsx",
+  ]) ok(`${p} is loaded by convention`, isConventionEntry(p));
+  for (const p of [
+    "components/page.tsx", "lib/layout.ts", "app/components/card.tsx", "lib/expenses.ts",
+    "src/pages-helper.ts", "app/page.test.tsx",
+  ]) ok(`${p} is ordinary project code`, !isConventionEntry(p));
+
+  const files = {
+    "app/layout.tsx": `import type { Metadata } from 'next'\nexport const metadata: Metadata = { title: 't' }\nexport default function RootLayout({ children }: { children: React.ReactNode }) { return <html><body>{children}</body></html> }\n`,
+    "app/page.tsx": `import { total } from '../lib/money'\nexport const dynamic = 'force-dynamic'\nexport default function Page() { return <p>{total(1)}</p> }\n`,
+    "app/api/items/route.ts": `export async function GET() { return Response.json([]) }\n`,
+    "lib/money.ts": `export function total(n: number) { return n }\nexport function unusedHelper() { return 0 }\n`,
+  };
+  const found = findDeadCode(files);
+  ok("metadata, dynamic and GET are not reported", !found.some((f) => ["metadata", "dynamic", "GET"].includes(f.symbol)),
+    JSON.stringify(found.map((f) => `${f.kind}:${f.path}:${f.symbol}`)));
+  ok("…while a helper nothing calls still is", found.some((f) => f.symbol === "unusedHelper" && f.kind === "unreferenced-export"));
+  ok("…and an unused import inside a convention file still is", findDeadCode({
+    ...files, "app/layout.tsx": `import type { Metadata } from 'next'\nimport { useState } from 'react'\nexport const metadata: Metadata = { title: 't' }\nexport default function L() { return null }\n`,
+  }).some((f) => f.kind === "unused-import" && f.symbol === "useState"));
+}
+
 if (failures > 0) {
   console.error(`\n${failures} dead-code case(s) failed.`);
   process.exit(1);
