@@ -343,7 +343,10 @@ console.log("\n— the wiring —");
   // to be re-validated against what it wrote. A single freshness pass ahead of
   // it would have left a page verdict obtained before the repair existed.
   ok("the freshness pass is a function, so it can run twice", build.includes("const revalidateStaleGates = async ()"));
-  ok("it runs once where it always did", build.includes("};\n    await revalidateStaleGates();"));
+  // Where it always did: straight after its own definition. The repair guard
+  // (2026-12-23) may run first, and only that — it must see the files before
+  // the verdicts are re-measured, never after.
+  ok("it runs once where it always did", /\};\n    (?:await guardVerifiedTests\(\);\n    )?await revalidateStaleGates\(\);/.test(build));
   ok("and again after the repair", build.lastIndexOf("await revalidateStaleGates();") > build.indexOf("planAuditRepair(completionAudit)"));
 
   // A revert restores the old bytes but the stream already says a write

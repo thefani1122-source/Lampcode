@@ -12292,3 +12292,38 @@ passes `proxy` to `Sandbox.create`/`connect` and restores the dispatcher after.
 Railway has no proxy, so production is unaffected; **a CLI user behind a corporate
 proxy with `--driver e2b` would hit exactly this**, and the gateway honours a
 proxy at all only when `NODE_USE_ENV_PROXY` is set. Noted, not fixed.
+
+## 2026-12-23 — the repair guard: a post-loop repair cannot break a verified suite
+
+The class named at the end of the entry above, closed. `src/build/repair-guard.ts`
+plus about forty lines in `run-fast-build.ts`.
+
+**The rule.** Straight after the tool loop, before the first post-loop repair, the
+build keeps a COPY of the project as the loop left it — but only when the suite
+passed on exactly those files (`checkTests: "pass"` and no write since). Before each
+freshness pass, if any of those files differs now and the suite FAILS, the verified
+versions go back into the sandbox and the suite runs again. The revert is kept only
+if it then passes; otherwise the repairs were not the cause and are restored, since
+they may have fixed the page or the types. Files a repair ADDED are never deleted —
+nothing can attribute them, and a new file cannot change what an existing test
+imports. A kept revert records `tests: pass` after its own `files/written`, so the
+page and the types go stale and are re-measured; it is stored as
+`build_outcome.repairsReverted` and told to the user in one sentence.
+
+**What it costs.** Nothing unless a repair changed a verified file: then one
+`vitest run` in the sandbox, and a second only when the first fails. No model money.
+
+**Proved.** New `e2e:web` scenario `repair-breaks-tests` reproduces the real build:
+the loop writes a module and a passing test plus an unused component, the orphan
+repair answers with the module rewritten from memory (`a - b`). Without the guard:
+`checkTests` fail, two checks red. With it: the module is back byte for byte,
+`repairsReverted: ["lib/math.ts"]`, tests pass. 36/36 across eleven scenarios.
+`pipeline-gates.test.ts` +16 checks; 9 canaries, all red. One older case in
+`audit-repair.test.ts` pinned the exact text after the freshness pass's definition
+and went red on a change that kept its property — rewritten to the property, which
+now names the guard as the only thing allowed between them.
+
+**Not covered.** The guard protects TESTS only. A repair that breaks the page or the
+types on a build whose suite still passes is caught by the freshness pass as a
+failing verdict, not reverted; doing the same for those needs the same snapshot and
+a verdict comparison, and has not been done.
