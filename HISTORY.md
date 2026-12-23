@@ -12409,3 +12409,78 @@ backslash handling).
 **Not proven on a paid build:** that a real journey in a real E2B sandbox is now
 read as run. The driver, the print and the parser are the production ones; the
 browser is not.
+
+## 2026-12-23 — the dead-code cut is made by program, not by a tool-less rewrite
+
+**What the real build showed.** The real E2B build of this morning (`run5.log`,
+line 3234) logged `[build] cut … dead=4 files=1 removed=3 verdict=kept`. The
+cut stage handed three unreferenced type exports in `lib/expenses.ts` to a
+dispatch with **no tools** and asked for "the COMPLETE corrected file". The
+reply opened *"I couldn't run `read_file` in this session, so I can't
+independently confirm project-wide references"* and then returned the whole
+file anyway: three `export` keywords dropped, every other line retyped. That
+is bite 29's shape, and the one the repair guard (entries above) exists to
+catch after the fact: a mechanical edit, paid for as a rewrite, where the
+rewrite is where the risk lives.
+
+**Why a model was the wrong tool.** The findings come from compiler-resolved
+facts (`ts-facts.ts`) and already name the file, the symbol and the kind. So
+the edit is decidable. `src/verify/dead-code-cut.ts` makes it with the
+TypeScript parser, touching only the bytes it names:
+
+- `unused-import` — the binding leaves its import. An import left empty goes
+  in TypeScript; in JavaScript it becomes a bare `import "x"`, because a
+  module's side effects run there and are not ours to remove.
+- `unreferenced-export` — if the file still uses the symbol, only `export`
+  goes. If nothing uses it, the declaration goes with its doc comment. That
+  second case is what this stage is for: an implementation an edit replaced
+  and left behind. A name in an `export { … }` list leaves the list.
+
+**Fails closed, per finding and per file.** Skipped, and named in the log's
+`skipped=` count: a symbol declared more than once (overloads, merged
+declarations, including a merge exported from only one half), one sharing
+its statement with another name, a default export, a name not found, and
+`never-rendered`/`orphan-stylesheet` (never cut, unchanged reasoning).
+Overlapping edits, or a result that does not parse, leave the whole file
+untouched. The type check before and after, and the byte-for-byte revert,
+are unchanged. If the sandbox write fails, the record goes back to the
+snapshot, because verification has stopped and an unchecked deletion must
+not be what gets stored and synced.
+
+**What it costs now.** Nothing. The cut no longer dispatches, so the
+cost-ceiling skip went with the dispatch. `build.ts` makes 14 dispatches,
+not 15.
+
+**Proof.**
+
+- `scripts/dead-code-cut.test.ts`: 30 checks. Each kind, every skip, and a
+  round trip where `findDeadCode` → cut → `findDeadCode` reports nothing and
+  the live code is byte-identical.
+- New `e2e:web` scenario `dead-code-cut`: the loop leaves an unused
+  `useEffect`, a superseded `oldStep()` with its doc comment, and a type
+  only its own file reads. Real log: `dead=3 files=2 removed=3 skipped=0
+  verdict=kept`. Page and types pass, and no request asked a model to cut.
+- Canaries, all red: always-delete (2), no JS bare import (1), no
+  declaration-count skip (1, once the case was ordered so only that guard
+  could stop it — the first ordering was a hole in the test), loop not
+  calling the cut (1 unit, 3 e2e), creating a file (1 in `apply-parsed`,
+  1 in `dead-code`).
+- The parse-check canary does **not** go red. No input reaches that branch:
+  every edit is a whole statement, a modifier or a rebuilt clause, so the
+  result has always parsed. It is kept as the last line of defence, and
+  labelled here as unproven by a case, rather than tested with an input
+  invented to reach it.
+
+**Four existing cases pinned the old dispatch's text**, not its properties:
+
+- `dead-code.test`: `allFiles[p] !== undefined` and `MAX_BUILD_COST_USD`.
+- `apply-parsed`: the site comment.
+- `repair-context`: "all four repair prompts".
+- `mcp-discovery`: a floor of 15 dispatches.
+
+All five checks across those four suites were rewritten to the property: the
+cut edits only files the record holds, pays no model, creates nothing, and
+three prompts still show files. The `dead=23 touched=0` reading of
+2026-10-18 is kept where it was written, as the doctrine asks. Its comment
+was reworded, because `apply-parsed`'s guard reads comments as code
+(bite 27).
