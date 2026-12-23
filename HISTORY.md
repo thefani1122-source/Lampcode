@@ -12231,3 +12231,64 @@ command lines, so the pattern "next" matches nothing: a live `next dev` reads as
 DEAD and a restart hits EADDRINUSE. Reachable only when a template runs on the local
 driver, which no shipped surface does today. And nothing here proves a REAL E2B
 sandbox behaves like the fake one — the fake is the local driver with E2B's name.
+
+## 2026-12-23 — the first real E2B build of the web loop, and two defects it found
+
+One build, on the owner's request, to confirm the four gate fixes above against
+the real thing: `runFastBuild` from a scratch harness in a cloud container, real
+`lampcode-nextjs-ubuntu24` sandbox on E2B 2.68.0, real model (`gpt-6-sol`,
+`/v1/responses`, effort `medium`), local build store, no credits ledger. Prompt:
+an in-memory expense tracker (add, list, total, delete).
+
+**Measured.** 592 s, 22 rounds, **$0.652** model cost (`build_outcome.costUsd`),
+one sandbox created and killed at the end. Prompt cache **86.6%** of 800,823 input
+tokens over 4 compactions. `checkPage` pass, `checkTypes` pass — the type check ran
+INSIDE the loop at the done-gate, as built that morning — completion audit 7/7
+`proven`. This is also the first sandbox ever created on e2b 2.68.0 (bite 13's
+"not yet proven"), and the first build reading taken on `/v1/responses` with
+reasoning on.
+
+**And `checkTests` FAIL, 1 of 14, for a reason that was ours.** Inside the loop
+the model ran the suite and it passed 14/14; the done-gate ran it again: pass.
+Then the post-loop deterministic repairs ran:
+
+1. **`@/` was read as `src/` only.** Next.js maps `@/*` to the ROOT (bite 21);
+   `import-graph.ts`'s `resolveSpecifier`, `review-units.ts` and the orphan check
+   in `manifest-generator.ts` all hard-coded `src/`. So `@/lib/expenses` was
+   "broken" while `tsc` passed, every export used through `@/` was an "orphan"
+   (the orphan regex did not even see `@/` imports), and the tool-less repairs
+   rewrote `lib/expenses.ts` and its test from memory — one replied *"I couldn't
+   run read_file in this session"*. The rewrite broke an assertion that had
+   passed. The compiler layer (`ts-project.ts` DEFAULT_PATHS) had always tried
+   both. **Fixed:** one resolver, `src/` then the root (`aliasBases`), used by all
+   three; the orphan regex now sees `@/`.
+2. **`edit_file` never re-opened the page.** The model fixed the failing page
+   with `edit_file`, as the prompt prefers for a small change; only `write_files`
+   ran the after-write sweep, so the stale FAIL drew both nudges, and the model
+   then rewrote the whole file with `write_files` purely to be looked at.
+   **Fixed:** the sweep is `sweepAfterWrite`, shared by both tools.
+
+Both reproduced first in `npm run e2e:web` (new scenarios `alias-root` and
+`crash-edit-fix`: three checks red on the old code, 32/32 green after) and pinned
+in `pipeline-gates.test.ts` (9 new checks, 7 canaries all red).
+
+**Not fixed, and the bigger lesson.** The post-loop repairs dispatch with NO tools
+and return whole files, after the loop has already VERIFIED the project. Here a
+false positive in a free check turned a verified build into a failing one, and
+nothing measured the damage before keeping it. The alias fix removes this cause;
+the class remains — a post-loop repair should not be kept if the suite that
+passed before it fails after it.
+
+**An environment quirk, not a production bug.** This container reaches the
+internet only through a proxy that injects the keys. Node honours it with
+`NODE_USE_ENV_PROXY=1`, but e2b 2.68's Node path uses its OWN `undici` (8.14.1)
+`Agent`, which ignores `HTTPS_PROXY` (`ENOTFOUND api.e2b.app`) — and merely
+LOADING undici 8 replaces the process's global dispatcher
+(`Symbol.for('undici.globalDispatcher.2')`), so the model's next request also
+bypassed the proxy: HTTP 401 from Azure on the first tool-carrying dispatch.
+Isolated with three probes (root undici 7 import: 200; e2b's undici 8 import:
+401; `setGlobalDispatcher(new EnvHttpProxyAgent())` afterwards: 200). The harness
+passes `proxy` to `Sandbox.create`/`connect` and restores the dispatcher after.
+Railway has no proxy, so production is unaffected; **a CLI user behind a corporate
+proxy with `--driver e2b` would hit exactly this**, and the gateway honours a
+proxy at all only when `NODE_USE_ENV_PROXY` is set. Noted, not fixed.

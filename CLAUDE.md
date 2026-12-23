@@ -357,7 +357,9 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
   measured reasoning BESIDE tools at all. Production is **`medium` since 2026-12-14**, set on
   the owner's instruction with the extra cost accepted, now that `/v1/responses` carries
   reasoning and tools together. What replaces the old "leave it" is a reading from a build on
-  the new transport, and **that reading has not been taken yet**.
+  the new transport. **The first one, 2026-12-23** (one expense-tracker build on
+  `gpt-6-sol`, E2B, effort `medium`): 22 rounds, $0.65 of model cost, 87% of input served
+  from cache. One build is a reading, not a verdict; HISTORY has it.
 
 ## Current state
 
@@ -523,9 +525,10 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     hosts already install Node 22 (`FROM node:22-slim`, `NODE_VERSION: "22"`), so only the
     declarations were out of step. Seven sites, two of them cross-guarded by cases:
     `package.json` engines, `NODE_FLOOR`, `bin.ts`'s inlined `[22, 19, 0]`, both `ci.yml` jobs,
-    `mcp-ci.yml`, and the two host comments. **Not yet proven: no sandbox has been created
-    against the real E2B API on 2.68.0** — the type checker covers the surface, a live build
-    covers the rest.
+    `mcp-ci.yml`, and the two host comments. **Proven 2026-12-23: a real build created,
+    drove and killed a sandbox on 2.68.0.** Its Node path brings its own `undici` 8, which
+    ignores `HTTPS_PROXY` and replaces the process's global dispatcher when loaded — harmless
+    on Railway, which has no proxy, and a known gap for a CLI user behind one (HISTORY).
 
     The original reason still holds underneath, which is why the floor can never go back below
     20.19.0: `e2b` is CommonJS and
@@ -1801,7 +1804,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 8,489 cases across 184 suites, costs nothing, needs no credentials
+npm test             # 8,498 cases across 184 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json
