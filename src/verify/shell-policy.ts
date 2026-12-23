@@ -274,10 +274,61 @@ const SANDBOX_SAFE = [
  * be walked straight past.
  */
 export function shellSegments(command: string): string[] {
-  return normaliseRedirects(command)
-    .split(/\n|;|&&|\|\||\||&/)
+  const normalised = normaliseRedirects(command);
+  return (splitOutsideQuotes(normalised) ?? normalised.split(/\n|;|&&|\|\||\||&/))
     .map((part) => part.trim())
     .filter((part) => part.length > 0);
+}
+
+/**
+ * Split on `;`, `&&`, `||`, `|`, `&` and newlines that the SHELL would act on —
+ * not on the same characters inside quotes or after a backslash, which bash
+ * treats as data.
+ *
+ * Measured on the real E2B build of 2026-12-23: the model checked its page with
+ * `curl -s localhost:3000/ | grep -o 'Make sense\|Recent expenses' | head`,
+ * and the old split cut the grep pattern in two at the quoted `\|`. The second
+ * half was unrecognised, so a read-only loopback check went to the approval
+ * tier — which on a build nobody is watching is a refusal — and the model lost
+ * a round to it. Alternation in a grep pattern is how models search output.
+ *
+ * Nothing in quotes can run: `$(…)` and backticks, the only ways text inside
+ * double quotes executes, are refused for the whole command before any of this
+ * (`hasSubstitution`, which does not care about quotes). An UNBALANCED quote
+ * returns null and the caller falls back to splitting everywhere, the stricter
+ * reading, rather than guessing where bash would have stopped.
+ */
+function splitOutsideQuotes(command: string): string[] | null {
+  const parts: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]!;
+    if (quote === "'") {
+      current += c;
+      if (c === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      current += c;
+      if (c === "\\" && i + 1 < command.length) { current += command[++i]; continue; }
+      if (c === '"') quote = null;
+      continue;
+    }
+    if (c === "\\" && i + 1 < command.length) { current += c + command[++i]; continue; }
+    if (c === "'" || c === '"') { quote = c; current += c; continue; }
+    if (c === "\n" || c === ";") { parts.push(current); current = ""; continue; }
+    if (c === "&" || c === "|") {
+      if (command[i + 1] === c) i++;
+      parts.push(current);
+      current = "";
+      continue;
+    }
+    current += c;
+  }
+  if (quote !== null) return null;
+  parts.push(current);
+  return parts;
 }
 
 /**

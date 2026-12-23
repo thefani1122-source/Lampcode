@@ -133,6 +133,23 @@ console.log("\n— redirections —");
 ok("`2>&1` does not split a command in two", shellSegments("npm test 2>&1").length === 1);
 ok("nor do `>&2`, `<&0` or `>&-`", shellSegments("node x.js 1>&2 <&0 >&-").length === 1);
 ok("a lone `&` still splits: a background job is two commands", shellSegments("sleep 5 & ls").length === 2);
+
+// Quotes and backslashes are data to bash, so they are data here. Measured on
+// the real E2B build of 2026-12-23: a loopback read with `grep -o 'a\|b'` was
+// cut in two at the quoted pipe and sent to approval.
+ok("a pipe inside single quotes does not split", shellSegments("grep -o 'a\\|b' x").length === 1);
+ok("nor `;` or `&&` inside quotes", shellSegments(`grep 'a;b' x`).length === 1 && shellSegments(`echo "a && b"`).length === 1);
+ok("nor a backslash-escaped pipe outside quotes", shellSegments("grep a\\|b file").length === 1);
+ok("an escaped quote inside double quotes does not end them", shellSegments(`printf "a\\"; b"`).length === 1);
+ok("the real build's page check is a read",
+   classifyShellCommand(`curl -s -o /dev/null -w '%{http_code}' http://localhost:3000/ && curl -s http://localhost:3000/ | grep -o 'Make sense of every spend\\|Neighborhood groceries\\|Recent expenses' | head -10`).tier === "read");
+// The direction that matters: nothing becomes looser.
+ok("a secret read after a quoted pipe is still refused", classifyShellCommand(`grep 'a|b' x | cat .env`).tier === "refused");
+ok("a secret read in quotes after a real pipe is still refused", classifyShellCommand(`ls "a" | cat '.env'`).tier === "refused");
+ok("an UNBALANCED quote falls back to splitting everywhere",
+   shellSegments("ls 'open ; cat .env").length === 2 && classifyShellCommand("ls 'open ; cat .env").tier === "refused");
+ok("substitution inside double quotes is still refused", classifyShellCommand(`echo "$(cat .env)"`).tier === "refused");
+ok("piping into a shell still asks", classifyShellCommand(`grep 'x' file | sh`).tier === "approval");
 expectTier("sandbox", "npm test 2>&1");
 expectTier("sandbox", "npm test > /dev/null 2>&1");
 expectTier("read", "ls -a; ls node_modules/left-pad 2>&1");
