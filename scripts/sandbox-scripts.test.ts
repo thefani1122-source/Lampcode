@@ -30,6 +30,11 @@ import { INTERACTION_SCRIPT } from "../src/verify/interactions.js";
 import { AUTHZ_PROBE_SCRIPT } from "../src/verify/authz-probe.js";
 import { INPUT_FUZZ_SCRIPT } from "../src/verify/input-fuzz.js";
 import { ARCHIVE_EXTRACT_SCRIPT } from "../src/ingest/clone.js";
+import { parseJourneyReport } from "../src/verify/journey.js";
+import { parseRenderReport } from "../src/verify/render.js";
+import { STORAGE_SCRIPT } from "../src/verify/storage-script.js";
+import { parseStorageSnapshot } from "../src/verify/storage.js";
+import { mkdirSync } from "node:fs";
 
 let failures = 0;
 function ok(name: string, condition: boolean, detail = ""): void {
@@ -114,6 +119,120 @@ try {
     ok(`${name} hands the traffic out somewhere`,
        /out\.exchanges = __lcExchanges|exchanges: __lcExchanges|"TRAFFIC:" \+ JSON\.stringify\(__lcExchanges\)/.test(source),
        "recorded and never reported is the same as not recorded");
+  }
+
+  // ── the reports READ BACK, by the parsers that read them in production ──
+  // Parsing a script proves it is a program; it does not prove what it prints
+  // can be read. JOURNEY_SCRIPT passed every case above for its whole life
+  // while ending each report in a literal backslash-n — String.raw turned the
+  // two-character escape into two characters — so parseJourneyReport refused
+  // every report it was ever given and every journey on every build read "not
+  // JSON". Found on the real E2B build of 2026-12-23.
+  //
+  // So each driver is RUN here, by node, against a stand-in `playwright`
+  // module written into a temp folder (playwright is not a dependency of this
+  // repo, and these must not need a browser). Two stand-ins: one whose launch
+  // throws, for the error path, and one that serves a page of known text, for
+  // the path that walks the steps. Both paths end in the same print.
+  const PAGE_TEXT = "Expense tracker. Total 12.50";
+  const FAKE_FAIL = `export const chromium = { launch: async () => { throw new Error("fake playwright: no browser here") } }\n`;
+  const FAKE_OK = `
+const TEXT = ${JSON.stringify(PAGE_TEXT)}
+function loc(text) {
+  const l = {
+    first: () => l, or: () => l,
+    count: async () => (text && TEXT.includes(text) ? 1 : 0),
+    click: async () => {}, fill: async () => {},
+    waitFor: async () => { if (text && !TEXT.includes(text)) throw new Error("not there: " + text) },
+  }
+  return l
+}
+function page() {
+  let at = "about:blank"
+  return {
+    setDefaultTimeout() {}, on() {},
+    goto: async (url) => { at = url; return { ok: () => true, status: () => 200 } },
+    waitForTimeout: async () => {},
+    url: () => at,
+    getByText: (t) => loc(t), getByLabel: (t) => loc(t), getByPlaceholder: (t) => loc(t), locator: () => loc(""),
+    keyboard: { press: async () => {} },
+    evaluate: async () => ({ local: [], session: [], indexedDb: ["fake-db"], ran: true }),
+  }
+}
+export const chromium = {
+  launch: async () => ({
+    newContext: async () => ({ newPage: async () => page() }),
+    newPage: async () => page(),
+    close: async () => {},
+  }),
+}
+`;
+  function stage(kind: "fail" | "ok"): string {
+    const root = join(dir, `run-${kind}`);
+    const pkg = join(root, "node_modules", "playwright");
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "playwright", type: "module", exports: "./index.mjs" }));
+    writeFileSync(join(pkg, "index.mjs"), kind === "fail" ? FAKE_FAIL : FAKE_OK);
+    return root;
+  }
+  function runScript(root: string, name: string, source: string, input: unknown): string {
+    const file = join(root, `${name}.mjs`);
+    const inputFile = join(root, `${name}-input.json`);
+    writeFileSync(file, source);
+    writeFileSync(inputFile, JSON.stringify(input));
+    try {
+      return execFileSync(process.execPath, [file, inputFile], { stdio: "pipe", timeout: 30_000, cwd: root }).toString();
+    } catch (err) {
+      const e = err as { stdout?: Buffer; stderr?: Buffer };
+      return `${e.stdout?.toString() ?? ""}\n[exited abnormally] ${e.stderr?.toString().slice(0, 300) ?? String(err)}`;
+    }
+  }
+  const failRoot = stage("fail");
+  const okRoot = stage("ok");
+  // A port nothing listens on, so the render preflight fails fast and honestly.
+  const deadBase = "http://127.0.0.1:9";
+
+  {
+    const out = runScript(okRoot, "journey", JOURNEY_SCRIPT, {
+      base: "http://localhost:3000",
+      steps: [
+        { do: "goto", route: "/" },
+        { do: "expect", text: "Expense tracker" },
+        { do: "expect", text: "Not on this page" },
+        { do: "expect", text: "Total" },
+      ],
+    });
+    ok("JOURNEY_SCRIPT ends its report with a real newline, not a backslash and an n",
+       out.endsWith("\n") && !out.trimEnd().endsWith("\\n"), JSON.stringify(out.slice(-40)));
+    const report = parseJourneyReport(out);
+    ok("a journey that walked its steps is READ as having run", report.ran === true,
+       report.reason ?? JSON.stringify(out.slice(-200)));
+    ok("…with the steps it walked, stopping at the first that failed",
+       report.steps.length === 3 && report.steps[0]?.ok === true && report.steps[1]?.ok === true && report.steps[2]?.ok === false,
+       JSON.stringify(report.steps));
+    ok("…and says it did not complete, out of the four it was given",
+       report.completed === false && report.totalSteps === 4, `completed=${report.completed} total=${report.totalSteps}`);
+    ok("…and where it ended", report.finalUrl === "http://localhost:3000/", report.finalUrl);
+  }
+  {
+    const out = runScript(failRoot, "journey", JOURNEY_SCRIPT, { base: deadBase, steps: [{ do: "goto", route: "/" }] });
+    const report = parseJourneyReport(out);
+    ok("a journey whose browser would not start reports THAT cause, not a parse failure",
+       report.ran === false && (report.reason ?? "").includes("fake playwright: no browser here"),
+       report.reason ?? "");
+  }
+  {
+    const out = runScript(failRoot, "render", RENDER_SCRIPT, { base: deadBase, routes: ["/"] });
+    const report = parseRenderReport(out);
+    ok("RENDER_SCRIPT's report is read back on the error path, with its cause",
+       report !== null && (report.fatal ?? "").includes("fake playwright: no browser here"),
+       report ? String(report.fatal) : JSON.stringify(out.slice(-200)));
+  }
+  {
+    const out = runScript(okRoot, "storage", STORAGE_SCRIPT, { base: "http://localhost:3000", route: "/" });
+    const snap = parseStorageSnapshot(out.trim().split(/\r?\n/).at(-1) ?? "");
+    ok("STORAGE_SCRIPT's snapshot is read back as one that ran",
+       snap.ran === true && snap.indexedDb.includes("fake-db"), JSON.stringify(out.slice(-200)));
   }
 
   // ── the Python the sandbox runs ─────────────────────────────────────────

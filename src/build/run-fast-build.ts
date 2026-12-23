@@ -2548,22 +2548,22 @@ export async function runFastBuild(
               : "No application database was requested; do not add one.";
 
           const retryDescription = isNextJsRetry
-            ? `FULLSTACK BUILD: Next.js App Router. Repair only the missing Next.js files listed below.\\n` +
-              `App description: ${prompt}\\n` +
-              `Runtime: Next.js App Router on Ubuntu, one Node process on port 3000.\\n` +
-              `Database: ${dbLabel}\\n` +
-              `Missing files:\\n` + missing.map((f) => `- ${f}`).join("\\n") + "\\n\\n" +
+            ? `FULLSTACK BUILD: Next.js App Router. Repair only the missing Next.js files listed below.\n` +
+              `App description: ${prompt}\n` +
+              `Runtime: Next.js App Router on Ubuntu, one Node process on port 3000.\n` +
+              `Database: ${dbLabel}\n` +
+              `Missing files:\n` + missing.map((f) => `- ${f}`).join("\n") + "\n\n" +
               "Use Next.js App Router conventions only. Do not generate Vite entry points, src/App.tsx, src/index.tsx, a Hono server, or a Vite proxy."
-            : `The following backend/db files were empty or missing from the first build pass and must be generated now:\\n` +
-              missing.map((f) => `- ${f}`).join("\\n") + "\\n\\n" +
-              `App description: ${prompt}\\n` +
-              `Backend framework: Hono.js on Node.js, port 3001\\n` +
-              `Database: ${dbLabel}\\n\\n` +
-              `Per-file requirements:\\n` +
-              (missing.includes("src/db/types.ts") ? "- src/db/types.ts: TypeScript interfaces for every DB table/collection.\\n" : "") +
-              (missing.includes("src/db/schema.sql") ? "- src/db/schema.sql: CREATE TABLE statements + RLS policies for every table.\\n" : "") +
-              (missing.includes("src/server/index.ts") ? "- src/server/index.ts: Hono entry point with CORS, mounts api router on /api, serves on port 3001.\\n" : "") +
-              (missing.includes("src/server/routes/api.ts") ? "- src/server/routes/api.ts: ALL API routes the frontend needs — Zod validation, try/catch on every route.\\n" : "");
+            : `The following backend/db files were empty or missing from the first build pass and must be generated now:\n` +
+              missing.map((f) => `- ${f}`).join("\n") + "\n\n" +
+              `App description: ${prompt}\n` +
+              `Backend framework: Hono.js on Node.js, port 3001\n` +
+              `Database: ${dbLabel}\n\n` +
+              `Per-file requirements:\n` +
+              (missing.includes("src/db/types.ts") ? "- src/db/types.ts: TypeScript interfaces for every DB table/collection.\n" : "") +
+              (missing.includes("src/db/schema.sql") ? "- src/db/schema.sql: CREATE TABLE statements + RLS policies for every table.\n" : "") +
+              (missing.includes("src/server/index.ts") ? "- src/server/index.ts: Hono entry point with CORS, mounts api router on /api, serves on port 3001.\n" : "") +
+              (missing.includes("src/server/routes/api.ts") ? "- src/server/routes/api.ts: ALL API routes the frontend needs — Zod validation, try/catch on every route.\n" : "");
 
           if (cumulativeCostUsd >= MAX_BUILD_COST_USD) {
             logger.warn(

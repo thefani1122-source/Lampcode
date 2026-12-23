@@ -352,7 +352,14 @@ function print(ran, reason, completed = false) {
     // Whatever has resolved by now. The success path drains first; an error
     // path may carry less, which is honest rather than wrong.
     exchanges: __lcExchanges,
-  }) + "\\n");
+  // ONE escape, not two. This file is String.raw, so what is written here is
+  // what node reads: "\n" is a newline, and the "\\n" that stood here until
+  // 2026-12-23 reached the script as a backslash and an n. Every report then
+  // ended in those two characters, JSON.parse refused the line, and every
+  // journey on every build read "not JSON" — the real E2B build of that day
+  // is where it showed. sandbox-scripts.test.ts now runs this script and reads
+  // its report back with the real parser.
+  }) + "\n");
 }
 // A hung browser must not hold the build. Whatever was completed is still
 // reported — a killed command with no output proves nothing.
