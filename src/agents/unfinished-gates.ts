@@ -198,6 +198,10 @@ export function gateNudgeMessage(
    *  SERVER's run objects to. On build 9275a67b it ran one test file, read a
    *  pass, and was right about that file while the project-wide run failed. */
   testFailure?: TestFailureSummary | undefined,
+  /** The type errors themselves, from the project-wide `tsc --noEmit` the loop
+   *  ran at this break (typeErrorLines). Quoted for the reason the page and
+   *  test details are: "the type check FAILED" is a scold. */
+  typeErrors?: string | undefined,
 ): string | null {
   if (gates.length === 0 && !deterministic) return null;
 
@@ -233,6 +237,15 @@ export function gateNudgeMessage(
   const detail = pageFailure ? pageFailureLine(pageFailure) : "";
   if (detail && gates.some((g) => g.gate === "page" && g.state === "failing")) {
     lines.push("", `Page failure detail: ${detail.slice(0, NUDGE_FAILURE_CHARS)}`);
+  }
+
+  if (typeErrors && gates.some((g) => g.gate === "types" && g.state === "failing")) {
+    lines.push(
+      "",
+      "Type errors, from a project-wide `tsc --noEmit` this build ran (the dev server does not " +
+        "type-check, so the page can render while these stand):",
+      typeErrors.slice(0, NUDGE_FAILURE_CHARS),
+    );
   }
 
   // The failing tests themselves. Bounded by the same constant as the page
@@ -436,4 +449,17 @@ export function deterministicObjection(
   const detail =
     count > shown ? `${quoted}\n- and ${count - shown} more of the same kinds.` : quoted;
   return { count, detail };
+}
+
+/** How many type errors a nudge quotes; the rest are counted, never dropped silently. */
+export const TYPE_ERROR_LINES = 12;
+
+/**
+ * The type errors as the nudge quotes them: `file: TSxxxx: message (line n)`,
+ * one per line, at most TYPE_ERROR_LINES, then a line saying how many more.
+ */
+export function typeErrorLines(issues: ReadonlyArray<{ source: string; message: string }>): string {
+  const shown = issues.slice(0, TYPE_ERROR_LINES).map((i) => `- ${i.source}: ${i.message}`);
+  if (issues.length > shown.length) shown.push(`- and ${issues.length - shown.length} more.`);
+  return shown.join("\n");
 }

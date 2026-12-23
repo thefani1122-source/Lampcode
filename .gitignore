@@ -32,3 +32,7 @@ desktop/release/
 # source. gate5.log and gate6.log were committed by an `git add -A` and are
 # removed here; the numbers from them live in the commit messages and HISTORY.
 *.log
+
+# The build loop's scratch copy (src/server/workspace-base.ts) when cwd is writable.
+# A run from a checkout once committed 208 of these by accident.
+/workspace/

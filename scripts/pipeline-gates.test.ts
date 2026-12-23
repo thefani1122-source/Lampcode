@@ -1,0 +1,109 @@
+/**
+ * Four defects in the web build loop's gates, found on 2026-12-23 by running
+ * runFastBuild for free against a real Next.js template, a fake E2B driver and
+ * a scripted model (`npm run e2e:web`). Run by `npm test`.
+ *
+ *  1. A page that CRASHES answers HTTP 500, and readiness read `status < 500`,
+ *     so a running dev server looked absent: ~90 s per write, two pointless
+ *     restarts, a second (billed) sandbox, and a final "not checked" in place
+ *     of the crash.                                     → devServerAnswered
+ *  2. tsc's failures with no `file(line,col)` — TS18003, an unreadable
+ *     tsconfig, exit 127 — read as a PASS.              → typeCheckVerdict
+ *  3. A page with a type error renders, the model was told "no errors" and
+ *     ended its turn; types were only checked after the loop, where the repair
+ *     has no tools.                                     → runProjectTypeCheck
+ *  4. After a failing sweep the fix did not re-open the page for two more
+ *     writes, so the done-gate objected twice, at model cost, to a crash that
+ *     was already gone.                                 → autoCheckReason
+ */
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { devServerAnswered, typeCheckVerdict } from "../src/preview/e2b-service.js";
+import { autoCheckReason } from "../src/verify/auto-check.js";
+import { gateNudgeMessage, typeErrorLines, TYPE_ERROR_LINES, unfinishedGates } from "../src/agents/unfinished-gates.js";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+let failures = 0;
+function ok(name: string, value: boolean, detail = ""): void {
+  if (value) console.log(`✔ ${name}`);
+  else {
+    failures += 1;
+    console.log(`✘ ${name}${detail ? `\n    ${detail}` : ""}`);
+  }
+}
+const strip = (src: string): string =>
+  src.split("\n").filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l)).join("\n");
+const read = (rel: string): string => readFileSync(join(ROOT, rel), "utf8");
+
+// ---------------------------------------------------------------- 1. readiness
+console.log("\n1. a dev server that answers 500 is UP — the app failed, not the server");
+ok("500 (a component threw) counts as the server answering", devServerAnswered(500));
+ok("200, 404 and 307 count too", devServerAnswered(200) && devServerAnswered(404) && devServerAnswered(307));
+ok("502 (E2B's edge: nothing listening on that port) does not", !devServerAnswered(502));
+ok("nor 503 or 504", !devServerAnswered(503) && !devServerAnswered(504));
+const service = strip(read("src/preview/e2b-service.ts"));
+ok("the sandbox service rejects a status with `< 500` nowhere any more", !/status\s*<\s*500/.test(service));
+ok("waitForServerReady asks devServerAnswered", /async function waitForServerReady[\s\S]{0,1200}if \(devServerAnswered\(res\.status\)\) return true;/.test(service));
+ok("and so does ensureDevServer's probe", /serverUp = devServerAnswered\(res\.status\);/.test(service));
+
+// ---------------------------------------------------------------- 2. tsc verdict
+console.log("\n2. the type check reads tsc's exit code, not only its located errors");
+const located = [{ source: "app/page.tsx", message: "TS2322: Type 'string' is not assignable to type 'number'. (line 5)" }];
+ok("located errors fail", typeCheckVerdict(2, "", located).ok === false);
+ok("exit 0 with nothing to report passes", typeCheckVerdict(0, "", []).ok === true && typeCheckVerdict(0, "", []).unavailable !== true);
+const ts18003 = typeCheckVerdict(2, "error TS18003: No inputs were found in config file '/x/tsconfig.json'.\n", []);
+ok("TS18003 with no location FAILS — it used to read as a pass", ts18003.ok === false, JSON.stringify(ts18003));
+ok("and names what tsc said", ts18003.issues[0]?.source === "tsc" && /TS18003/.test(ts18003.issues[0]?.message ?? ""));
+const missing = typeCheckVerdict(127, "bash: line 1: tsc: command not found", []);
+ok("exit 127 is UNAVAILABLE (tsc not installed), never a pass", missing.unavailable === true && /not installed/.test(missing.reason ?? ""), JSON.stringify(missing));
+const usage = typeCheckVerdict(1, "Version 5.9.3\ntsc: The TypeScript Compiler\nCOMMON COMMANDS", []);
+ok("a non-zero exit with no error line is unavailable, and quotes what it said", usage.unavailable === true && /exited 1/.test(usage.reason ?? "") && /TypeScript Compiler/.test(usage.reason ?? ""));
+// Behaviourally, against the real compiler: a project tsc refuses to check.
+const dir = mkdtempSync(join(tmpdir(), "lampcode-tsc-"));
+writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true }, include: ["src/**/*"] }));
+const tscBin = join(ROOT, "node_modules", ".bin", "tsc");
+const real = spawnSync(tscBin, ["--noEmit", "--pretty", "false"], { cwd: dir, encoding: "utf8" });
+ok("the real tsc exits non-zero on that project", (real.status ?? 0) !== 0, `exit ${real.status}`);
+ok("and its real output is read as a FAILURE, not a pass", typeCheckVerdict(real.status ?? 1, real.stdout + real.stderr, []).ok === false,
+  JSON.stringify(typeCheckVerdict(real.status ?? 1, real.stdout + real.stderr, [])));
+ok("runTypeCheck decides through typeCheckVerdict, with the exit code", /return typeCheckVerdict\(exitCode, stdout, issues\);/.test(service) && /exitCode = err\.exitCode;/.test(service));
+
+// ---------------------------------------------------------------- 3. types at the break
+console.log("\n3. the model is told about type errors while it still has tools");
+const nudge = gateNudgeMessage(
+  unfinishedGates({ checkTypes: "fail" }, { pageApplies: true, wrote: true }),
+  undefined, 1, null, undefined, typeErrorLines(located),
+) ?? "";
+ok("a failing type check's nudge quotes the error, its file and its line", nudge.includes("app/page.tsx: TS2322") && nudge.includes("(line 5)"), nudge.slice(0, 400));
+ok("and says why the page rendered anyway", /dev server does not type-check/.test(nudge));
+const noTypeGate = gateNudgeMessage(
+  unfinishedGates({ checkPage: "fail" }, { pageApplies: true, wrote: true }),
+  undefined, 1, null, undefined, typeErrorLines(located),
+) ?? "";
+ok("the type errors are quoted only when the TYPE gate is the one failing", !noTypeGate.includes("TS2322"));
+const many = typeErrorLines(Array.from({ length: TYPE_ERROR_LINES + 5 }, (_, i) => ({ source: `f${i}.ts`, message: `TS1: e${i}` })));
+ok(`at most ${TYPE_ERROR_LINES} are quoted, and the rest are COUNTED, not dropped`, many.split("\n").length === TYPE_ERROR_LINES + 1 && many.endsWith("and 5 more."));
+const dispatcher = strip(read("src/agents/dispatcher.ts"));
+const callAt = dispatcher.indexOf("options.runProjectTypeCheck()");
+const objectionsAt = dispatcher.indexOf("const objections = unfinishedGates(gateResults");
+ok("the tool loop runs the project's type check at the break", callAt !== -1);
+ok("BEFORE the objections are computed, so a failure is one", objectionsAt !== -1 && callAt < objectionsAt);
+ok("an unavailable check records nothing", /if \(types && types\.unavailable !== true\)/.test(dispatcher));
+ok("a stale FAIL is re-measured rather than objected to again", /gateResults\.checkTypes === "fail" && \(gateResults\.writesAfterCheckTypes \?\? 0\) > 0/.test(dispatcher));
+ok("and the errors reach the nudge", /gateResults\.testFailure,\s*typesAtBreak\.errors,\s*\)/.test(dispatcher));
+ok("the web build loop supplies the check", /runProjectTypeCheck: \(\) => runTypeCheck\(projectId\)/.test(strip(read("src/build/run-fast-build.ts"))));
+
+// ---------------------------------------------------------------- 4. re-open after a failure
+console.log("\n4. the write after a failing page verdict re-opens the page");
+ok("a FAIL goes stale on the very next write", autoCheckReason({ checkPage: "fail", writesAfterCheckPage: 1 }) === "stale");
+ok("a fail with no write since is not re-checked", autoCheckReason({ checkPage: "fail", writesAfterCheckPage: 0 }) === null);
+ok("a PASS still waits for three writes", autoCheckReason({ checkPage: "pass", writesAfterCheckPage: 1 }) === null &&
+  autoCheckReason({ checkPage: "pass", writesAfterCheckPage: 3 }) === "stale");
+ok("an unavailable verdict is not swept on every write", autoCheckReason({ checkPage: "unavailable", writesAfterCheckPage: 1 }) === null);
+
+console.log(failures === 0 ? "\nAll pipeline-gate checks passed." : `\n${failures} pipeline-gate check(s) failed.`);
+process.exit(failures === 0 ? 0 : 1);

@@ -40,6 +40,7 @@ import { currentProjectFiles } from "./file-deletion.js";
 import {
   unfinishedGates,
   gateNudgeMessage,
+  typeErrorLines,
   deterministicObjection,
   MAX_GATE_NUDGES,
 } from "./unfinished-gates.js";
@@ -199,6 +200,18 @@ export type DispatchOptions = z.infer<typeof dispatchOptionsSchema> & {
    *  site records nothing at all when this is missing, exactly as it does for
    *  an `unavailable` result. */
   runProjectTests?: (() => Promise<TestRunShape | null>) | undefined;
+  /** Runs `tsc --noEmit` over the project in its sandbox, when the model ends
+   *  its turn. A callback for the reason `runProjectTests` is one (bite 9).
+   *
+   *  Why it exists (2026-12-23, the runFastBuild test-bed): a page with a type
+   *  error RENDERS — the dev server does not type-check — so the write's own
+   *  sweep said "No runtime errors" and the model ended its turn. The type
+   *  check ran only after the loop, where its repair is a dispatch with no
+   *  tools (bite 29's blind repair). Absent, or `unavailable`, records nothing:
+   *  a check that could not run is not a check that passed. */
+  runProjectTypeCheck?:
+    | (() => Promise<{ ok: boolean; unavailable?: boolean | undefined; issues: Array<{ source: string; message: string }> } | null>)
+    | undefined;
   /** Asked when the model ends its turn and no gate objected: a sentence to
    *  hand back, or null to let the turn end. The terminal agent supplies it to
    *  run the project's OWN checks (phase 2, M4 — project-checks.ts). It shares
@@ -828,6 +841,11 @@ export class AgentDispatcher {
     // Whether this build has already paid for the in-loop suite run. Once per
     // build, whatever the result — see the long note at the call site.
     const testsRunAtBreak = { value: false };
+    // The type check at the same break, and what it said. NOT once per build:
+    // a fail the model then edits is stale, and re-measuring it is free
+    // (no model money), while objecting to it again would spend a round on a
+    // verdict about code that is gone. Bounded anyway, by MAX_GATE_NUDGES.
+    const typesAtBreak: { errors: string | undefined } = { errors: undefined };
     // Shared across every tool call in this dispatch, so the counters above
     // count the whole build rather than one round.
     // Carries the previous render sweep so a repeat sweep reports only what
@@ -1227,6 +1245,29 @@ export class AgentDispatcher {
               );
             }
           }
+          if (
+            options.runProjectTypeCheck &&
+            (gateResults.checkTypes === undefined ||
+              (gateResults.checkTypes === "fail" && (gateResults.writesAfterCheckTypes ?? 0) > 0)) &&
+            Object.keys(currentProjectFiles(options.projectFiles, generatedFiles, deletedFiles)).some(
+              (p) => /\.(tsx?|mts|cts)$/.test(p) || p.endsWith("tsconfig.json"),
+            )
+          ) {
+            const types = await options.runProjectTypeCheck().catch((err: unknown) => {
+              logger.warn({ sessionId, round, err }, "Tool loop: the in-loop type check failed — types stay unverified here");
+              return null;
+            });
+            if (types && types.unavailable !== true) {
+              gateResults.checkTypes = types.ok ? "pass" : "fail";
+              gateResults.writesAfterCheckTypes = 0;
+              typesAtBreak.errors = types.ok ? undefined : typeErrorLines(types.issues);
+              emitEvent({ type: "verification/result", gate: "types", status: gateResults.checkTypes });
+              logger.info(
+                { sessionId, round, verdict: gateResults.checkTypes, errors: types.issues.length },
+                "Tool loop: type-checked the project before accepting that the build is finished",
+              );
+            }
+          }
           const objections = unfinishedGates(gateResults, {
             // The same single rule the tools use, not a copy of it.
             pageApplies: pageGateApplies({
@@ -1264,6 +1305,7 @@ export class AgentDispatcher {
             gateNudges + 1,
             freeFindings,
             gateResults.testFailure,
+            typesAtBreak.errors,
           );
           if (nudge === null && options.finishObjection) {
             nudge = await options.finishObjection(gateNudges + 1).catch((err: unknown) => {

@@ -2223,6 +2223,9 @@ export async function runFastBuild(
       // `runTests` lives in e2b-service, which the dispatcher must not import
       // (bite 9) — see `runProjectTests` on the options type.
       runProjectTests: () => runTests(projectId),
+      // The same, for types: a page with a type error renders, so only this
+      // tells the model about it while it still has tools.
+      runProjectTypeCheck: () => runTypeCheck(projectId),
       mcpServers,
       serviceCredentials: restCreds,
       connectedServices,

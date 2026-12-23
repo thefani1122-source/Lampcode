@@ -36,6 +36,13 @@ export type AutoCheckReason = "never" | "stale" | null;
  *   check it stays undefined no matter how much is written.
  *
  *   `stale` — a verdict exists but describes code the build no longer has.
+ *   A FAILING verdict goes stale on the very next write, not the third: the
+ *   write after a failure is almost always the fix, and leaving the old fail
+ *   standing made the done-gate object to code that was already repaired.
+ *   Measured 2026-12-23 on the runFastBuild test-bed: a crash, then a correct
+ *   fix, then two paid nudge rounds about the crash that was gone — and the
+ *   model never saw its fix confirmed. One sweep (~3 s) per write while
+ *   failing is cheap against a round of model money.
  *
  * Returns null when nothing is owed, which is the common case for a model that
  * checks after its own writes — it should never pay for this twice.
@@ -46,6 +53,7 @@ export function autoCheckReason(gate: {
 } | undefined): AutoCheckReason {
   if (!gate) return null;
   if (!gate.checkPage) return "never";
+  if (gate.checkPage === "fail" && (gate.writesAfterCheckPage ?? 0) >= 1) return "stale";
   if ((gate.writesAfterCheckPage ?? 0) >= MAX_WRITES_BEFORE_AUTO_CHECK) return "stale";
   return null;
 }

@@ -800,6 +800,24 @@ function lastSandboxFailure(projectId: string): string | undefined {
  * this we'd hand the user a URL that may still be 404ing/connection-refused.
  * Any HTTP response (even an error status) means the server is up and routing.
  */
+/**
+ * Did a DEV SERVER answer this request — whatever it thinks of the page?
+ *
+ * Only a gateway status means "nothing is listening yet": E2B's edge answers
+ * 502 for a port no process has opened (e2b-dev/E2B#863), and 503/504 are the
+ * same family. A 500 is the opposite: the server is up and the APP failed to
+ * render — Next.js answers 500 for a component that throws. This used to read
+ * `status < 500`, so a page that crashed made a running server look absent.
+ * Measured on 2026-12-23 with the runFastBuild test-bed: every write waited
+ * out the full readiness window (~90 s), the dev server was "restarted" twice
+ * (which cannot fix an app bug and failed EADDRINUSE locally), a SECOND
+ * sandbox was created as a fallback — a second bill on E2B — and the build
+ * ended recording the page as "not checked" instead of the crash it was.
+ */
+export function devServerAnswered(status: number): boolean {
+  return status !== 502 && status !== 503 && status !== 504;
+}
+
 async function waitForServerReady(url: string, framework: FullstackFramework): Promise<boolean> {
   const deadline = Date.now() + readyPollTimeoutMs(framework);
   while (Date.now() < deadline) {
@@ -815,7 +833,7 @@ async function waitForServerReady(url: string, framework: FullstackFramework): P
       const remainingMs = deadline - Date.now();
       const probeMs = Math.max(1_000, Math.min(readyProbeTimeoutMs(framework), remainingMs));
       const res = await fetch(url, { method: "GET", signal: AbortSignal.timeout(probeMs) });
-      if (res.ok || res.status < 500) return true;
+      if (devServerAnswered(res.status)) return true;
     } catch {
       // Connection refused / not yet listening / probe timed out — keep polling
     }
@@ -2685,7 +2703,7 @@ async function ensureDevServer(
     // declared a healthy Next.js dev server down and paid for a kill-and-restart
     // on every single acquisition (readyProbeTimeoutMs).
     const res = await fetch(url, { method: "GET", signal: AbortSignal.timeout(readyProbeTimeoutMs(framework)) });
-    serverUp = res.ok || res.status < 500;
+    serverUp = devServerAnswered(res.status);
   } catch {
     // not listening — restart below
   }
@@ -3249,17 +3267,22 @@ export async function runTypeCheck(projectId: string): Promise<GateResult> {
   if (!sandbox) return skippedGate(projectId, "runTypeCheck");
 
   let stdout = "";
+  let exitCode = 0;
   try {
     const r = await sandbox.commands.run("tsc --noEmit --pretty false", {
       cwd: sandbox.projectDir,
       timeoutMs: 60_000,
     });
     stdout = r.stdout;
+    exitCode = r.exitCode ?? 0;
   } catch (err) {
     if (isCommandExit(err)) {
       // Non-zero exit is the EXPECTED path when there are type errors —
-      // the diagnostics are on stdout regardless of exit code.
+      // the diagnostics are on stdout regardless of exit code. The exit code
+      // is kept too: see typeCheckVerdict for what it alone can tell.
       stdout = err.stdout;
+      exitCode = err.exitCode;
+      if (!stdout.trim() && typeof err.stderr === "string") stdout = err.stderr;
     } else {
       // Sandbox unreachable, timed out, or tsc itself missing — don't block
       // the build on infrastructure trouble unrelated to the generated code,
@@ -3280,7 +3303,41 @@ export async function runTypeCheck(projectId: string): Promise<GateResult> {
     issues.push({ source: file, message: `${code}: ${text.trim()} (line ${line})` });
   }
 
-  return { ok: issues.length === 0, issues };
+  return typeCheckVerdict(exitCode, stdout, issues);
+}
+
+/**
+ * The verdict of one `tsc --noEmit` run, from its exit code AS WELL AS its
+ * located diagnostics.
+ *
+ * Exported and pure so it can be tested without a sandbox. It used to be
+ * `ok: issues.length === 0`, which read every failure tsc reports WITHOUT a
+ * `file(line,col)` prefix as a pass: `error TS18003: No inputs were found`,
+ * a tsconfig tsc cannot read, and exit 127 — tsc not installed at all — all
+ * came back `pass`. A gate that did not run, or ran and refused, is not a gate
+ * that passed (measured 2026-12-23: TS18003 exits 2 with nothing locatable).
+ */
+export function typeCheckVerdict(
+  exitCode: number,
+  output: string,
+  issues: PreviewIssue[],
+): GateResult {
+  if (issues.length > 0) return { ok: false, issues };
+  if (exitCode === 0) return { ok: true, issues: [] };
+  const global = output.split("\n").map((l) => l.trim()).filter((l) => /^error TS\d+:/.test(l));
+  if (global.length > 0) {
+    return {
+      ok: false,
+      issues: global.slice(0, 20).map((line) => ({ source: "tsc", message: line.replace(/^error /, "") })),
+    };
+  }
+  const said = output.trim().split("\n").slice(-3).join(" ").slice(0, 300);
+  return {
+    ok: true, issues: [], unavailable: true,
+    reason: exitCode === 127
+      ? "the type check could not run: tsc is not installed in the sandbox"
+      : `the type check could not run: tsc exited ${exitCode} without reporting a type error${said ? ` (${said})` : ""}`,
+  };
 }
 
 /**
