@@ -41,6 +41,7 @@ import { getDispatcher } from "../agents/dispatcher.js";
 import { ContextOrchestrator } from "../context/orchestrator.js";
 import { ProjectIndex } from "../context/project-index.js";
 import { currentProjectFiles } from "../agents/file-deletion.js";
+import { pathsToRevert, revertSentence, testsVerifiedAtLoopEnd } from "./repair-guard.js";
 import { tierModel } from "../agents/model-gateway.js";
 import { expandUserPrompt, type FullstackFramework } from "../agents/prompt-builder.js";
 import { detectFrameworkFromFiles } from "../agents/framework-selection.js";
@@ -2296,6 +2297,15 @@ export async function runFastBuild(
       costUsd: result.costUsd + result.review.costUsd + extractedCriteria.costUsd,
       durationMs: Date.now() - buildStartedMs,
     };
+
+    // The project exactly as the loop left it, when its own suite passed on it
+    // with nothing written since — taken BEFORE any post-loop repair runs, and
+    // copied, because those repairs edit the objects they are handed. Null when
+    // the loop verified nothing: then there is no version to fall back to, and
+    // the guard below stays out of the way (see repair-guard.ts).
+    const loopVerifiedFiles: Record<string, string> | null = testsVerifiedAtLoopEnd(result.gateResults)
+      ? { ...currentProjectFiles(hasExistingCode ? existingFiles : undefined, result.generatedFiles, new Set(result.deletedFiles)) }
+      : null;
 
     // review_code dispatches a model per file, inside the main dispatch's tool
     // loop, so its spend is not in result.costUsd and would otherwise be
@@ -4991,6 +5001,58 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     // Hoisted: the closing message reports it, and the LAST call's answer is
     // the true one — so each run clears it rather than appending to history.
     const stillStale: string[] = [];
+
+    // ── A repair must not make a verified build worse ───────────────────────
+    // Runs before each freshness pass, so the verdict that pass records is
+    // about the files that ship. Costs nothing unless a repair changed a file
+    // the loop had verified: then one `vitest run` here, and a second only if
+    // that one fails. See repair-guard.ts for the rule and the build behind it.
+    const guardVerifiedTests = async (): Promise<void> => {
+      if (!loopVerifiedFiles || !hasSandbox(projectId) || sandboxWriteFailed) return;
+      const paths = pathsToRevert(loopVerifiedFiles, allFiles);
+      if (paths.length === 0) return;
+      const now = await runTests(projectId).catch(() => null);
+      if (now?.outcome !== "failed") return;
+
+      const repaired: Record<string, string | undefined> = {};
+      for (const path of paths) {
+        repaired[path] = allFiles[path];
+        allFiles[path] = loopVerifiedFiles[path]!;
+      }
+      if (!(await applyRepairWriteToSandbox("verified-tests-revert", paths))) return;
+      const after = await runTests(projectId).catch(() => null);
+      if (after?.outcome === "passed") {
+        // Recorded AFTER the write's files/written event, so the tests verdict
+        // is fresh while the page and the types go stale and are re-measured
+        // by the freshness pass that follows.
+        recorder.record({ type: "verification/result", gate: "tests", status: "pass" });
+        recorder.record({ type: "repair/applied", kind: "verified-tests-revert" });
+        if (outcomeDraft) {
+          delete outcomeDraft.testFailure;
+          outcomeDraft.repairsReverted = paths;
+        }
+        await persistFilesAsWritten(projectId, Object.fromEntries(paths.map((p) => [p, allFiles[p]!])));
+        server?.thinking(sessionId, { sessionId, text: revertSentence(paths) });
+        console.log(`[build] repair guard session=${sessionId} reverted=${paths.join(",")} tests=pass`);
+        await recorder.flush();
+        return;
+      }
+      // The verified files fail too, so the repairs did not cause this — and
+      // they may have fixed the page or the types. Put them back.
+      for (const path of paths) {
+        const v = repaired[path];
+        if (v === undefined) {
+          delete allFiles[path];
+          await deleteProjectFileFromSandbox(projectId, path).catch(() => {});
+        } else allFiles[path] = v;
+      }
+      await applyRepairWriteToSandbox("verified-tests-revert-undone", paths);
+      console.log(
+        `[build] repair guard session=${sessionId} kept repairs: the verified files fail too ` +
+        `(after=${after?.outcome ?? "unavailable"})`,
+      );
+    };
+
     const revalidateStaleGates = async (): Promise<void> => {
     stillStale.length = 0;
     const staleBefore = projectOutcome([
@@ -5123,6 +5185,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     );
     if (revalidated.length > 0) await recorder.flush();
     };
+    await guardVerifiedTests();
     await revalidateStaleGates();
 
     // ── Update build session ────────────────────────────────────────────────
@@ -5535,6 +5598,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
       );
       const line = describeRepair(outcome, fixed, remaining);
       if (line) server?.thinking(sessionId, { sessionId, text: line });
+      await guardVerifiedTests();
       await revalidateStaleGates();
     }
 

@@ -27,6 +27,7 @@ import { autoCheckReason } from "../src/verify/auto-check.js";
 import { gateNudgeMessage, typeErrorLines, TYPE_ERROR_LINES, unfinishedGates } from "../src/agents/unfinished-gates.js";
 import { findBrokenImports, resolveSpecifier } from "../src/verify/import-graph.js";
 import { findOrphanExports } from "../src/agents/manifest-generator.js";
+import { pathsToRevert, revertSentence, testsVerifiedAtLoopEnd } from "../src/build/repair-guard.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let failures = 0;
@@ -144,6 +145,35 @@ const writeSrc = strip(read("src/agents/tools/write-files.ts"));
 ok("edit_file returns the shared after-write sweep", /return sweepAfterWrite\(ctx, projectId, url, /.test(editSrc));
 ok("write_files returns the same one", /return sweepAfterWrite\(ctx, projectId, url, head\)/.test(writeSrc));
 ok("and only that function runs the sweep", (writeSrc.match(/runPageSweep\(/g) ?? []).length === 1 && !/runPageSweep\(/.test(editSrc));
+
+// ---------------------------------------------------------------- 7. the repair guard
+// The same real build: the suite passed in the loop, a tool-less post-loop
+// repair rewrote a module from memory, and the build ended with it failing.
+console.log("\n7. a post-loop repair cannot make a verified suite fail");
+ok("a pass with nothing written since is verified", testsVerifiedAtLoopEnd({ checkTests: "pass", writesAfterCheckTests: 0 }));
+ok("and so is a pass whose counter was never set", testsVerifiedAtLoopEnd({ checkTests: "pass" }));
+ok("a pass followed by a write verifies nothing", !testsVerifiedAtLoopEnd({ checkTests: "pass", writesAfterCheckTests: 1 }));
+ok("neither do fail, none, unavailable or never",
+  ["fail", "none", "unavailable", "never", undefined].every((v) => !testsVerifiedAtLoopEnd({ checkTests: v, writesAfterCheckTests: 0 })));
+const verified = { "lib/a.ts": "A", "lib/b.ts": "B", "app/page.tsx": "P" };
+const repairedSet = { "lib/a.ts": "A2", "app/page.tsx": "P", "lib/new.ts": "N" };
+ok("it reverts what the repairs changed AND what they removed", JSON.stringify(pathsToRevert(verified, repairedSet)) === JSON.stringify(["lib/a.ts", "lib/b.ts"]),
+  JSON.stringify(pathsToRevert(verified, repairedSet)));
+ok("and never a file they added", !pathsToRevert(verified, repairedSet).includes("lib/new.ts"));
+ok("nothing to revert when nothing changed", pathsToRevert(verified, { ...verified }).length === 0);
+ok("the sentence names the files, and counts past three", revertSentence(["a", "b", "c", "d", "e"]).includes("a, b, c and 2 more"));
+const build = strip(read("src/build/run-fast-build.ts"));
+const snapAt = build.indexOf("const loopVerifiedFiles");
+const firstRepairAt = build.indexOf("Syntax errors or orphan exports — dispatching fix");
+ok("the verified snapshot is taken", snapAt !== -1);
+ok("BEFORE the first post-loop repair", firstRepairAt !== -1 && snapAt < firstRepairAt);
+ok("and copied, since repairs edit the objects they are handed", /\? \{ \.\.\.currentProjectFiles\(/.test(build));
+ok("the guard runs before EVERY freshness pass",
+  (build.match(/await revalidateStaleGates\(\);/g) ?? []).length === (build.match(/await guardVerifiedTests\(\);\s*await revalidateStaleGates\(\);/g) ?? []).length &&
+  (build.match(/await revalidateStaleGates\(\);/g) ?? []).length >= 2);
+ok("a revert is kept only when the suite then passes", /if \(after\?\.outcome === "passed"\) \{/.test(build));
+ok("otherwise the repairs are put back", /"verified-tests-revert-undone"/.test(build));
+ok("and the guard does nothing unless the suite fails now", /if \(now\?\.outcome !== "failed"\) return;/.test(build));
 
 console.log(failures === 0 ? "\nAll pipeline-gate checks passed." : `\n${failures} pipeline-gate check(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);

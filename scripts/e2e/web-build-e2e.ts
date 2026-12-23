@@ -126,11 +126,22 @@ const ALIAS_ROOT: Files = [
 ];
 // The fix for CRASH, made the way the prompt prefers for a small change.
 const CRASH_EDIT: Edit = { path: "app/page.tsx", old_string: "const items = (undefined as unknown as string[])", new_string: "const items: string[] = []" };
+// The loop verifies a suite, then a post-loop repair with no tools rewrites the
+// module from memory and breaks it — the real build of 2026-12-23. The repair
+// is drawn by an unused component (an "orphan"), which is what drew it there.
+const MATH = "export function add(a: number, b: number): number {\n  return a + b\n}\n";
+const VERIFIED_THEN_REPAIRED: Files = [
+  ...GOOD,
+  { path: "lib/math.ts", content: MATH },
+  { path: "app/math.test.ts", content: "import { describe, it, expect } from 'vitest'\nimport { add } from '../lib/math'\ndescribe('add', () => {\n  it('adds', () => { expect(add(2, 3)).toBe(5) })\n})\n" },
+  { path: "components/badge.tsx", content: "export function Badge() {\n  return <span>new</span>\n}\n" },
+];
+const BROKEN_MATH = "export function add(a: number, b: number): number {\n  return a - b\n}\n";
 const PROMPT = "Build a counter page with a plus button and a minus button.";
 const DONE = "I built the counter page in app/page.tsx with + and - buttons. Done.";
 // steps: what the model writes on each round in turn; after the last step it
 // says it is done, whatever the checks said.
-const SCENARIOS: Record<string, { prompt: string; steps: Step[]; reply: string; onEvidence?: { says: string; files: Files } }> = {
+const SCENARIOS: Record<string, { prompt: string; steps: Step[]; reply: string; onEvidence?: { says: string; files: Files }; repairWrites?: Files }> = {
   // Writes the broken page, says done, and fixes it ONLY once a message quotes
   // the type error itself — the loop proving the evidence reached the model.
   "typeerror-responsive": { prompt: PROMPT, steps: [TYPE_ERROR], reply: DONE, onEvidence: { says: "TS2322", files: GOOD } },
@@ -141,6 +152,7 @@ const SCENARIOS: Record<string, { prompt: string; steps: Step[]; reply: string; 
   "crash-stubborn": { prompt: PROMPT, steps: [CRASH], reply: DONE },
   "crash-edit-fix": { prompt: PROMPT, steps: [CRASH, CRASH_EDIT], reply: DONE },
   "alias-root": { prompt: PROMPT, steps: [ALIAS_ROOT], reply: DONE },
+  "repair-breaks-tests": { prompt: PROMPT, steps: [VERIFIED_THEN_REPAIRED], reply: DONE, repairWrites: [{ path: "lib/math.ts", content: BROKEN_MATH }] },
   "badimport-stubborn": { prompt: PROMPT, steps: [BAD_IMPORT], reply: DONE },
   "test-fail-stubborn": { prompt: PROMPT, steps: [FAILING_TEST], reply: DONE },
   "test-pass": { prompt: PROMPT, steps: [PASSING_TEST], reply: DONE },
@@ -175,6 +187,12 @@ function reply(j: { messages?: Msg[]; tools?: Array<{ function?: { name?: string
       { text: "There is a plus button that increases the count", kind: "behaviour" },
       { text: "There is a minus button that decreases the count", kind: "behaviour" },
     ] }) };
+  }
+  // A post-loop repair, answered the way the real one was: whole files, from
+  // memory, with nothing read.
+  const repairWrites = SC().repairWrites;
+  if (repairWrites && lastUser.includes("never imported or rendered anywhere")) {
+    return { content: repairWrites.map((f) => "```filename:" + f.path + "\n" + f.content + "```").join("\n\n") };
   }
   if (tools.includes("write_files")) {
     const writes = msgs.filter((m) => Array.isArray(m.tool_calls) && /"(write_files|edit_file)"/.test(JSON.stringify(m.tool_calls))).length;
@@ -293,7 +311,7 @@ async function runOne(name: string, redisUrl: string, out: string): Promise<void
   const ms = Date.now() - t0;
   const session = await buildStore().readSession(sessionId);
   const files: Record<string, string> = {};
-  for (const f of ["app/page.tsx", "app/counter.test.ts", "lib/greet.ts"]) {
+  for (const f of ["app/page.tsx", "app/counter.test.ts", "lib/greet.ts", "lib/math.ts"]) {
     try { files[f] = readFileSync(join(dirs[0] ?? "/nonexistent", f), "utf8"); } catch { /* absent */ }
   }
   writeFileSync(out, JSON.stringify({ ms, outcome: session?.buildOutcome ?? null, sandboxes: dirs.length, files, requests, events }));
@@ -400,6 +418,12 @@ const EXPECT: Record<string, Check[]> = {
     ["an import through the root `@/` alias is not reported missing", (r) => !handed(r, "point at a file that does not exist") && !r.events.some((e) => e.a.includes("still missing"))],
     ["and the file it names is left exactly as the model wrote it", (r) => r.files["lib/greet.ts"] === ALIAS_ROOT[1]!.content],
     ["the page and the types pass", (r) => o(r, "checkPage") === "pass" && o(r, "checkTypes") === "pass"],
+    fast,
+  ],
+  "repair-breaks-tests": [
+    ["a post-loop repair really did rewrite the verified module", (r) => handed(r, "never imported or rendered anywhere")],
+    ["the guard put the verified version back", (r) => r.files["lib/math.ts"] === MATH && JSON.stringify(o(r, "repairsReverted") ?? []).includes("lib/math.ts")],
+    ["and the build ends with the tests passing", (r) => o(r, "checkTests") === "pass" && row(r, "tests") === "pass"],
     fast,
   ],
   "badimport-stubborn": [

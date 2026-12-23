@@ -282,6 +282,11 @@ export type BuildOutcome = {
    *  there were no tests at all. Every row written before this field existed
    *  has none. */
   testFailure?: TestFailureSummary;
+  /** Files a post-loop repair changed and the repair guard put back, because
+   *  the suite had passed on the loop's version and failed on the repaired
+   *  one (src/build/repair-guard.ts). Absent: nothing was reverted. Every row
+   *  written before 2026-12-23 has none. */
+  repairsReverted?: string[];
   /** Layout notes from the page sweep. Advisory: these do NOT decide
    *  `checkPage`. Until 2026-12-07 they did, and both of the commonest shapes
    *  a generated app has — a data table and a centred auth card — failed the
