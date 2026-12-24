@@ -48,6 +48,8 @@ export const INTENT_CLASSIFY_INSTRUCTION =
   "- 'check vercel deployments is my site live'\n" +
   "- 'what does App.tsx do?'\n" +
   "- 'explain this code and find any bugs'\n" +
+  "- 'where is the streak calculated, and which edge cases does it get wrong? cite file paths'\n" +
+  "- 'review the auth logic and tell me what is unsafe — don't change anything'\n" +
   "- 'how does OAuth work?'\n" +
   "- 'hi what can you do?'\n\n" +
   "EXAMPLES OF 'build':\n" +
@@ -57,11 +59,14 @@ export const INTENT_CLASSIFY_INSTRUCTION =
   "- 'add a dark mode toggle to the navbar'\n" +
   "- 'deploy my app to vercel'\n\n" +
   "FOR 'build' ONLY, also answer whether the request asks for a RENDERABLE app or page.\n" +
-  "Set \"producesApp\": false ONLY when the request asks you to inspect, analyse, audit, map, " +
-  "review, document or report on a project WITHOUT producing a page the user could open — " +
-  "e.g. 'is app mein dead code dhoondo', 'components ka map banao', 'write a report on what " +
-  "this project does', 'audit the dependencies'. These still need project tools, which is why " +
-  "they are 'build' and not 'query'.\n" +
+  "A question answered by READING the code — what it does, where something is, what is wrong " +
+  "with it, a review — is 'query', even when it asks for file paths, line numbers or 'don't " +
+  "change anything': a query can read every file. It is 'build' only when answering needs " +
+  "something RUN or WRITTEN: running the tests or the type check, a dead-code or dependency " +
+  "scan, a report saved as a file.\n" +
+  "Set \"producesApp\": false ONLY for such a 'build' that produces no page the user could " +
+  "open — e.g. 'is app mein dead code dhoondo', 'components ka map banao', 'write a report " +
+  "file on what this project does', 'run the tests and tell me what fails'.\n" +
   "Set \"producesApp\": true for EVERYTHING ELSE, including every request to create, change, " +
   "style, fix or delete app code, and whenever you are unsure. A new or modified screen, " +
   "component, route or style is always true. If in doubt, answer true.\n\n" +

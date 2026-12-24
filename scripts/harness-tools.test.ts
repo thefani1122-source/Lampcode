@@ -301,6 +301,18 @@ const code = (p: string) => readFileSync(p, "utf8").split("\n").filter((l) => !/
   ok("the web build forgets its plan when it ends", /finally \{\s*runningSessions\.delete\(sessionId\);[\s\S]{0,120}forgetPlan\(sessionId\);/.test(code("src/build/run-fast-build.ts")));
 }
 
+// ── the classifier's line between a question and an analysis build ─────────
+{
+  const { INTENT_CLASSIFY_INSTRUCTION: I } = await import("../src/agents/prompt-intent.js");
+  ok("a question answered by reading is a query, even asking for line numbers or no changes",
+    /A question answered by READING the code[\s\S]{0,200}is 'query', even when it asks for file paths, line numbers or 'don't\s*"?\s*\+?\s*"?\s*change anything'/.test(I) || /is 'query', even when it asks for file paths, line numbers or 'don't change anything'/.test(I.replace(/\s+/g, " ")));
+  ok("it is a build only when something must be RUN or WRITTEN",
+    /It is 'build' only when answering needs something RUN or WRITTEN/.test(I.replace(/\s+/g, " ")));
+  ok("the old sentence that sent every review to a build is gone", !/These still need project tools, which is why they are 'build'/.test(I));
+  ok("the real prompt that was misrouted on 2026-12-24 is now an example of a query",
+    I.indexOf("where is the streak calculated") > 0 && I.indexOf("where is the streak calculated") < I.indexOf("EXAMPLES OF 'build'"));
+}
+
 // ── 4. The wiring that the behaviour above depends on ───────────────────────
 const run = code("src/build/run-fast-build.ts");
 ok("the query dispatch reads the saved copy, not the capped edit context",
