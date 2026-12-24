@@ -165,13 +165,22 @@ export function parseUserPluginPackage(rawManifest: string, inputFiles: Record<s
       mcpServers: capabilities.filter((c) => c.kind === "mcp"),
     },
   };
+  return { pluginId, name, description: manifest.description, version, publisher: publisher || owner, license, manifest, files, capabilities, contentHash: pluginContentHash(manifest, files) };
+}
+
+/**
+ * The package hash, over the manifest and every file in order. Exported so a
+ * stored copy can be checked against it on read (the terminal's library keeps
+ * packages as files a person or a program could edit — local-skill-library.ts).
+ */
+export function pluginContentHash(manifest: Record<string, unknown>, files: Record<string, string>): string {
   const hash = createHash("sha256");
   hash.update(JSON.stringify(manifest));
   for (const [path, body] of Object.entries(files)) {
     hash.update("\0" + path + "\0" + Buffer.byteLength(body, "utf8") + "\0");
     hash.update(body);
   }
-  return { pluginId, name, description: manifest.description, version, publisher: publisher || owner, license, manifest, files, capabilities, contentHash: hash.digest("hex") };
+  return hash.digest("hex");
 }
 export function pluginCapabilityKind(value: unknown): PluginCapabilityKind | null {
   return value === "skill" || value === "agent" || value === "command" || value === "mcp" ? value : null;

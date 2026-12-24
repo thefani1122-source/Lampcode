@@ -99,7 +99,9 @@ ok("every allowed tool is a real native tool", [...LOCAL_AGENT_TOOLS].every((n) 
 for (const n of ["read_file", "edit_file", "write_files", "glob", "grep", "shell"]) {
   ok(`the agent can ${n}`, LOCAL_AGENT_TOOLS.has(n));
 }
-for (const n of ["look_at_page", "browser_interact", "deploy_app", "check_api", "checkpoint", "revert", "ask_user", "load_skill"]) {
+// load_skill left this list on 2026-12-24: it is offered here now, with terminal wording,
+// reading the user's ~/.lampcode library and the repo's own skills (skill-library.test.ts).
+for (const n of ["look_at_page", "browser_interact", "deploy_app", "check_api", "checkpoint", "revert", "ask_user"]) {
   ok(`the agent is not offered ${n}, which assumes the web sandbox`, !LOCAL_AGENT_TOOLS.has(n));
 }
 ok("a refusal names the offered tools", /read_file/.test(notOfferedLocally("look_at_page")) && /look_at_page/.test(notOfferedLocally("look_at_page")));

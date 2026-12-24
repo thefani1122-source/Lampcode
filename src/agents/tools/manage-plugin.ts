@@ -1,6 +1,9 @@
 import { normalizeUserPluginRecordId } from "../user-plugins.js";
 import { isPluginAction, managePluginRecord } from "../plugin-ops.js";
 import type { ToolHandler } from "./registry.js";
+import { skillLibrary } from "../skill-library.js";
+import { formatPluginOp } from "./library-format.js";
+import { localManagePlugin } from "./library-local.js";
 import type { ToolExecutionContext } from "../tools.js";
 
 /**
@@ -22,15 +25,8 @@ export const managePluginHandler: ToolHandler = async (
   }
   if (!isPluginAction(action)) return "Error: action must be enable, disable, uninstall or rollback.";
 
+  const library = skillLibrary();
+  if (library) return localManagePlugin(library, ctx, id, action);
   const result = await managePluginRecord(ctx.userId, id, action);
-  if (!result.ok) return "Error: " + result.message;
-  switch (result.action) {
-    case "uninstall":
-      return "Uninstalled " + result.name + ". Its capabilities will disappear from future builds.";
-    case "enable":
-    case "disable":
-      return (result.enabled ? "Enabled " : "Disabled ") + result.name + ".";
-    case "rollback":
-      return "Rolled back " + result.name + " to " + result.version + " (revision " + result.revision + ").";
-  }
+  return formatPluginOp(result);
 };

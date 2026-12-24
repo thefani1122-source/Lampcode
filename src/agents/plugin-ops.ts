@@ -20,19 +20,8 @@ import { logger } from "../server/logger.js";
 import { userPlugins } from "../db/schema.js";
 import { USER_PLUGIN_MAX_HISTORY, type PluginCapabilityDescriptor } from "./user-plugins.js";
 
-export type PluginAction = "enable" | "disable" | "uninstall" | "rollback";
-
-export const PLUGIN_ACTIONS: readonly PluginAction[] = ["enable", "disable", "uninstall", "rollback"];
-
-export function isPluginAction(value: unknown): value is PluginAction {
-  return typeof value === "string" && (PLUGIN_ACTIONS as readonly string[]).includes(value);
-}
-
-export type PluginOpResult =
-  | { ok: true; action: "enable" | "disable"; name: string; enabled: boolean }
-  | { ok: true; action: "uninstall"; name: string }
-  | { ok: true; action: "rollback"; name: string; version: string; revision: number }
-  | { ok: false; code: "not-found" | "no-snapshot" | "conflict" | "failed"; message: string };
+export { PLUGIN_ACTIONS, isPluginAction, type PluginAction, type PluginOpResult } from "./plugin-ops-result.js";
+import type { PluginAction, PluginOpResult } from "./plugin-ops-result.js";
 
 interface PreviousSnapshot extends Record<string, unknown> {
   name: string; description: string; publisher: string; license: string; repository: string;

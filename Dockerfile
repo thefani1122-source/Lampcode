@@ -45,6 +45,10 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
+# The built-in skills are Markdown read at run time from <cwd>/src/skills
+# (load_skill, the skill index). tsup does not bundle them, so without this
+# the image serves a skill index whose every load fails.
+COPY --from=builder /app/src/skills ./src/skills
 
 # /health reports this so a deploy can be told apart from a stale container.
 # The image has no .git, so the SHA has to be passed in:

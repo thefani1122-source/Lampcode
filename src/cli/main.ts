@@ -437,6 +437,12 @@ async function installPieces<R extends BuildReporter>(
   const restoreSelfTools = setSelfToolBackend(
     ctx.driverName === "local" ? createLocalSelfToolBackend({ projectDir: ctx.projectDir, hiddenNames: hiddenEnv }) : null,
   );
+  // Installed skills and plugins (2026-12-24): ~/.lampcode/skills and
+  // ~/.lampcode/plugins. On BOTH drivers — the library is this person's, not
+  // the sandbox's, and a terminal has no database for the web's tables.
+  const { setSkillLibrary } = await import("../agents/skill-library.js");
+  const { createLocalSkillLibrary } = await import("./local-skill-library.js");
+  const restoreLibrary = setSkillLibrary(createLocalSkillLibrary());
   const installed = await installSandboxDriver(ctx.driverName, "--driver", {
     projectDir: ctx.projectDir,
     hiddenEnv,
@@ -451,6 +457,7 @@ async function installPieces<R extends BuildReporter>(
       await hub?.close().catch(() => undefined);
       installed.restore();
       restoreSelfTools();
+      restoreLibrary();
       restoreHub();
       restoreLedger();
       restoreStore();

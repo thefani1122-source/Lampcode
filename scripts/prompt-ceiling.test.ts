@@ -226,7 +226,7 @@ const CONTRACT = "SECURE-BY-DESIGN GENERATION CONTRACT\n" + "c".repeat(2_000) + 
 
 {
   // Room for the contract but not for both.
-  const shed = assembleSystemPrompt(PRECEDENCE, REFERENCE, CONTRACT, 2_600, true);
+  const shed = assembleSystemPrompt(PRECEDENCE, REFERENCE, CONTRACT, 3_000, true);
   assert.equal(shed.shedReference, true, "the reference section must be the first thing to go");
   assert.equal(shed.cutContract, false, "the contract must survive while anything cheaper remains");
   assert.ok(shed.prompt.includes("SECURE-BY-DESIGN GENERATION CONTRACT"));
@@ -234,7 +234,10 @@ const CONTRACT = "SECURE-BY-DESIGN GENERATION CONTRACT\n" + "c".repeat(2_000) + 
   assert.ok(!shed.prompt.includes("=== BEGIN REFERENCE MATERIAL"), "the boundary was left behind with nothing inside it");
   // A silent hole reads as "there are no conventions here", which is the one
   // reading that makes a model invent its own.
-  assert.match(shed.prompt, /call list_skills to see what exists and load_skill/);
+  // And the pointer must lead somewhere: list_skills shows the USER's library,
+  // never these built-ins, so the note names them itself (2026-12-24).
+  assert.match(shed.prompt, /load_skill reads any one of them in full by name — agent-architecture, /);
+  assert.ok(shed.prompt.includes("typescript-strict —"), "every built-in name travels with the note");
   assert.ok(shed.prompt.includes(PRECEDENCE), "precedence is never the thing that gets dropped");
 }
 

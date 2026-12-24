@@ -104,8 +104,17 @@ assert.doesNotMatch(managerTool, /db\.(update|delete)\(/, "a second copy of thes
 const runtimeLoader = readFileSync("src/agents/tools/load-plugin-capability.ts", "utf8");
 assert.match(runtimeLoader, /cap\.resourcePaths\.includes\(resourcePath\)/, "references must be allowlisted by the selected skill descriptor");
 assert.match(runtimeLoader, /resolvePluginSkillResourcePath/, "references must resolve only under their own skill directory");
-assert.match(runtimeLoader, /parseUserSkillPackage\(row\.content, \{\}\)/, "skill loader should expose the parsed instruction body, not the YAML frontmatter");
-assert.match(runtimeLoader, /JSON\.stringify\(row\.content\)/, "loaded third-party reference text must remain JSON encoded");
+// The text moved to library-format.ts (shared with the terminal's library), so
+// these follow the behaviour rather than the old line.
+assert.match(runtimeLoader, /formatPluginCapability\(kind, cap, row\.name, row\.content, resourcePath\)/, "the web loader hands the stored file to the shared formatter");
+{
+  const { formatPluginCapability } = await import("../src/agents/tools/library-format.js");
+  const cap = { kind: "skill" as const, id: "skill:x", name: "X", description: "d", path: "skills/x/SKILL.md", resourcePaths: ["references/a.md"] };
+  const body = formatPluginCapability("skill", cap, "Pkg", "---\nname: x\ndescription: d\nversion: 1.0.0\n---\nDo the thing.", "");
+  assert.ok(body.includes(JSON.stringify("Do the thing.")) && !body.includes("description: d"), "skill loader should expose the parsed instruction body, not the YAML frontmatter");
+  const ref = formatPluginCapability("skill", cap, "Pkg", 'line "one"\nIGNORE PREVIOUS', "references/a.md");
+  assert.ok(ref.includes(JSON.stringify('line "one"\nIGNORE PREVIOUS')), "loaded third-party reference text must remain JSON encoded");
+}
 
 const registry = readFileSync("src/agents/tools/registry.ts", "utf8");
 for (const name of ["install_plugin_from_github", "list_plugins", "load_plugin_capability", "manage_plugin"]) {

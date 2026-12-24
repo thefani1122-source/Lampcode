@@ -199,16 +199,26 @@ assert.match(skillsMigration, /ADD COLUMN IF NOT EXISTS "resource_paths"/i);
 assert.match(skillsRouteSource, /resourcePaths: Object\.keys\(parsed\.resources\)/);
 
 const listSkillsSource = readFileSync(join(process.cwd(), "src", "agents", "tools", "list-skills.ts"), "utf8");
-assert.match(listSkillsSource, /row\.description\.slice\(0, 280\)/);
+assert.match(listSkillsSource, /formatSkillIndex\(rows\)/, "the web index goes through the shared formatter");
+{
+  const { formatSkillIndex } = await import("../src/agents/tools/library-format.js");
+  const out = formatSkillIndex([{ id: "00000000-0000-4000-8000-000000000001", name: "n", description: "x".repeat(400), version: "1.0.0", revision: 1 }]);
+  assert.ok(out.includes(JSON.stringify("x".repeat(280) + "…")) && !out.includes("x".repeat(281)), "an index description is clipped at 280");
+}
 assert.doesNotMatch(listSkillsSource, /resourcePaths: userSkills\.resourcePaths/, "base discovery must not enumerate reference paths for every installed skill");
 assert.doesNotMatch(listSkillsSource, /resources: userSkills\.resources/, "skill discovery must not load all reference bodies");
 const loadSkillSource = readFileSync(join(process.cwd(), "src", "agents", "tools", "load-skill.ts"), "utf8");
 assert.match(loadSkillSource, /userSkills\.resources}->>\$\{resourcePath\}/);
 assert.match(loadSkillSource, /resourcePaths: userSkills\.resourcePaths/);
-assert.match(loadSkillSource, /skill\.resourcePaths\.map\(/);
+assert.match(loadSkillSource, /formatSkillBody\(skill\.name, parsed\.body, skill\.resourcePaths\)/);
 assert.match(loadSkillSource, /parseUserSkillDocument\(skill\.content\)/);
 assert.match(skillsMigration, /jsonb_object_keys\(skills\."resources"\)/i);
-assert.match(loadSkillSource, /JSON\.stringify\(skill\.resource\)/);
-assert.match(loadSkillSource, /JSON\.stringify\(parsed\.body\)/);
+assert.match(loadSkillSource, /formatSkillReference\(skill\.name, resourcePath, skill\.resource\)/);
+{
+  const { formatSkillBody, formatSkillReference } = await import("../src/agents/tools/library-format.js");
+  const body = formatSkillBody("n", 'Use "this"', ["references/a.md"]);
+  assert.ok(body.includes(JSON.stringify('Use "this"')) && body.includes("- references/a.md"), "a skill body is JSON-encoded and its references listed");
+  assert.ok(formatSkillReference("n", "references/a.md", "a\nb").includes(JSON.stringify("a\nb")), "a reference stays JSON-encoded");
+}
 assert.match(loadSkillSource, /JSON\.stringify\(projectSkill\.body\)/);
 assert.doesNotMatch(loadSkillSource, /BEGIN UNTRUSTED USER SKILL|END UNTRUSTED USER SKILL|BEGIN UNTRUSTED PROJECT SKILL|END UNTRUSTED PROJECT SKILL/);

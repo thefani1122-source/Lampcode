@@ -36,6 +36,8 @@ import { buildReporter } from "../websocket/build-reporter.js";
 import { loadProjectConversation } from "../websocket/message-recorder.js";
 import { getDispatcher } from "../agents/dispatcher.js";
 import { buildRepoMap } from "../agents/repo-map.js";
+import { libraryIndexEntries, skillIndexBlock, skillLibrary, type IndexEntry } from "../agents/skill-library.js";
+import { listProjectSkills } from "../agents/project-skills.js";
 import {
   damagedFindingsSentence,
   findingsBlock,
@@ -148,6 +150,31 @@ export function machineLine(platform: NodeJS.Platform, shellLabel: string): stri
   return `MACHINE: ${platform === "linux" ? "Linux" : platform}. Commands run in ${shellLabel}.`;
 }
 
+/**
+ * The skills a local turn is told about (2026-12-24): the person's library
+ * (~/.lampcode/skills, and the skills inside their installed plugins) and the
+ * repository's own .agents/skills and .claude/skills. Names and descriptions
+ * only — skill-library.ts's skillIndexBlock — and the body is loaded with
+ * load_skill / load_plugin_capability when the task needs it, the way Claude
+ * Code does. A library that cannot be read is named, never silently empty.
+ */
+export async function localSkillIndex(dir: string, userId: string): Promise<{ text: string; entries: number }> {
+  const entries: IndexEntry[] = [];
+  const damaged: string[] = [];
+  const library = skillLibrary();
+  if (library) {
+    const [skills, plugins] = await Promise.all([
+      library.listSkills(userId).catch((err: unknown) => ({ items: [], damaged: [`${library.location.skills}: ${(err as Error).message}`] })),
+      library.listPlugins(userId).catch((err: unknown) => ({ items: [], damaged: [`${library.location.plugins}: ${(err as Error).message}`] })),
+    ]);
+    entries.push(...libraryIndexEntries(skills.items, plugins.items));
+    damaged.push(...skills.damaged, ...plugins.damaged);
+  }
+  const project = await listProjectSkills(undefined, undefined, dir).catch(() => []);
+  for (const skill of project) entries.push({ handle: skill.id, description: skill.description });
+  return { text: skillIndexBlock(entries, damaged), entries: entries.length };
+}
+
 export function localTaskDescription(args: {
   history: Array<{ role: "user" | "assistant"; content: string }>;
   repoMap: string;
@@ -160,6 +187,8 @@ export function localTaskDescription(args: {
   machine?: string;
   /** `unfinishedBlock(...)` when an earlier turn left work open; "" for none. */
   unfinished?: string;
+  /** `localSkillIndex(...)`: names and descriptions of skills the model can load; "" for none. */
+  skills?: string;
 }): string {
   const historyBlock =
     args.history.length === 0
@@ -171,7 +200,7 @@ export function localTaskDescription(args: {
         args.history.map((t) => `${t.role === "user" ? "User" : "You"}: ${t.content}`).join("\n") +
         "\n\n";
   // Instructions first: they are the standing rules for everything below.
-  const memory = [args.instructions ?? "", args.findings ?? ""].filter((b) => b !== "").map((b) => `${b}\n\n`).join("");
+  const memory = [args.instructions ?? "", args.findings ?? "", args.skills ?? ""].filter((b) => b !== "").map((b) => `${b}\n\n`).join("");
   const machine = args.machine ? `${args.machine}\n` : "";
   // Last before the map, so it sits next to the message it may be continued by.
   const unfinished = args.unfinished ? `${args.unfinished}\n\n` : "";
@@ -349,7 +378,7 @@ export async function runLocalAgent(
     }
 
     server?.thinking(sessionId, { text: "Reading your project…", sessionId, internal: true });
-    const [repoMap, history, instructions, memory, unfinishedRead] = await Promise.all([
+    const [repoMap, history, instructions, memory, unfinishedRead, skillIndex] = await Promise.all([
       buildRepoMap(dir),
       loadProjectConversation(projectId, { excludeSessionId: sessionId }),
       readProjectInstructions(dir),
@@ -357,6 +386,7 @@ export async function runLocalAgent(
       readUnfinished(dir).catch(
         (err: unknown): UnfinishedRead => ({ state: "damaged", reason: err instanceof Error ? err.message : String(err) }),
       ),
+      localSkillIndex(dir, userId).catch(() => ({ text: "", entries: 0 })),
     ]);
     // The checklist an earlier turn left open becomes this turn's plan, so
     // update_plan continues it. Damaged is said, and never overwritten below.
@@ -385,6 +415,7 @@ export async function runLocalAgent(
         turns: history.length,
         instructionFiles: instructions.files.map((f) => f.name),
         findings: memory.findings.length,
+        skills: skillIndex.entries,
         memoryState: memory.state,
         unfinished: unfinishedRead.state,
       },
@@ -403,6 +434,7 @@ export async function runLocalAgent(
           instructions: instructions.text,
           findings: findingsBlock(memory.findings),
           unfinished: unfinished !== null ? unfinishedBlock(unfinished) : "",
+          skills: skillIndex.text,
           machine: (() => {
             const shell = localShell();
             return machineLine(process.platform, shell.ok ? shell.label : "bash");
@@ -413,6 +445,8 @@ export async function runLocalAgent(
       sessionId,
       userId,
       projectId,
+      // load_skill finds the repository's own .agents/skills and .claude/skills here.
+      projectSkillDir: dir,
       enableTools: true,
       agenticBuild: true,
       maxRounds: localMaxRounds(),

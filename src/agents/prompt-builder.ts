@@ -104,7 +104,11 @@ function referenceMaterialOmittedNote(toolsEnabled: boolean): string {
     "=== REFERENCE MATERIAL OMITTED ===",
     "The house-style reference section was left out of this prompt so the security and build contract above and below it stays complete.",
     toolsEnabled
-      ? "It is not lost: call list_skills to see what exists and load_skill to read any one of them in full before relying on it."
+      // list_skills lists the USER's installed library, not these built-ins —
+      // pointing at it handed the model an empty list (2026-12-24). The names
+      // are cheap, so they travel with the note.
+      ? "It is not lost: load_skill reads any one of them in full by name — " + ALL_SKILL_NAMES.join(", ") +
+        " — and list_skills shows the user's own installed skills. Load one before relying on it."
       : "Apply what you already know of the named tools and patterns; do not invent a convention to fill the gap.",
     "==================================",
   ].join("\n");
