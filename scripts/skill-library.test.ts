@@ -315,6 +315,7 @@ try {
     ok("an unknown branch is named in a sentence, not a size limit",
        /could not find the branch, tag or commit "no-such-branch"/.test(missing) && !/import limit/.test(missing), missing.slice(0, 200));
     ok("and nothing was installed", (await library.listSkills("user-1")).items.length === before);
+    ok("a refused install starts with Error:, so it is recorded as the failure it is", missing.startsWith("Error:"), missing.slice(0, 80));
   }
   {
     // A correct tree URL must not be overridden by the optional skill_path the
@@ -346,6 +347,7 @@ try {
     ok("an install with a tree URL and an empty skill_path installs that folder's skill", /Skill: "arch"/.test(viaEmpty), viaEmpty.slice(0, 200));
     const wrong = await installSkillFromGitHubHandler({ url: "https://github.com/acme/nested", skill_path: "skills/arch" }, ctx());
     ok("a skill_path that finds nothing names where it looked", /no supported SKILL\.md was found in "skills\/arch\/"/i.test(wrong), wrong.slice(0, 200));
+    ok("a skill_path miss is recorded as a failure too", wrong.startsWith("Error:"));
     ok("and lists the folders that DO hold a skill, so the next call is not a guess", /- \.claude\/skills\/arch\n- \.claude\/skills\/ops/.test(wrong) && /Nothing was installed/.test(wrong), wrong);
   }
   ok("no request left the machine", fetches > 0);
