@@ -133,4 +133,9 @@ try {
 }
 
 console.log(`${checks} local MCP integration checks passed`);
+// Explicit, per the rule for suites that open servers and clients: on
+// 2026-12-24 this suite printed its pass line inside `npm test` and then held
+// the chain open for 16 minutes (not reproduced in three solo runs, ~1 s each).
+// A suite that never exits reads as green and stops every suite after it.
+process.exit(0);
 
