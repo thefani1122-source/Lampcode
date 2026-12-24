@@ -95,6 +95,25 @@ const BAD_IMPORT = page(`export default function Page() {
   )
 }
 `, "'use client'\nimport { useState } from 'react'\nimport { Fancy } from '@/components/fancy-title'\n");
+// A page that imports one file nobody wrote and one the TEMPLATE owns
+// (lib/utils.ts, on disk but never in the build's record). The done-gate must
+// name the first and say nothing of the second (2026-12-24).
+const MISSING_IMPORT = page(`export default function Page() {
+  const [n, setN] = useState(0)
+  return (
+    <main className={cn("p-8")}>
+      <Fancy title="Counter" />
+      <p>{n}</p>
+      <button onClick={() => setN(n + 1)}>+</button>
+      <button onClick={() => setN(n - 1)}>-</button>
+    </main>
+  )
+}
+`, "'use client'\nimport { useState } from 'react'\nimport { cn } from '@/lib/utils'\nimport { Fancy } from '@/components/fancy-title'\n");
+const FANCY: Files = [{ path: "components/fancy-title.tsx", content: `export function Fancy({ title }: { title: string }) {
+  return <h1 className="text-2xl font-semibold">{title}</h1>
+}
+` }];
 const FAILING_TEST: Files = [...GOOD, { path: "app/counter.test.ts", content: `import { describe, it, expect } from 'vitest'
 describe('counter', () => {
   it('adds', () => { expect(1 + 1).toBe(3) })
@@ -196,6 +215,7 @@ const SCENARIOS: Record<string, { prompt: string; steps: Step[]; reply: string; 
   "repair-not-the-cause": { prompt: PROMPT, steps: [[...VERIFIED_THEN_REPAIRED, FLAKY_TEST]], reply: DONE, repairWrites: [{ path: "lib/math.ts", content: COMMENTED_MATH }] },
   "dead-code-cut": { prompt: PROMPT, steps: [LEFTOVERS], reply: DONE },
   "badimport-stubborn": { prompt: PROMPT, steps: [BAD_IMPORT], reply: DONE },
+  "missing-import-fixed": { prompt: PROMPT, steps: [MISSING_IMPORT], reply: DONE, onEvidence: { says: 'missing-import — imports "@/components/fancy-title"', files: FANCY } },
   "test-fail-stubborn": { prompt: PROMPT, steps: [FAILING_TEST], reply: DONE },
   "test-pass": { prompt: PROMPT, steps: [PASSING_TEST], reply: DONE },
   lazy: { prompt: PROMPT, steps: [], reply: DONE },
@@ -358,7 +378,7 @@ async function runOne(name: string, redisUrl: string, out: string): Promise<void
   const ms = Date.now() - t0;
   const session = await buildStore().readSession(sessionId);
   const files: Record<string, string> = {};
-  for (const f of ["app/page.tsx", "app/layout.tsx", "app/counter.test.ts", "lib/greet.ts", "lib/math.ts"]) {
+  for (const f of ["app/page.tsx", "app/layout.tsx", "app/counter.test.ts", "lib/greet.ts", "lib/math.ts", "components/fancy-title.tsx"]) {
     try { files[f] = readFileSync(join(dirs[0] ?? "/nonexistent", f), "utf8"); } catch { /* absent */ }
   }
   writeFileSync(out, JSON.stringify({ ms, outcome: session?.buildOutcome ?? null, sandboxes: dirs.length, files, requests, events }));
@@ -498,6 +518,14 @@ const EXPECT: Record<string, Check[]> = {
     ["the superseded function is gone, with its comment", (r) => !(r.files["lib/math.ts"] ?? "oldStep").includes("oldStep") && !(r.files["lib/math.ts"] ?? "first version").includes("first version")],
     ["a type only its own file reads keeps its body and loses `export`", (r) => (r.files["lib/math.ts"] ?? "").startsWith("interface Step { by: number }\nexport function step(")],
     ["no model was asked to make the cut", (r) => !r.requests.some((q) => q.tools === 0 && /never used in this file|exported but no other file imports it/.test(q.lastUser))],
+    ["and the build ends with the page and the types passing", (r) => o(r, "checkPage") === "pass" && o(r, "checkTypes") === "pass"],
+    fast,
+  ],
+  "missing-import-fixed": [
+    ["the done-gate named the import that points at nothing", (r) => handed(r, 'missing-import — imports "@/components/fancy-title"')],
+    ["and said nothing of the template's own lib/utils, which is on disk", (r) => !handed(r, 'imports "@/lib/utils"') && !handed(r, "point at a file that does not exist")],
+    ["the model wrote the missing file inside the loop, with its tools", (r) => (r.files["components/fancy-title.tsx"] ?? "").includes("export function Fancy")],
+    ["no tool-less repair was paid for to write it from memory", (r) => !r.requests.some((q) => q.tools === 0 && q.lastUser.includes("point at a file that does not exist")) && !r.events.some((e) => e.a.includes("were never written"))],
     ["and the build ends with the page and the types passing", (r) => o(r, "checkPage") === "pass" && o(r, "checkTypes") === "pass"],
     fast,
   ],

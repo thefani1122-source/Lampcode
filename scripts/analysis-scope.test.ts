@@ -192,6 +192,40 @@ console.log("\n— the free checks object INSIDE the loop —");
   ok("and the remainder is named rather than dropped", /and \d+ more/.test(o?.detail ?? ""), true);
 }
 
+console.log("\n— imports that point at nothing, at the done-gate (2026-12-24) —");
+{
+  const files = {
+    "app/page.tsx":
+      "'use client'\n" +
+      "import { cn } from '@/lib/utils'\n" +
+      "import { Fancy } from '@/components/fancy-title'\n" +
+      "export default function Page() { return <main className={cn('p')}><Fancy /></main>; }\n",
+  };
+  // The disk: the template's lib/utils.ts is there, fancy-title is not.
+  const disk = ["app/page.tsx", "lib/utils.ts", "app/layout.tsx"];
+  const o = deterministicObjection(files, disk);
+  ok("an import of a file that exists nowhere is an objection", o !== null, true);
+  ok("…naming the importing file and the specifier",
+    /app\/page\.tsx: missing-import — imports "@\/components\/fancy-title"/.test(o?.detail ?? ""), true);
+  ok("…and not the template's own file, which is on disk", (o?.detail ?? "").includes("@/lib/utils"), false);
+  ok("…and it is the FIRST line, ahead of advisory-grade findings", (o?.detail ?? "").startsWith("- app/page.tsx: missing-import"), true);
+
+  ok("with the disk NOT known, imports are not judged at all", deterministicObjection(files, null), null);
+  ok("…nor with no second argument (every older caller)", deterministicObjection(files), null);
+  ok("once the file exists on disk, there is nothing to object to",
+    deterministicObjection(files, [...disk, "components/fancy-title.tsx"]), null);
+}
+{
+  const disp = codeOnly(readFileSync("src/agents/dispatcher.ts", "utf8"));
+  ok("the dispatcher hands the gate the disk's paths, not the record alone",
+    /deterministicObjection\(\s*currentProjectFiles\(options\.projectFiles, generatedFiles, deletedFiles\),\s*onDisk,\s*\)/.test(disp), true);
+  ok("a failure to list the disk is read as 'not known', not as an empty project",
+    /options\.presentPaths\(\)\.catch\([\s\S]{0,240}return null;/.test(disp), true);
+  const build = codeOnly(readFileSync("src/build/run-fast-build.ts", "utf8"));
+  ok("the build supplies the sandbox's file list to the loop",
+    /presentPaths: \(\) => \(hasSandbox\(projectId\) \? listProjectCodePaths\(projectId\) : Promise\.resolve\(null\)\)/.test(build), true);
+}
+
 console.log("\n— the nudge carries them —");
 {
   ok("no gates and no findings is still no nudge", gateNudgeMessage([], undefined, 1, null), null);

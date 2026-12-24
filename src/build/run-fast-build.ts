@@ -2242,6 +2242,9 @@ export async function runFastBuild(
       // The same, for types: a page with a type error renders, so only this
       // tells the model about it while it still has tools.
       runProjectTypeCheck: () => runTypeCheck(projectId),
+      // The disk's file list, so the done-gate can check imports against the
+      // template's files as well as this build's (deterministicObjection).
+      presentPaths: () => (hasSandbox(projectId) ? listProjectCodePaths(projectId) : Promise.resolve(null)),
       mcpServers,
       serviceCredentials: restCreds,
       connectedServices,

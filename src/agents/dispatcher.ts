@@ -225,6 +225,14 @@ export type DispatchOptions = z.infer<typeof dispatchOptionsSchema> & {
    *  another attempt. A throw is logged and read as "no objection": a check
    *  that could not run is not a reason to keep the model going. */
   finishObjection?: ((attempt: number) => Promise<string | null>) | undefined;
+  /** Every code path that exists in the project on DISK, for the done-gate's
+   *  import check (deterministicObjection). The record holds only what this
+   *  build wrote, so without the disk a template file reads as missing. A
+   *  callback for the same reason as runProjectTests: the sandbox lives in
+   *  e2b-service, which this module must not import (bite 9). Absent, null or
+   *  throwing means the disk is not known, and imports are not checked here —
+   *  the build's own post-loop check still runs. */
+  presentPaths?: (() => Promise<Iterable<string> | null>) | undefined;
   /** The project's current files on a follow-up edit. Lets the agentic tools
    *  serve reads from memory and keep the sandbox holding the whole project. */
   projectFiles?: Record<string, string> | undefined;
@@ -1313,12 +1321,22 @@ export class AgentDispatcher {
           // that is money spent chasing a phantom. The same analysers are
           // offered to that agent as tools, which read the whole project off
           // the disk and say what they read.
-          const freeFindings =
-            Object.keys(generatedFiles).length > 0 && agentType !== "local_agent"
-              ? deterministicObjection(
-                  currentProjectFiles(options.projectFiles, generatedFiles, deletedFiles),
-                )
+          const freeChecksApply = Object.keys(generatedFiles).length > 0 && agentType !== "local_agent";
+          // What is on disk, so an import of a template file is not reported
+          // missing. Not known → imports are not checked (see presentPaths).
+          const onDisk =
+            freeChecksApply && options.presentPaths
+              ? await options.presentPaths().catch((err: unknown) => {
+                  logger.warn({ sessionId, round, err }, "Tool loop: could not list the project's files — imports are not checked at this gate");
+                  return null;
+                })
               : null;
+          const freeFindings = freeChecksApply
+            ? deterministicObjection(
+                currentProjectFiles(options.projectFiles, generatedFiles, deletedFiles),
+                onDisk,
+              )
+            : null;
           let nudge = gateNudgeMessage(
             objections,
             gateResults.pageFailure,

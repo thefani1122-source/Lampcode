@@ -373,6 +373,7 @@ export function gateNudgeMessage(
 
 import { findWiringGaps, type WiringKind } from "../verify/wiring.js";
 import { findDeadCode, type DeadCodeKind } from "../verify/dead-code.js";
+import { findBrokenImports } from "../verify/import-graph.js";
 
 const OBJECTIONABLE_WIRING: ReadonlySet<WiringKind> = new Set<WiringKind>([
   "dead-handler",
@@ -410,6 +411,15 @@ export type DeterministicObjection = {
  */
 export function deterministicObjection(
   files: Record<string, string>,
+  /**
+   * Every code path that exists in the project on disk, or null/absent when
+   * that is not known. Imports are checked ONLY when it is known: the record
+   * holds what this build wrote, not the template's own files, so without the
+   * disk every `@/components/ui/dialog` reads as missing — the false finding
+   * the real build of 2026-12-23 paid a tool-less repair for. "Not known"
+   * means "say nothing about imports", never "everything is missing".
+   */
+  presentPaths?: Iterable<string> | null,
 ): DeterministicObjection | null {
   if (Object.keys(files).length === 0) return null;
 
@@ -420,6 +430,22 @@ export function deterministicObjection(
     count += 1;
     if (lines.length < DETERMINISTIC_MAX_LINES) lines.push(`- ${where}: ${what}`);
   };
+
+  // An import of a file that does not exist first: the app cannot render
+  // until it is fixed, which makes it the most important line in the nudge.
+  // Here, at the done-gate, the model can READ the importing file and write
+  // or remove what is missing with its own tools; after the loop the same
+  // finding goes to a dispatch with no tools, which writes files from memory
+  // (2026-12-24 — this is that repair moved to where it can be done well).
+  if (presentPaths) {
+    for (const b of findBrokenImports(files, presentPaths)) {
+      add(
+        b.path,
+        `missing-import — imports "${b.specifier}", which does not exist in the project. ` +
+          `Write it (exporting what this file expects), or remove the import if the feature does not belong.`,
+      );
+    }
+  }
 
   // `path` and `symbol`, not a line number: neither analyser produces one, and
   // the symbol is what the model greps for anyway.
