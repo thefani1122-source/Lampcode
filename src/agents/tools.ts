@@ -222,6 +222,23 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
 // outside with fixed if-statements. Each one delegates to an e2b-service export
 // that the existing fix loops already use, so nothing new touches the sandbox.
 export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
+  {
+    name: "research",
+    description:
+      "Find something out in a separate, read-only look-up and get back only the conclusion — " +
+      "\"where is the auth check done, and which routes skip it?\", \"how does this project load its " +
+      "config?\". Use it when answering would mean reading many files you will not need again: " +
+      "they stay out of this conversation. It cannot change anything and cannot start another " +
+      "look-up; it spends out of this turn's budget (at most $0.15 each). For one file you " +
+      "already know, read_file is cheaper.",
+    input_schema: {
+      type: "object",
+      properties: {
+        question: { type: "string", description: "What to find out, and what a good answer contains." },
+      },
+      required: ["question"],
+    },
+  },
   // update_plan was terminal-only until 2026-12-24; the web build is where the
   // longest work happens and it had no checklist at all. The terminal keeps a
   // description that says the person sees it (LOCAL_TOOL_DESCRIPTIONS); the web
@@ -1439,6 +1456,13 @@ export type PageGateOutcome = GateOutcome | "not-applicable";
 
 
 export interface ToolExecutionContext {
+  /** This dispatch's spend ceiling, live: what is left, what is spent, and a
+   *  way to add a sub-dispatch's cost to the parent's loop (research). */
+  spend?: { remainingUsd: () => number; spentUsd: () => number; add: (usd: number) => void } | undefined;
+  /** 1 inside a research sub-dispatch; research refuses to nest. */
+  researchDepth?: number | undefined;
+  /** The dispatching agent type, so a sub-dispatch can choose its surface. */
+  agentType?: string | undefined;
   /** Same set already inlined into the user message by buildContextBlock() —
    *  read_project_file re-serves from here, it doesn't reach the filesystem. */
   contextFiles?: Array<{ path: string; content: string }> | undefined;

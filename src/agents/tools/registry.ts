@@ -55,6 +55,7 @@ export const REGISTRY: Map<string, ToolHandlerLoader> = new Map([
   ["process_output", async () => (await import("./processes.js")).processOutputHandler],
   ["stop_process", async () => (await import("./processes.js")).stopProcessHandler],
   ["update_plan", async () => (await import("./plan.js")).updatePlanHandler],
+  ["research", async () => (await import("./research.js")).researchHandler],
   ["install_plugin_from_github", async () => (await import("./install-plugin-from-github.js")).installPluginFromGitHubHandler],
   ["list_plugins", async () => (await import("./list-plugins.js")).listPluginsHandler],
   ["load_plugin_capability", async () => (await import("./load-plugin-capability.js")).loadPluginCapabilityHandler],

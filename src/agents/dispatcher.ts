@@ -241,6 +241,9 @@ export type DispatchOptions = z.infer<typeof dispatchOptionsSchema> & {
    *  caller from `hasSandbox`). Tools that can only work inside a running
    *  sandbox are then not offered: SANDBOX_ONLY_TOOLS. */
   sandboxAbsent?: boolean | undefined;
+  /** Set on a research sub-dispatch (tools/research.ts): it may not start
+   *  another, so research never nests. */
+  researchDepth?: number | undefined;
   projectFilesAreSavedCopy?: boolean | undefined;
   /** Does the task promise a RENDERABLE app? Decided from the user's prompt
    *  BEFORE the build starts (prompt-intent.ts) and never revised during it,
@@ -851,6 +854,10 @@ export class AgentDispatcher {
     const allMcpToolCalls: Array<{ id: string; name: string; serverName: string; isError: boolean }> = [];
     let requestedWriteAction = false;
     let loopCostUsd = 0;
+    // What research look-ups spent inside this dispatch. Their own dispatches
+    // charge it; it is added to the cost returned so the build's record and
+    // the outer ceiling checks see the whole of what this turn spent.
+    let subDispatchCostUsd = 0;
     let lastStopReason: string | undefined;
     let roundsUsed = 0;
     // One object for the whole loop: the model is expected to check, repair and
@@ -1094,7 +1101,7 @@ export class AgentDispatcher {
           // field separates the build the user is watching from an internal
           // fix-up whose prose was never written for them (stream-handler.ts,
           // NARRATING_USAGE_CATEGORIES).
-          { sessionId, agentType, taskId, outputPath, wsServer: buildReporter(), usageCategory },
+          { sessionId, agentType, taskId, outputPath, wsServer: buildReporter(), usageCategory, ...(options.researchDepth !== undefined ? { silent: true } : {}) },
         );
       } catch (err) {
         await usageLedger().fail(taskId, String(err)).catch(() => undefined);
@@ -1139,7 +1146,7 @@ export class AgentDispatcher {
             // they are deliberately not executed after the budget is reached.
             // Close their pending indicators rather than leaving a spinner
             // attached to a build that has already stopped.
-            emitCancelledToolCalls(
+            if (options.researchDepth === undefined) emitCancelledToolCalls(
               sessionId,
               streamResult.toolCalls,
               "the build reached its spending limit before this step ran",
@@ -1402,7 +1409,7 @@ export class AgentDispatcher {
         // and breaking here skips execution, so those results never came and
         // the last tool spun forever on a finished build. Whoever reads this
         // next: these emits are the only thing that ends that spinner.
-        emitCancelledToolCalls(
+        if (options.researchDepth === undefined) emitCancelledToolCalls(
           sessionId,
           streamResult.toolCalls,
           "the build reached its work-turn limit before this step ran",
@@ -1496,6 +1503,23 @@ export class AgentDispatcher {
           writeDenied,
           toolCallId: tc.id,
           ...(options.queryMode ? { queryMode: true } : {}),
+          // research spends out of THIS dispatch's ceiling, and the parent's
+          // loop must see what it spent or the two together pass the limit.
+          ...(costGuard
+            ? {
+                spend: {
+                  remainingUsd: () => Math.max(0, costGuard.maxUsd - costGuard.cumulativeUsd - loopCostUsd),
+                  spentUsd: () => costGuard.cumulativeUsd + loopCostUsd,
+                  add: (usd: number) => {
+                    if (Number.isFinite(usd) && usd > 0) { loopCostUsd += usd; subDispatchCostUsd += usd; }
+                  },
+                },
+              }
+            : {}),
+          ...(options.researchDepth !== undefined ? { researchDepth: options.researchDepth } : {}),
+          agentType,
+          provider: options.provider ?? "modal",
+          ...(options.userId !== undefined ? { userId: options.userId } : {}),
           ...(agenticBuild || options.queryMode
             ? {
                 projectId,
@@ -1644,7 +1668,9 @@ export class AgentDispatcher {
         const resultText = clipStoredResult(redactShellOutput(result).text);
 
         try {
-          buildReporter()?.emitToRoom(sessionId, "build:tool_result", {
+          // A research sub-dispatch reports to the agent that asked, not to the
+          // chat: its calls are neither shown nor stored as the session's own.
+          (options.researchDepth === undefined ? buildReporter() : null)?.emitToRoom(sessionId, "build:tool_result", {
             id: tc.id,
             tool: tc.name,
             result: toolResultFailed(result) ? "error" : "success",
@@ -1909,7 +1935,7 @@ export class AgentDispatcher {
       promptCache,
       inputTokens: totalInputTokens,
       outputTokens: totalOutputTokens,
-      costUsd: usage.costUsd,
+      costUsd: usage.costUsd + subDispatchCostUsd,
     };
   }
 

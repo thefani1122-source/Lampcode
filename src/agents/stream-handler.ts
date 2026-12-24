@@ -72,9 +72,13 @@ export async function handleAgentStream(
      *  whatever the default happened to be. Typecheck makes every caller
      *  say which kind of dispatch it is running. */
     usageCategory: UsageCategory
+    /** A research sub-dispatch (tools/research.ts): its prose is a report to
+     *  the agent that asked, never the user's chat. */
+    silent?: boolean
   }
 ): Promise<StreamResult> {
   const { sessionId, agentType, taskId, outputPath, wsServer, usageCategory } = opts
+  const silent = opts.silent === true
   let fullContent = ""
   let inputTokens = 0
   let cachedInputTokens = 0
@@ -174,6 +178,7 @@ export async function handleAgentStream(
   const NARRATING_USAGE_CATEGORIES = new Set<UsageCategory>(["build"])
 
   const narrate = (event: string, data: Record<string, unknown>): void => {
+    if (silent) return
     if (SILENT_AGENT_TYPES.has(agentType)) return
     if (!NARRATING_USAGE_CATEGORIES.has(usageCategory)) return
     emit(event, data)
