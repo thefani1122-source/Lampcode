@@ -12857,3 +12857,84 @@ that nothing was installed, but the status cannot tell an install that failed
 from a question that was answered.
 
 `npm test` 8,796 / 0 across 188 suites, typecheck and build 0, `e2e:cli` 95/95, `e2e:web` 65/65.
+
+## 2026-12-24 — the harness reviewed as the model meets it: "I have no read_file tool"
+
+Reported from the product: a model asked about a project said it could not read
+files because it had no read_file tool, and that its other tools had failed.
+
+**Wiring was not the problem.** A script loaded every registry entry: 57 tool
+definitions, 57 handlers, every handler imports and is a function; every name in
+the query allow-list and the local allow-list exists; no model-facing text still
+names a deleted tool (`list_files`, `search_code`, `check_page`, `check_types`,
+`run_tests` survive only in comments). What failed was what the tools ANSWERED.
+
+**1. The query path never starts a sandbox, and its tools answered as if a build
+were starting.** A question (`agentType: "query"`) reads `existingFiles`, which
+`loadProjectFiles` caps at `MAX_EDIT_CONTEXT_CHARS` = 60,000 — a BUILD's edit
+context, smaller than an ordinary Next.js project. Every file past the cap fell
+through to `readProjectFile`, found no live sandbox (`workspaceFor` is this
+process's memory, empty after every redeploy), and returned `NOT_READY`: "The
+sandbox is still starting… go ahead and write your files with write_files" — in a
+turn that offers no write tool. `web_fetch`, `fetch_reference` and `read_logs`
+gave the same sentence. A model told that, by every read it tries, reasonably
+says it cannot read files.
+ - `src/build/query-files.ts`: with no live sandbox (and not the user's folder) a
+   question reads the project's WHOLE saved copy from Supabase Storage, which is
+   synced on every write; storage wins where both hold a path; a storage failure
+   keeps what was loaded and is logged with its reason. `[query] project files for
+   this question` logs the count and which source.
+ - `glob` and `grep` say "the project's saved copy" instead of "this build's own
+   file set" when that is what they searched (`projectFilesAreSavedCopy`).
+ - `noSandboxAnswer` in `shared.ts`: on a question the answer starts `Error:`,
+   says no sandbox is running, and names the reads that work. A build keeps
+   `NOT_READY`, which is true there.
+ - `SANDBOX_ONLY_TOOLS` (look_at_page, browser_interact, the three probes,
+   web_fetch, fetch_reference, read_logs, shell) are not OFFERED to a question
+   when `hasSandbox` is false — the rule `dropUnconnectedServiceTools` already
+   applies to a lookup that can only say "not connected". The honest answer stays
+   behind them for a sandbox that dies mid-turn.
+
+**2. A tool the round did not offer was run.** `executeTool` runs any registered
+handler, and only `local_agent` checked the round's list. A read-only code-review
+turn whose model named `write_files` or `deploy_app` — from training, or from an
+earlier turn in its history — got them. Every surface now refuses a call outside
+the round's offered list (`notOfferedThisRound`, `Error:`, naming what IS offered).
+
+**3. Refusals were recorded as successes.** The event, the stored row and the
+terminal all used `startsWith("Error:")`. The approval gate answers `Denied:` and
+`Cancelled:`, so a command the person refused was a successful call;
+`toolResultFailed` is one rule for all three now. The dispatcher also returns
+`toolOutcomes` — each call and whether it failed — which the call names alone
+could not say.
+
+**And the two small issues from the skills test.** A local turn that changed
+nothing and whose install (or plugin change, or authored/run tool) never once
+succeeded is `completed`, not `success` (`LOCAL_ACTION_TOOLS`, `failedActions`);
+installer refusals start `Error:`. The skill index now says to describe skills
+from its lines, not by loading each body.
+
+**Drift removed.** The query user message carried a hand-written "AVAILABLE
+INSPECTION TOOLS" list naming github_query, vercel_query and the rest whether or
+not the service was connected, while the dispatcher drops an unconnected
+service's tool (bite 4). It is gone: the request's tool definitions are the list.
+The query system prompt now says a service's tool is offered only while it is
+connected.
+
+`scripts/harness-tools.test.ts` (37 checks) drives the REAL dispatcher against a
+scripted model on loopback: the refusal, the outcomes, the saved-copy labels, the
+no-sandbox answers, the sandbox-absent offer. Canaries 12/12 red.
+`request-shape.test.ts` pinned the exact `);` after the credentials filter and
+was loosened to the property. `npm test` 8,836 / 0 across 189 suites, typecheck and build 0, `e2e:cli` 95/95, `e2e:web` 65/65. **Not run:**
+a real query turn end to end through `runFastBuild` (the query branch is pinned at
+the source; no free harness drives it yet) and nothing with a real model.
+
+**Tool results — what is kept, for the record.** Within a turn every result is
+capped where it enters (`AGENTIC_TOOL_RESULT_CHARS`, 20,000), older rounds are
+compacted to 1,800 chars (900 under pressure), and `note_finding` notes are text
+blocks the compactor cannot touch. Across turns on the web, tool rows keep
+`metadata.resultText` (1,500 chars, at most 20 rows a session) and the most recent
+prior turn's four findings (400 chars each) travel into the next prompt. On the
+terminal, `.lampcode/memory/findings.json` keeps up to 40 `note_finding` notes
+across sessions. A long review's raw results are therefore NOT kept whole — only
+what the model chose to write down survives a compaction or a new turn.
