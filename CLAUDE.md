@@ -535,8 +535,11 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
     `package.json` engines, `NODE_FLOOR`, `bin.ts`'s inlined `[22, 19, 0]`, both `ci.yml` jobs,
     `mcp-ci.yml`, and the two host comments. **Proven 2026-12-23: a real build created,
     drove and killed a sandbox on 2.68.0.** Its Node path brings its own `undici` 8, which
-    ignores `HTTPS_PROXY` and replaces the process's global dispatcher when loaded — harmless
-    on Railway, which has no proxy, and a known gap for a CLI user behind one (HISTORY).
+    ignores `HTTPS_PROXY` and, on its first request, replaces the dispatcher Node's own fetch
+    uses. Fixed 2026-12-24 in `sandbox-driver.ts`: the SDK is handed the proxy
+    (`e2bProxyFromEnv`, NO_PROXY honoured) and Node's dispatcher is put back after each
+    create and connect (`keepingNodeFetchDispatcher`). With no proxy variable, as on
+    Railway, nothing changes. `scripts/e2b-proxy.test.ts` drives the real SDK.
 
     The original reason still holds underneath, which is why the floor can never go back below
     20.19.0: `e2b` is CommonJS and
@@ -1363,7 +1366,9 @@ directory), `lampcode build "<prompt>"`, `lampcode config` (what was resolved
 and from where), `lampcode session` (the interactive loop), `lampcode undo
 [force]` (reverse the last turn's file changes, since 2026-12-21 — see "Undo
 and approvals" below), `lampcode mcp [approve <name|all>]` (the user's own
-MCP servers, since 2026-12-22 — see "MCP on this machine" below) and
+MCP servers, since 2026-12-22 — see "MCP on this machine" below),
+`lampcode skills` and `lampcode memory` (read only, 2026-12-24; `/skills` and
+`/memory` in a session say the same) and
 `lampcode host` (one build at a time over
 stdin/stdout as JSON lines — what the desktop window talks to, not meant to be
 typed). **Bare
@@ -1571,8 +1576,9 @@ and `.claude/skills` via `projectSkillDir` — and loads a body on demand, the w
 Claude Code does. **Built-in skills are NOT offered locally**: they are written
 for the web's Next.js template. Not done: plugin commands and agents are loadable
 text, not slash commands or subagents (same as the web); MCP templates are not
-auto-connected; private GitHub repos need a token the terminal does not have; no
-`lampcode skills` command. Run with a real model on 2026-12-24 (a repo skill loaded unprompted and followed; installs from GitHub), which found two installer bugs that were on the web too — HISTORY.
+auto-connected; private GitHub repos need a token the terminal does not have.
+`lampcode skills` and `/skills` list the library, plugins, damaged records and the
+project's own skills (`src/cli/skills-command.ts`). Run with a real model on 2026-12-24 (a repo skill loaded unprompted and followed; installs from GitHub), which found two installer bugs that were on the web too — HISTORY.
 
 **The package ships `dist` and nothing else.** `npm pack --dry-run` before the
 `files` field: **551 files, 3.1 MB** — all of `src/`, `scripts/`, the skills,
@@ -1842,7 +1848,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 8,953 cases across 191 suites, costs nothing, needs no credentials
+npm test             # 8,988 cases across 192 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

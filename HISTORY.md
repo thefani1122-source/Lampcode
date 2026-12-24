@@ -13075,3 +13075,63 @@ dispatch when one is sent. Canaries 8/8 red. `npm test` 8,953 / 0, `e2e:web`
 
 The 2026-12-24 build turn itself was clean after the morning's fixes: one tool
 loop, the audit and acceptance, and no post-loop repair dispatch at all.
+
+## 2026-12-24 — the small things left, and the model looking at a picture
+
+Owner's instruction: finish the small remaining tasks, then a build test, with
+the model seeing an image if that is worth it, and no Playwright.
+
+**Done.**
+- **`lampcode skills`, `/skills`, `lampcode memory`.** The terminal could install
+  and load skills but not list them. One read-only function behind both doors
+  lists installed skills (disabled marked), plugins and what they carry, the
+  project's own `.agents/skills` and `.claude/skills`, and every damaged record by
+  path. A damaged record's owner cannot be read from it, so its PATH is named to
+  any user of the machine; its name and content never are.
+- **`--driver e2b` behind a proxy.** Measured here, not inferred: loading e2b
+  changes nothing, but its FIRST request replaces
+  `Symbol.for("undici.globalDispatcher.1")` (Node's fetch) with a
+  `Dispatcher1Wrapper` whose Agent ignores HTTPS_PROXY. Put back once, it stayed
+  put across a later SDK call. The `.2` slot is non-configurable and only undici
+  8 reads it, so it is left. The SDK is now handed the proxy itself.
+  `e2b-proxy.test.ts` uses the real SDK, a recording proxy and an API host that
+  does not resolve, so a request reaching the proxy proves the option was used.
+
+**Left, deliberately.** Self-tools on the CLI's `--driver e2b` reach for the web
+catalogue in Postgres; they are offered there only if the person sets
+`SELF_TOOLS_ENABLED=true`, and the tool then says the catalogue could not be
+read. And the local driver's `running(pattern)` matches the command it launched
+(`npm run dev`) where E2B's `pgrep -f` matches the process tree (`next`), so the
+dev-server diagnostic can read DEAD on the local driver. Nothing ships the
+template on the local driver, so that only touches the e2e harness's text.
+
+**The build test (real model, terminal, `LLM_SUPPORTS_IMAGES=true`, $0.26 in
+all).** An empty folder holding one PNG of a pricing card whose words and colours
+were NOT in the prompt ("Orbit Plus", "$17 / month", three features, "Begin
+free week", #7c3aed). Turn 1 ($0.233): the model looked at the image, wrote a
+page with every word and the card's exact colours (`#f1f5f9`, `#cbd5e1`,
+`#0f172a`), then — unprompted — rendered its own page with headless Chrome,
+looked at THAT, measured pixel boxes in both images with PIL, adjusted the CSS
+twice, and deleted its screenshot. It also used `edit_file`'s `edits` list for
+the first time on a real model: "Edited style.css — applied 2 edits". Turn 2
+($0.024): three content changes, `npm test` run by Lampcode and passing.
+
+**What it found, both fixed:**
+1. **Undo resurrected a file a command made.** Chrome wrote `page.png`, the model
+   deleted it with `delete_file`, and `lampcode undo` brought `page.png` back:
+   the journal took the command's bytes as the turn's starting state. The local
+   turn now tells the journal what the folder held at the start
+   (`absentInSnapshot`), and a file counts as absent then only when that is KNOWN
+   — the starting snapshot was complete and the file is listed now, so the
+   listing does not ignore it. Unknown keeps the copy: an ignored file that
+   existed, and a file a command replaced (a new inode, as `sed -i` makes), are
+   restored and never deleted, each with a case. The canary that made every file
+   "absent" deleted the ignored file, which is the outcome the rule exists to
+   prevent.
+2. **"→ Deleted" named nothing.** `delete_file` takes `paths`; its narration read
+   `path`. A list now names its first item and a count, `view_image` names its
+   file, and a case checks every narrated argument against its tool's schema.
+
+`npm test` 8,988 / 0 across 192 suites, typecheck 0, build 0, `e2e:cli` 95/95,
+`e2e:web` 68/68. Canaries for everything above red, after two cases were made to
+report red rather than crash.
