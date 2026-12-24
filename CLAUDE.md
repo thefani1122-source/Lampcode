@@ -1573,8 +1573,16 @@ removes it; another user's record is invisible; an id must be a UUID before it
 reaches a path. The local agent sees a bounded index (4,000 chars) of names and
 descriptions — library skills, plugin skills, and the repo's own `.agents/skills`
 and `.claude/skills` via `projectSkillDir` — and loads a body on demand, the way
-Claude Code does. **Built-in skills are NOT offered locally**: they are written
-for the web's Next.js template. Not done: plugin commands and agents are loadable
+Claude Code does. **The web's built-in skills are NOT offered locally** — they are
+written for its Next.js template — and since 2026-12-24 a built-in NAME is
+refused there: `load_skill` read it relative to the working directory, which is
+the person's folder, so a cloned repo's `src/skills/<name>.md` was served as a
+trusted built-in. What the terminal gets instead: five skills shipped in the
+bundle for this surface (`src/agents/local-skills.ts`, `lampcode:<name>` —
+check-your-work, browser-game, three-d-scene, ai-agent-app, cli-tool; a case
+fails if one names a tool the local agent is not offered), and the person's own
+`~/.agents/skills` and `~/.claude/skills` as `personal:<name>`, under every
+project-skill rule and served as untrusted data. Not done: plugin commands and agents are loadable
 text, not slash commands or subagents (same as the web); MCP templates are not
 auto-connected; private GitHub repos need a token the terminal does not have.
 `lampcode skills` and `/skills` list the library, plugins, damaged records and the
@@ -1848,7 +1856,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 8,988 cases across 192 suites, costs nothing, needs no credentials
+npm test             # 9,005 cases across 192 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

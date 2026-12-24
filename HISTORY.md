@@ -13135,3 +13135,49 @@ the first time on a real model: "Edited style.css — applied 2 edits". Turn 2
 `npm test` 8,988 / 0 across 192 suites, typecheck 0, build 0, `e2e:cli` 95/95,
 `e2e:web` 68/68. Canaries for everything above red, after two cases were made to
 report red rather than crash.
+
+## 2026-12-24 — skills for the terminal: what was missing once the mechanism existed
+
+The owner asked what was left now that skills install and load on demand.
+The MECHANISM was finished; what a turn could load was not. Three things:
+
+1. **A trust bug.** On the terminal and window, `load_skill("react-production")`
+   fell through to the web's built-in branch, which reads
+   `join(process.cwd(), "src", "skills", name + ".md")`. On the web the working
+   directory is the server's own checkout; here it is the PERSON'S FOLDER.
+   Reproduced: a temp folder holding `src/skills/react-production.md` had its
+   text returned as a built-in skill, without the untrusted-content banner a
+   project skill gets. In the packaged CLI the real built-ins are not even
+   shipped (`files` is `dist`), so the only way that branch could ever succeed
+   locally was by reading something a repository supplied. A built-in name is
+   now refused on this surface, naming what does exist.
+2. **Nothing for the kinds of build the terminal is for.** The web's skills are
+   Next.js-template guidance and stay off here. Five were written for this
+   surface and ship as text in the bundle, never read off the disk:
+   `check-your-work` (the order to verify in; a server through start_process
+   and a status code; a headless-browser screenshot into `.lampcode/shots/`,
+   which is git-ignored and outside undo, then view_image; never claim a look
+   that did not happen — the same loop the model invented on its own in the
+   image test that morning), `browser-game`, `three-d-scene`, `ai-agent-app`
+   and `cli-tool`. Each is about what a model gets WRONG without it (a
+   variable timestep, an unlit standard material, an unbounded agent loop, a
+   CLI that writes data to stderr), not a tutorial. A case fails if a skill
+   names a tool the local agent is not offered — the canary proved it by
+   naming `read_logs`; the first attempt at that canary changed nothing,
+   because the phrase it replaced crossed a line break, and it read green.
+3. **The person's own skills.** Claude Code reads `~/.claude/skills`; the
+   agents convention is `~/.agents/skills`. Both are read now as
+   `personal:<name>` with every project-skill rule (folder name is the
+   identifier, symlinks refused, 24 KB, a description required) and served as
+   untrusted data, because a file in a home directory can be written by
+   something other than the person.
+
+The index lists library, plugin, project, personal, then Lampcode's own —
+LAST, so a full index drops ours before the person's. `list_skills` and
+`lampcode skills` name all of them. A test of the ordering first passed for the
+wrong reason and then failed for the wrong reason: the index header now
+contains the word `lampcode:`, so `indexOf` found the header (bite 27).
+
+Not done: no real-model run of a skill being chosen for a game or 3D prompt.
+`npm test` 9,005 / 0, typecheck 0, build 0, `e2e:cli` 95/95; the built CLI's
+`lampcode skills` lists the five. Canaries 6/6 red.
