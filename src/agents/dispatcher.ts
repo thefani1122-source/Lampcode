@@ -181,6 +181,10 @@ export type DispatchOptions = z.infer<typeof dispatchOptionsSchema> & {
    *  is already warming. Turn count is bounded by config.AGENTIC_MAX_TURNS and,
    *  as the real budget, by the same in-loop costGuard every tool round uses. */
   agenticBuild?: boolean | undefined;
+  /** The round cap for an agentic dispatch, when the caller's surface needs a
+   *  different one from config.AGENTIC_MAX_TURNS. Ignored unless a positive
+   *  integer. The costGuard stays the real budget either way. */
+  maxRounds?: number | undefined;
   /** The person's own request, used ONLY to rank MCP tools when there are more
    *  of them than a round can carry. Absent means no ranking signal, which
    *  degrades to "keep the first N in a stable order" — never to sending all. */
@@ -882,7 +886,11 @@ export class AgentDispatcher {
     // the model is writing, looking at the result and repairing, which is
     // several round-trips by design. The costGuard below is the real budget;
     // this cap only stops a model that never declares itself finished.
-    const maxRounds = agenticBuild ? config.AGENTIC_MAX_TURNS : MAX_TOOL_ROUNDTRIPS;
+    const maxRounds = !agenticBuild
+      ? MAX_TOOL_ROUNDTRIPS
+      : Number.isInteger(options.maxRounds) && (options.maxRounds ?? 0) > 0
+        ? (options.maxRounds as number)
+        : config.AGENTIC_MAX_TURNS;
     const generatedFiles: Record<string, string> = {};
     const deletedFiles = new Set<string>();
     const pseudoToolCalls: string[] = [];

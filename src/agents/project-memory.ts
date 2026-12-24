@@ -39,6 +39,7 @@ import { lstat, readFile, realpath, rm, mkdir } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { redactShellOutput } from "../verify/shell-policy.js";
 import { describeUndo, ensureIgnored, undoLastTurn, writeAtomic, type UndoResult } from "../preview/turn-journal.js";
+import { clearUnfinished, describeUnfinished, readUnfinished } from "./unfinished-work.js";
 
 // ── Project instructions ─────────────────────────────────────────────────────
 
@@ -342,19 +343,26 @@ export function findingsBlock(
 /** What `/forget` prints, for every surface that offers it. */
 export async function forgetLines(dir: string): Promise<string[]> {
   const r = await forgetAllFindings(dir);
+  const open = await readUnfinished(dir);
+  await clearUnfinished(dir);
   return [
     r.wasDamaged
       ? "Deleted the damaged memory file. The next turn starts a fresh one; instruction files are untouched."
       : r.removed > 0
         ? `Forgot ${r.removed} finding(s). The next turn starts without them; instruction files are untouched.`
         : "There were no kept findings to forget.",
+    ...(open.state === "absent" ? [] : ["Also dropped the record of unfinished work; \"continue\" will not resume it."]),
   ];
 }
 
 /** What `/memory` prints, read fresh. */
 export async function memoryLines(dir: string): Promise<string[]> {
-  const [instructions, findings] = await Promise.all([readProjectInstructions(dir), readFindings(dir)]);
-  return describeMemory(dir, instructions, findings);
+  const [instructions, findings, open] = await Promise.all([
+    readProjectInstructions(dir),
+    readFindings(dir),
+    readUnfinished(dir),
+  ]);
+  return [...describeMemory(dir, instructions, findings), ...describeUnfinished(open)];
 }
 
 /** What `/memory` prints. */
@@ -412,6 +420,12 @@ export async function undoTurnWithMemory(
     );
     if (!forgot.ok) lines.push(`That turn's findings were NOT forgotten: ${forgot.reason}.`);
     else if (forgot.removed > 0) lines.push(`Also forgot the ${forgot.removed} finding(s) that turn wrote down.`);
+    // Its checklist described files that are now put back.
+    const open = await readUnfinished(dir).catch(() => null);
+    if (open?.state === "ok" && open.work.turnId === result.turn.turnId) {
+      await clearUnfinished(dir);
+      lines.push(`Also dropped the unfinished-work record that turn left; "continue" will not resume it.`);
+    }
   }
   return { result, lines };
 }

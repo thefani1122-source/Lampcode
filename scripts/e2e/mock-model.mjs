@@ -37,6 +37,11 @@ export const TOOL_PROMPT = "SELF-TOOL: write a tool that counts lines in src, th
 export const TOOL_AGAIN_PROMPT = "SELF-TOOL-AGAIN: count the lines in src again.";
 export const TOOL_REPLY = "The counting tool said:";
 export const TOOL_ABSENT_REPLY = "No tool-writing tool was offered to me.";
+// A request too big for one turn: the first turn plans and keeps writing until
+// its round limit stops it; "continue" must arrive with the plan restored.
+export const BIG_PROMPT = "BIG-BUILD: build the whole level editor.";
+export const BIG_DONE_REPLY = "The level editor is finished: all three steps are done.";
+export const BIG_NOT_RESUMED_REPLY = "I was not told about any unfinished work.";
 const COUNT_MANIFEST = {
   slug: "count-lines",
   name: "Count lines",
@@ -124,6 +129,35 @@ function reply(j, requests) {
     return { content: NOTE_REPLY };
   }
   if (toolNames.length > 0 && firstUser.includes(`USER MESSAGE:\n${RECALL_PROMPT}`)) return { content: RECALL_REPLY };
+  if (toolNames.includes("update_plan") && firstUser.includes(`USER MESSAGE:\n${BIG_PROMPT}`)) {
+    // Never finishes on its own: plan, then one file per round, until the cap.
+    const call = (name, args) => ({
+      tool_calls: [{ index: 0, id: `call_big_${toolResults}`, type: "function", function: { name, arguments: JSON.stringify(args) } }],
+      finish: "tool_calls",
+    });
+    if (toolResults === 0) {
+      return call("update_plan", { steps: [
+        { step: "grid model", status: "in_progress" },
+        { step: "tile palette", status: "pending" },
+        { step: "save and load", status: "pending" },
+      ] });
+    }
+    return call("write_files", { files: [{ path: `editor/part-${toolResults}.js`, content: `export const part = ${toolResults};\n` }] });
+  }
+  if (toolNames.includes("update_plan") && firstUser.includes("USER MESSAGE:\ncontinue")) {
+    if (!firstUser.includes("UNFINISHED WORK") || !firstUser.includes("[>] grid model")) return { content: BIG_NOT_RESUMED_REPLY };
+    if (toolResults === 0) {
+      return {
+        tool_calls: [{ index: 0, id: "call_big_done", type: "function", function: { name: "update_plan", arguments: JSON.stringify({ steps: [
+          { step: "grid model", status: "done" },
+          { step: "tile palette", status: "done" },
+          { step: "save and load", status: "done" },
+        ] }) } }],
+        finish: "tool_calls",
+      };
+    }
+    return { content: BIG_DONE_REPLY };
+  }
   if (toolNames.length > 0 && firstUser.includes(`USER MESSAGE:\n${MCP_PROMPT}`)) {
     if (!toolNames.includes("notes__get_note")) return { content: MCP_ABSENT_REPLY };
     if (toolResults === 0) {

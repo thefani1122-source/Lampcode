@@ -73,10 +73,39 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 import { costCeiling } from "../server/cost-ceiling.js";
 import { cancelledSessions, runningSessions } from "./cancel-registry.js";
+import { currentPlan, forgetPlan, seedPlan } from "../agents/tools/plan.js";
+import {
+  applyUnfinished,
+  decideUnfinished,
+  readUnfinished,
+  resumeHint,
+  unfinishedBlock,
+  type UnfinishedDecision,
+  type UnfinishedRead,
+} from "../agents/unfinished-work.js";
 import type { BuildOutcome } from "../db/schema.js";
 
 /** Same variable and default as the build path: one ceiling, one meaning. */
 const MAX_TURN_COST_USD = costCeiling("MAX_BUILD_COST_USD", 1.0);
+
+/**
+ * Rounds a local turn may take when AGENTIC_MAX_TURNS is not set.
+ *
+ * The config default is 12, chosen for the web, where production sets 40. A
+ * terminal user sets nothing, so every local turn got 12: enough to fix a bug,
+ * nowhere near enough to build a program from an empty folder, and the turn
+ * ended "I ran out of rounds" with the work half done. The spending ceiling
+ * stays the real budget; this cap only stops a model that never says it is
+ * done. An explicit AGENTIC_MAX_TURNS always wins.
+ */
+export const LOCAL_DEFAULT_ROUNDS = 60;
+
+export function localMaxRounds(
+  env: Record<string, string | undefined> = process.env,
+  configured: number = config.AGENTIC_MAX_TURNS,
+): number {
+  return (env["AGENTIC_MAX_TURNS"] ?? "").trim() !== "" ? configured : LOCAL_DEFAULT_ROUNDS;
+}
 
 function countToolCalls(calls: Array<{ name: string }>): Record<string, number> {
   const counts: Record<string, number> = {};
@@ -129,6 +158,8 @@ export function localTaskDescription(args: {
   findings?: string;
   /** `machineLine(...)`; "" leaves it out. */
   machine?: string;
+  /** `unfinishedBlock(...)` when an earlier turn left work open; "" for none. */
+  unfinished?: string;
 }): string {
   const historyBlock =
     args.history.length === 0
@@ -142,7 +173,9 @@ export function localTaskDescription(args: {
   // Instructions first: they are the standing rules for everything below.
   const memory = [args.instructions ?? "", args.findings ?? ""].filter((b) => b !== "").map((b) => `${b}\n\n`).join("");
   const machine = args.machine ? `${args.machine}\n` : "";
-  return `${memory}${historyBlock}${machine}${args.repoMap}\n\nUSER MESSAGE:\n${args.prompt}`;
+  // Last before the map, so it sits next to the message it may be continued by.
+  const unfinished = args.unfinished ? `${args.unfinished}\n\n` : "";
+  return `${memory}${historyBlock}${unfinished}${machine}${args.repoMap}\n\nUSER MESSAGE:\n${args.prompt}`;
 }
 
 /**
@@ -316,12 +349,27 @@ export async function runLocalAgent(
     }
 
     server?.thinking(sessionId, { text: "Reading your project…", sessionId, internal: true });
-    const [repoMap, history, instructions, memory] = await Promise.all([
+    const [repoMap, history, instructions, memory, unfinishedRead] = await Promise.all([
       buildRepoMap(dir),
       loadProjectConversation(projectId, { excludeSessionId: sessionId }),
       readProjectInstructions(dir),
       readFindings(dir),
+      readUnfinished(dir).catch(
+        (err: unknown): UnfinishedRead => ({ state: "damaged", reason: err instanceof Error ? err.message : String(err) }),
+      ),
     ]);
+    // The checklist an earlier turn left open becomes this turn's plan, so
+    // update_plan continues it. Damaged is said, and never overwritten below.
+    const unfinished = unfinishedRead.state === "ok" ? unfinishedRead.work : null;
+    if (unfinished !== null) seedPlan(sessionId, unfinished.plan);
+    const seededPlan = [...currentPlan(sessionId)];
+    if (unfinishedRead.state === "damaged") {
+      server?.thinking(sessionId, {
+        text: `The record of unfinished work in this folder could not be read: ${unfinishedRead.reason}. It was not used and will not be overwritten; /forget deletes it.`,
+        sessionId,
+        internal: true,
+      });
+    }
     // Said where the person can see it, not only logged: a damaged memory is
     // a turn that starts without what earlier turns learnt (bite 25).
     if (memory.state === "damaged") {
@@ -338,6 +386,7 @@ export async function runLocalAgent(
         instructionFiles: instructions.files.map((f) => f.name),
         findings: memory.findings.length,
         memoryState: memory.state,
+        unfinished: unfinishedRead.state,
       },
       "[local-agent] turn starting",
     );
@@ -353,6 +402,7 @@ export async function runLocalAgent(
           prompt,
           instructions: instructions.text,
           findings: findingsBlock(memory.findings),
+          unfinished: unfinished !== null ? unfinishedBlock(unfinished) : "",
           machine: (() => {
             const shell = localShell();
             return machineLine(process.platform, shell.ok ? shell.label : "bash");
@@ -365,6 +415,7 @@ export async function runLocalAgent(
       projectId,
       enableTools: true,
       agenticBuild: true,
+      maxRounds: localMaxRounds(),
       // There is no preview in the user's folder (M1): the page gate starts
       // "unavailable", decided here from the surface, never by the model.
       noPreview: true,
@@ -444,6 +495,33 @@ export async function runLocalAgent(
       durationMs: Date.now() - startedMs,
     };
 
+    // Work this turn leaves open is kept for the next (unfinished-work.ts).
+    // A failure to save is said and never fails the turn.
+    let leftOpen: UnfinishedDecision = { action: "keep" };
+    if (unfinishedRead.state !== "damaged") {
+      leftOpen = decideUnfinished(
+        {
+          turnId: sessionId,
+          prompt,
+          budgetExhausted: result.budgetExhausted,
+          turnsExhausted: result.turnsExhausted,
+          plan: currentPlan(sessionId),
+          seededPlan,
+          changed,
+        },
+        unfinished,
+      );
+      await applyUnfinished(dir, leftOpen).catch((err: unknown) => {
+        logger.warn({ sessionId, projectId, err }, "[local-agent] unfinished work was not saved");
+        server?.thinking(sessionId, {
+          text: `What this turn left unfinished was not saved for the next turn: ${err instanceof Error ? err.message : String(err)}`,
+          sessionId,
+          internal: true,
+        });
+        leftOpen = { action: "keep" };
+      });
+    }
+
     const verdict = checked === null ? null : checksVerdict(checked.results);
     const status = localTurnStatus({ answered: answered !== "", changed: changed.length, cutShort, checks: verdict });
     await buildStore().finishBuild(projectId, sessionId, {
@@ -475,7 +553,7 @@ export async function runLocalAgent(
       totalFiles: changed.length,
       kind: "turn",
       summary,
-      ...(changed.length > 0 || undoable || stillRunning !== ""
+      ...(changed.length > 0 || undoable || stillRunning !== "" || leftOpen.action === "save"
         ? {
             hint: (
               (changedByTools.length > 0
@@ -486,6 +564,9 @@ export async function runLocalAgent(
                 : "") +
               (changed.length > 0 ? `${verificationLine(verdict)} ` : "") +
               (stillRunning !== "" ? `${stillRunning} ` : "") +
+              (leftOpen.action === "save"
+                ? `${resumeHint(leftOpen.work, { rounds: localMaxRounds(), costUsd: MAX_TURN_COST_USD })} `
+                : "") +
               (undoable ? UNDO_HINT : "")
             ).trim(),
           }
@@ -528,6 +609,7 @@ export async function runLocalAgent(
   } finally {
     // Idempotent: closes the record if neither path above did (a cancel).
     await endWorkspaceTurn(projectId).catch(() => null);
+    forgetPlan(sessionId);
     runningSessions.delete(sessionId);
   }
 }

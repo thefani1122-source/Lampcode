@@ -70,3 +70,14 @@ export const updatePlanHandler: ToolHandler = async (args, ctx) => {
 export function currentPlan(sessionId: string): readonly PlanStep[] {
   return plans.get(sessionId) ?? [];
 }
+
+/** Hands a new turn the checklist an earlier turn left unfinished, so
+ *  update_plan continues it rather than starting from nothing. */
+export function seedPlan(sessionId: string, steps: readonly PlanStep[]): void {
+  if (steps.length > 0) plans.set(sessionId, steps.slice(0, PLAN_MAX_STEPS).map((s) => ({ ...s })));
+}
+
+/** Drops a finished turn's plan: the map is process-wide and a session runs many turns. */
+export function forgetPlan(sessionId: string): void {
+  plans.delete(sessionId);
+}

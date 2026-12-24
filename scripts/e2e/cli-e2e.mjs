@@ -34,7 +34,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   BUILD_REPLY, CHECK_FAILURE_TEXT, FINDING_TEXT, INSTALL_COMMAND, INSTALL_REPLY, MCP_ABSENT_REPLY, MCP_PROMPT, MCP_REPLY, NOTE_PROMPT, TOOL_ABSENT_REPLY, TOOL_AGAIN_PROMPT, TOOL_PROMPT, TOOL_REPLY,
-  QUERY_REPLY, RECALL_PROMPT, startMockModel,
+  QUERY_REPLY, RECALL_PROMPT, startMockModel, BIG_PROMPT, BIG_DONE_REPLY, BIG_NOT_RESUMED_REPLY,
 } from "./mock-model.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -191,6 +191,19 @@ const st1 = await run(["build", TOOL_PROMPT, "--dir", toolProject], toolEnv);
 const st2 = await run(["build", TOOL_AGAIN_PROMPT, "--dir", toolProject], toolEnv);
 const stOff = await run(["build", TOOL_PROMPT, "--dir", toolProject], { ...toolEnv, SELF_TOOLS_ENABLED: "false" });
 const toolRecord = join(toolHome, ".lampcode", "tools", "count-lines", "record.json");
+// A request bigger than one turn (asserted below).
+const bigProject = mkdtempSync(join(tmpdir(), "lampcode-e2e-big-"));
+// Its own HOME, so the log-file counts above stay about the first six turns.
+const bigEnv = { ...env, ...homeVars(mkdtempSync(join(tmpdir(), "lampcode-e2e-bighome-"))) };
+const big1 = await run(["build", BIG_PROMPT, "--dir", bigProject, "--yes"], { ...bigEnv, AGENTIC_MAX_TURNS: "3" });
+writeFileSync(join(home, "turn-big-1.log"), big1.out);
+const unfinishedPath = join(bigProject, ".lampcode", "memory", "unfinished.json");
+const kept = existsSync(unfinishedPath) ? JSON.parse(readFileSync(unfinishedPath, "utf8")) : null;
+const big2 = await run(["build", "continue", "--dir", bigProject, "--yes"], bigEnv);
+writeFileSync(join(home, "turn-big-2.log"), big2.out);
+const big2First = big2.requests.find((r) => r.tools > 0);
+const recordLeftAfterBig2 = existsSync(unfinishedPath);
+const big3 = await run(["build", "continue", "--dir", bigProject, "--yes"], bigEnv);
 await mock.close();
 
 // ── asserted: what phase 1 fixed ──────────────────────────────────────────
@@ -384,6 +397,22 @@ ok("the next turn — a new process — finds it with search_tools and runs it",
 ok("the run says the network was not limited here, never that it was denied",
   /Lampcode cannot enforce that here/.test(st2.out) && !/Outbound network was denied/.test(st1.out + st2.out), st2.out.slice(-900));
 ok("SELF_TOOLS_ENABLED=false takes the tools away", stOff.code === 0 && stOff.out.includes(TOOL_ABSENT_REPLY), stOff.out.slice(-400));
+
+// ── a request bigger than one turn ─────────────────────────────────────────
+// The first turn is capped at 3 rounds and never finishes; "continue" is a new
+// process, and must be handed the request and the checklist it left.
+console.log("── work bigger than one turn ──");
+ok("a turn stopped by its round limit says how to resume, and why it stopped",
+  /round limit \(3/.test(big1.out) && /Say "continue"/.test(big1.out), big1.out.slice(-700));
+ok("the request and the checklist are kept on disk for the next turn",
+  kept?.work?.request === BIG_PROMPT && kept?.work?.reason === "rounds" && kept?.work?.plan?.length === 3 &&
+    kept.work.changed.some((f) => f.startsWith("editor/")), JSON.stringify(kept));
+ok("\"continue\" — a new process — is handed the original request and the plan, marks and all",
+  !!big2First && big2First.body.includes("UNFINISHED WORK") && big2First.body.includes(BIG_PROMPT) && big2First.body.includes("[>] grid model"),
+  big2First?.body.slice(0, 600));
+ok("and finishes from there", big2.code === 0 && big2.out.includes(BIG_DONE_REPLY) && !big2.out.includes(BIG_NOT_RESUMED_REPLY), big2.out.slice(-600));
+ok("a plan finished in full clears the record", !recordLeftAfterBig2);
+ok("so a later \"continue\" is not handed finished work again", big3.out.includes(BIG_NOT_RESUMED_REPLY), big3.out.slice(-400));
 
 // ── reported, not asserted: what phase 2 has not fixed yet ────────────────
 const dbAttempts = logBodies.match(/DATABASE_URL is not set/g)?.length ?? 0;
