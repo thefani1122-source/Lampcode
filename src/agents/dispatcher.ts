@@ -381,6 +381,17 @@ export interface DispatchResult {
 
 // ── AgentDispatcher ───────────────────────────────────────────────────────────
 
+/**
+ * Rounds a dispatch may take. A plain tool dispatch keeps MAX_TOOL_ROUNDTRIPS;
+ * an agentic one takes the caller's cap when it is a positive integer and
+ * config.AGENTIC_MAX_TURNS otherwise — a NaN or zero cap is no cap at all
+ * (bite 26), so neither is ever used.
+ */
+export function roundCap(agenticBuild: boolean, requested: number | undefined, configured: number): number {
+  if (!agenticBuild) return MAX_TOOL_ROUNDTRIPS;
+  return Number.isInteger(requested) && (requested ?? 0) > 0 ? (requested as number) : configured;
+}
+
 export class AgentDispatcher {
   private readonly gateway: ModelGateway;
   private readonly tracker: TokenTracker;
@@ -886,11 +897,7 @@ export class AgentDispatcher {
     // the model is writing, looking at the result and repairing, which is
     // several round-trips by design. The costGuard below is the real budget;
     // this cap only stops a model that never declares itself finished.
-    const maxRounds = !agenticBuild
-      ? MAX_TOOL_ROUNDTRIPS
-      : Number.isInteger(options.maxRounds) && (options.maxRounds ?? 0) > 0
-        ? (options.maxRounds as number)
-        : config.AGENTIC_MAX_TURNS;
+    const maxRounds = roundCap(agenticBuild, options.maxRounds, config.AGENTIC_MAX_TURNS);
     const generatedFiles: Record<string, string> = {};
     const deletedFiles = new Set<string>();
     const pseudoToolCalls: string[] = [];

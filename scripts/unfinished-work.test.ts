@@ -163,9 +163,14 @@ const end = (o: Partial<Parameters<typeof uw.decideUnfinished>[0]>) => ({
   ok("an explicit value always wins", local.localMaxRounds({ AGENTIC_MAX_TURNS: "8" }, 8) === 8);
 
   const strip = (src: string) => src.split("\n").filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l)).join("\n");
+  const { roundCap } = await import("../src/agents/dispatcher.js");
+  ok("an agentic dispatch takes the caller's round cap", roundCap(true, 60, 12) === 60);
+  ok("…and the configured one when none is given", roundCap(true, undefined, 12) === 12);
+  ok("…never a zero, negative, fractional or NaN cap", [0, -3, 2.5, Number.NaN].every((n) => roundCap(true, n, 12) === 12));
+  ok("a plain tool dispatch is not changed by it", roundCap(false, 60, 12) === roundCap(false, undefined, 12) && roundCap(false, 60, 12) !== 60);
   const disp = strip(readFileSync(new URL("../src/agents/dispatcher.ts", import.meta.url), "utf8"));
-  const cap = disp.slice(disp.indexOf("const maxRounds ="), disp.indexOf("const maxRounds =") + 300);
-  ok("the dispatcher's round cap reads the caller's maxRounds", disp.includes("const maxRounds =") && cap.includes("options.maxRounds"));
+  ok("the dispatch loop uses it with the caller's value",
+    /const maxRounds = roundCap\(agenticBuild, options\.maxRounds, config\.AGENTIC_MAX_TURNS\);/.test(disp));
   const run = strip(readFileSync(new URL("../src/build/run-local-agent.ts", import.meta.url), "utf8"));
   ok("the local turn passes it", /maxRounds:\s*localMaxRounds\(\)/.test(run));
   ok("the local turn restores the plan before it dispatches",
