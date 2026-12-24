@@ -222,6 +222,35 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
 // outside with fixed if-statements. Each one delegates to an e2b-service export
 // that the existing fix loops already use, so nothing new touches the sandbox.
 export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
+  // update_plan was terminal-only until 2026-12-24; the web build is where the
+  // longest work happens and it had no checklist at all. The terminal keeps a
+  // description that says the person sees it (LOCAL_TOOL_DESCRIPTIONS); the web
+  // frontend does not render build:plan, so this one does not claim it.
+  {
+    name: "update_plan",
+    description:
+      "Keep a short checklist for work that takes many steps — an app with several screens, a change across many files. The current list comes back on every call, so it survives when older context is compacted. " +
+      "Each call REPLACES the whole list, so always send every step. Each step is pending, in_progress or done, and at most one is in_progress. Mark a step done only once you have checked it (it ran, it passed), not when you have written it. " +
+      "Skip it for a small task that one or two edits finish.",
+    input_schema: {
+      type: "object",
+      properties: {
+        steps: {
+          type: "array",
+          description: "The whole plan, in order.",
+          items: {
+            type: "object",
+            properties: {
+              step: { type: "string", description: "One concrete step, e.g. \"Scaffold a Vite + TypeScript project\"." },
+              status: { type: "string", enum: ["pending", "in_progress", "done"] },
+            },
+            required: ["step", "status"],
+          },
+        },
+      },
+      required: ["steps"],
+    },
+  },
   {
     name: "checkpoint",
     description:
@@ -1297,31 +1326,6 @@ export const LOCAL_ONLY_TOOLS: ToolDefinition[] = [
       type: "object",
       properties: { name: { type: "string", description: "The label given to start_process." } },
       required: ["name"],
-    },
-  },
-  {
-    name: "update_plan",
-    description:
-      "Keep a short checklist for work that takes many steps — building an app or a game from an empty folder, a change across many files. The user sees it as it changes. " +
-      "Each call REPLACES the whole list, so always send every step. Each step is pending, in_progress or done, and at most one is in_progress. Mark a step done only once you have checked it (it ran, it passed), not when you have written it. " +
-      "Skip it for a small task that one or two edits finish.",
-    input_schema: {
-      type: "object",
-      properties: {
-        steps: {
-          type: "array",
-          description: "The whole plan, in order.",
-          items: {
-            type: "object",
-            properties: {
-              step: { type: "string", description: "One concrete step, e.g. \"Scaffold a Vite + TypeScript project\"." },
-              status: { type: "string", enum: ["pending", "in_progress", "done"] },
-            },
-            required: ["step", "status"],
-          },
-        },
-      },
-      required: ["steps"],
     },
   },
 ];

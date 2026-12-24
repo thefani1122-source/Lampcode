@@ -202,8 +202,25 @@ ok("a failed read is not an action: a question that read a missing file still an
 ok("the skill index says to describe skills from its lines, not by loading them",
   /To say WHICH skills exist or what\s+one is for, answer from these lines/.test(skillIndexBlock([{ name: "x", description: "y" }] as never, [])));
 
-// ── 4. The wiring that the behaviour above depends on ───────────────────────
 const code = (p: string) => readFileSync(p, "utf8").split("\n").filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l)).join("\n");
+
+// ── update_plan reaches the web build, with words true for each surface ─────
+{
+  const tools = await import("../src/agents/tools.js");
+  const local = await import("../src/agents/local-agent-tools.js");
+  const web = tools.AGENTIC_BUILD_TOOLS.find((t) => t.name === "update_plan");
+  ok("the web build offers update_plan", web !== undefined);
+  ok("no list carries update_plan twice",
+    [...tools.TOOL_DEFINITIONS, ...tools.AGENTIC_BUILD_TOOLS, ...tools.LOCAL_ONLY_TOOLS].filter((t) => t.name === "update_plan").length === 1);
+  ok("the web description does not claim the person sees the plan (the web page does not render build:plan)",
+    web !== undefined && !/user sees/i.test(web.description));
+  ok("the terminal keeps the description that says the person sees it",
+    /The user sees it as it changes/.test(local.LOCAL_TOOL_DESCRIPTIONS["update_plan"] ?? ""));
+  ok("a question is not offered update_plan", !(await import("../src/agents/tool-disclosure.js")).QUERY_MODE_READONLY_TOOL_NAMES.has("update_plan"));
+  ok("the web build forgets its plan when it ends", /finally \{\s*runningSessions\.delete\(sessionId\);[\s\S]{0,120}forgetPlan\(sessionId\);/.test(code("src/build/run-fast-build.ts")));
+}
+
+// ── 4. The wiring that the behaviour above depends on ───────────────────────
 const run = code("src/build/run-fast-build.ts");
 ok("the query dispatch reads the saved copy, not the capped edit context",
   /projectFiles: queryFiles\.files,/.test(run) && /queryProjectFiles\(\{/.test(run) && !/agentType: "query",[\s\S]{0,900}projectFiles: existingFiles,/.test(run));

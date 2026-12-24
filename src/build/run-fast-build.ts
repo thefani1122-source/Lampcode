@@ -56,6 +56,7 @@ import { capturePreviewScreenshot, captureStorage, checkInteractions, checkRende
 import { getUserSupabasePreviewCreds, isUserSupabaseConnected, getUserSupabaseMcpAuth, getConnectedMcpServers, getConnectedServicesSummary, getUserVercelDeployToken, getUserVercelTeamId, getUserGitHubToken, getRestProviderCredentials } from "../server/routes/integrations.js";
 import { classifyPromptIntent } from "../agents/prompt-intent.js";
 import { queryProjectFiles } from "./query-files.js";
+import { forgetPlan } from "../agents/tools/plan.js";
 import { loadProjectConversation } from "../websocket/message-recorder.js";
 import { applySupabaseSchema } from "../mcp/supabase-mcp.js";
 import { config } from "../server/config.js";
@@ -6683,5 +6684,7 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     });
   } finally {
     runningSessions.delete(sessionId);
+    // update_plan's map is process-wide; a server runs many builds.
+    forgetPlan(sessionId);
   }
 }
