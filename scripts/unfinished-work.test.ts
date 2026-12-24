@@ -170,7 +170,7 @@ const end = (o: Partial<Parameters<typeof uw.decideUnfinished>[0]>) => ({
   ok("a plain tool dispatch is not changed by it", roundCap(false, 60, 12) === roundCap(false, undefined, 12) && roundCap(false, 60, 12) !== 60);
   const disp = strip(readFileSync(new URL("../src/agents/dispatcher.ts", import.meta.url), "utf8"));
   ok("the dispatch loop uses it with the caller's value",
-    /const maxRounds = roundCap\(agenticBuild, options\.maxRounds, config\.AGENTIC_MAX_TURNS\);/.test(disp));
+    /const maxRounds = roundCap\(agenticBuild, options\.maxRounds, config\.AGENTIC_MAX_TURNS[,)]/.test(disp));  // a 4th argument, queryMode, since 2026-12-24
   const run = strip(readFileSync(new URL("../src/build/run-local-agent.ts", import.meta.url), "utf8"));
   ok("the local turn passes it", /maxRounds:\s*localMaxRounds\(\)/.test(run));
   ok("the local turn restores the plan before it dispatches",

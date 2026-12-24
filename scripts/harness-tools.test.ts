@@ -203,6 +203,29 @@ try {
     JSON.stringify(resultEvents) === '["research"]', JSON.stringify(resultEvents));
   ok("the parent's returned cost includes the look-up's (2 child requests + 2 parent)",
     parent.costUsd > 0 && Math.abs(parent.costUsd - 2 * (await childCost())) < 1e-9, `${parent.costUsd}`);
+
+  // ── 5. a question is not cut off mid-read, and always gets to answer ─────
+  // Measured 2026-12-24 on a real project: 3 round trips, the third still
+  // reading, and the turn ended with no answer at all.
+  seen.length = 0;
+  const read = [{ name: "read_file", args: { path: "lib/cart.ts" } }];
+  script = [read, read, read, read, read, "Four reads later: the cart sums its items."];
+  const r5 = await getDispatcher().dispatch(query("s5"));
+  ok("a question may take more than three rounds of reading", (r5.finalContent || r5.content).includes("Four reads later") && !r5.turnsExhausted, `${r5.finalContent} turnsExhausted=${r5.turnsExhausted}`);
+
+  seen.length = 0;
+  script = [read, read, "Answered from two reads."];
+  const r6 = await getDispatcher().dispatch({ ...query("s6"), maxRounds: 2 });
+  const lastUser = JSON.stringify((seen[2] as { messages?: unknown[] }).messages?.slice(-2));
+  const { LAST_TOOL_ROUND_NOTE } = await import("../src/agents/dispatcher.js");
+  ok("after its last tool round, a question is told to answer now", lastUser.includes(LAST_TOOL_ROUND_NOTE.slice(0, 40)), lastUser.slice(0, 300));
+  ok("the last round's tools still ran (their result came with the note)", lastUser.includes("xs.reduce"));
+  ok("and the answer round produced the answer", (r6.finalContent || r6.content).includes("Answered from two reads.") && !r6.turnsExhausted && seen.length === 3);
+
+  seen.length = 0;
+  script = [read, read, read, "never reached"];
+  const r7 = await getDispatcher().dispatch({ ...query("s7"), maxRounds: 2 });
+  ok("a model that still calls tools in the answer round is cut off there, once", r7.turnsExhausted && seen.length === 3, `requests=${seen.length} turnsExhausted=${r7.turnsExhausted}`);
 } finally {
   restoreLedger();
   restoreReporter();
@@ -218,6 +241,10 @@ try {
   ok("research refuses when the turn has too little left", /too little for a look-up/.test(String(await h({ question: "x" }, { sessionId: "s", spend: spend(RESEARCH_MIN_USD / 2) }))));
   ok("research refuses a dispatch with no budget to spend from", /not available in this dispatch/.test(String(await h({ question: "x" }, { sessionId: "s" }))));
   ok("research needs a question", /`question` is required/.test(String(await h({}, { sessionId: "s", spend: spend(1) }))));
+  const { roundCap, QUERY_MAX_ROUNDS } = await import("../src/agents/dispatcher.js");
+  ok("a question's round cap is its own, not the 3 of a plain dispatch", roundCap(false, undefined, 12, true) === QUERY_MAX_ROUNDS && QUERY_MAX_ROUNDS > 3);
+  ok("research's 12 rounds are honoured (they were silently 3)", roundCap(false, 12, 40, true) === 12);
+  ok("a plain dispatch is unchanged", roundCap(false, 60, 12) === 3 && roundCap(false, undefined, 12) === 3);
 }
 ok("a build still gets the build's sentence (it IS starting there)", noSandboxAnswer({}, "x") === NOT_READY && noSandboxAnswer({ queryMode: false }, "x") === NOT_READY);
 ok("an approval refusal is a failure", toolResultFailed("Denied: the user did not approve that command.") && toolResultFailed("Cancelled: a previous action was denied this turn."));

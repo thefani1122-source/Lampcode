@@ -410,10 +410,24 @@ export interface DispatchResult {
  * config.AGENTIC_MAX_TURNS otherwise — a NaN or zero cap is no cap at all
  * (bite 26), so neither is ever used.
  */
-export function roundCap(agenticBuild: boolean, requested: number | undefined, configured: number): number {
+export function roundCap(agenticBuild: boolean, requested: number | undefined, configured: number, queryMode = false): number {
+  const asked = Number.isInteger(requested) && (requested ?? 0) > 0 ? (requested as number) : undefined;
+  // A question reads: on a real project it needs a glob, a few reads and a
+  // grep before it can answer, and 3 round trips ended a real review mid-read
+  // with no answer at all (2026-12-24). QUERY_MAX_COST_USD is its spend bound.
+  if (queryMode) return asked ?? QUERY_MAX_ROUNDS;
   if (!agenticBuild) return MAX_TOOL_ROUNDTRIPS;
-  return Number.isInteger(requested) && (requested ?? 0) > 0 ? (requested as number) : configured;
+  return asked ?? configured;
 }
+
+/** Round trips for a question or a research look-up, before its answer round. */
+export const QUERY_MAX_ROUNDS = 16;
+
+/** Said after the last round's tool results on a question, so the round that
+ *  follows is the answer rather than more reading cut off with nothing. */
+export const LAST_TOOL_ROUND_NOTE =
+  "That was your last round of tools for this question. Write your answer now from what you " +
+  "have found — do not call another tool — and say plainly what you could not check.";
 
 export class AgentDispatcher {
   private readonly gateway: ModelGateway;
@@ -925,7 +939,12 @@ export class AgentDispatcher {
     // the model is writing, looking at the result and repairing, which is
     // several round-trips by design. The costGuard below is the real budget;
     // this cap only stops a model that never declares itself finished.
-    const maxRounds = roundCap(agenticBuild, options.maxRounds, config.AGENTIC_MAX_TURNS);
+    const maxRounds = roundCap(agenticBuild, options.maxRounds, config.AGENTIC_MAX_TURNS, options.queryMode === true);
+    // A question gets one round past its tool rounds, to answer in: the tools
+    // of round maxRounds still run, their results arrive with
+    // LAST_TOOL_ROUND_NOTE, and only a model that calls tools AGAIN after that
+    // is cut off. Every other dispatch ends exactly where it always did.
+    const lastRound = maxRounds + (options.queryMode ? 1 : 0);
     const generatedFiles: Record<string, string> = {};
     const deletedFiles = new Set<string>();
     const pseudoToolCalls: string[] = [];
@@ -961,7 +980,7 @@ export class AgentDispatcher {
     };
     const checkpoints = new Map<string, Checkpoint>();
 
-    for (let round = 1; round <= maxRounds; round++) {
+    for (let round = 1; round <= lastRound; round++) {
       if (round > 2 && messages.length > 6) {
         const contextCap = config.AGENTIC_CONTEXT_TOKENS;
         const compacted = ContextCompactor.compact(
@@ -1202,7 +1221,7 @@ export class AgentDispatcher {
         !wantsTools &&
         streamResult.pseudoToolNames.length > 0 &&
         !pseudoCorrected &&
-        round < maxRounds &&
+        round < lastRound &&
         !/```/.test(streamResult.content)
       ) {
         pseudoCorrected = true;
@@ -1226,7 +1245,7 @@ export class AgentDispatcher {
         // produced NOTHING (no text, no files): reasoning-only turns happen
         // when a model announces its plan and then stops. Ask it once to write
         // the answer it just gathered instead of ending on an empty turn.
-        if (!streamResult.content && round < maxRounds && !nudgedForEmptyAnswer && enableTools) {
+        if (!streamResult.content && round < lastRound && !nudgedForEmptyAnswer && enableTools) {
           nudgedForEmptyAnswer = true;
           logger.warn(
             { sessionId, agentType, round },
@@ -1401,7 +1420,7 @@ export class AgentDispatcher {
         break; // model is done — this round's content is final
       }
 
-      if (round === maxRounds) {
+      if (round === lastRound) {
         // Used the last allowed round and still wants more — stop instead of
         // executing/continuing, same "surface it, don't loop forever" pattern
         // every other bounded fix loop in this codebase already uses.
@@ -1743,6 +1762,13 @@ export class AgentDispatcher {
           }
         }
         pendingImages.value.length = 0;
+      }
+
+      // A question's tool rounds are over: the next request is its answer.
+      // Text after the results, for the same Anthropic ordering reason as the
+      // notes above.
+      if (options.queryMode && round === maxRounds) {
+        resultBlocks.push({ type: "text", text: LAST_TOOL_ROUND_NOTE });
       }
 
       messages.push({ role: "user", content: resultBlocks });
