@@ -418,6 +418,13 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
   recorded now: `usage_usd` on the row plus a `[query] turn cost` line with the cost, the
   ceiling and `budgetExhausted`. Next move comes from those rows, or from the env var, which
   needs no deploy.
+  **And the ceiling was never what stopped a question — corrected 2026-12-24.** Every
+  non-build dispatch was capped at 3 round trips (`MAX_TOOL_ROUNDTRIPS`), so "0.50 buys about
+  16 rounds" described a budget nothing could reach, and the casualloom review's "seventh tool
+  call" was the third ROUND. A third round still asking for tools ended the turn with no
+  answer — measured on a real project the same day. A question now gets `QUERY_MAX_ROUNDS`
+  (16) plus one round to answer in (`roundCap`, `LAST_TOOL_ROUND_NOTE`); the dollar ceiling is
+  unchanged. First reading after: 11 tool calls, $0.026, answered.
 - **The preview Supabase is ACTIVE again** (checked 2026-10-14: both projects report
   `ACTIVE_HEALTHY`). The older note that it was PAUSED — and that a generated app's server-side
   persistence therefore could not work — is superseded. Free Supabase projects pause themselves
@@ -1835,7 +1842,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 8,922 cases across 191 suites, costs nothing, needs no credentials
+npm test             # 8,939 cases across 191 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

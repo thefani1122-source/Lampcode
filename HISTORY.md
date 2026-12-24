@@ -12975,3 +12975,60 @@ and no research, and the parent's returned cost is exactly four requests'),
 `edit-file-multi.test.ts` 16, `view-image.test.ts` 12, on real folders.
 Canaries 22/22 red. `npm test` 8,922 / 0 across 191 suites in 177 s, typecheck
 and build 0, `e2e:cli` 95/95, `e2e:web` 65/65. **Not run: any of these tools with a real model.**
+
+## 2026-12-24 — the new tools on a real build and a real question, and what they found
+
+Owner's instruction: build the missing tools, then run a build so both the
+tools and the morning's harness fixes are tested. `gpt-6-sol`, E2B, effort
+`medium`. **Model cost about $1.13 in all**; every sandbox opened was killed
+(the E2B list showed none started today afterwards).
+
+| run | what | model cost | result |
+|---|---|---|---|
+| build | habit tracker, three screens, streak module with tests | $0.538, 20 rounds, 428 s | page/types/tests pass, cache 87%; `update_plan` ×3 used unprompted |
+| question 1 | "review the streak calc… run git log and the type check yourself" | ~$0.35 | classified a BUILD (analysis) — sandbox, gates, audit |
+| question 2 | "where is the streak calculated… don't change anything" | ~$0.20 | ALSO a build; opened a sandbox (harness then killed it) |
+| question 3 | same, after the classifier fix | $0.019 | a query, no sandbox, 6 reads — and **no answer** |
+| question 4 | same, after the round fix | $0.026 | a query, 11 tool calls, a correct answer with `lib/streaks.ts:21–39`-style citations |
+
+**Four defects, all fixed the same afternoon:**
+
+1. **`edit_file`'s both-forms refusal turned down five calls in a row.** The
+   model fills every property it is shown: `edits: []` beside a real
+   `old_string`, and `old_string: ""` beside a real list. An empty list and an
+   empty pair now count as absent; only two forms that BOTH carry content are
+   refused. The cases use the model's own payloads.
+2. **`nl` and `printf` were not in the read tier**, so a review's `nl -ba`
+   (how a model cites line numbers) needed an approval no one was there to
+   give, and was Denied. Both are reads; a redirect after either is still a
+   write.
+3. **The intent classifier contradicted itself.** Its instruction listed "code
+   review/explanation" under `query` and then "inspect, analyse, review … a
+   project" under `build` with "these still need project tools". Every review
+   went to a build — a sandbox and an audit, $0.20–0.35, for an answer that
+   only needed reading. The line is now drawn where the tools are: reading is a
+   query; running tests or a type check, a scan, or writing a report file is an
+   analysis build. Both prompts above are examples in it now.
+4. **A question had 3 round trips, and a third that still asked for a tool
+   ended with no answer.** `MAX_TOOL_ROUNDTRIPS = 3` capped every non-build
+   dispatch, a question's included; `QUERY_MAX_COST_USD`'s "about 16 rounds"
+   was never reachable, and `research`'s 12 rounds were silently 3. A question
+   (and research) now gets `QUERY_MAX_ROUNDS` = 16 or the caller's cap, plus one
+   round to answer in: the last tool round's results come with
+   `LAST_TOOL_ROUND_NOTE`, and only a model that calls tools again after that is
+   cut off. This is the other half of the product report that started the day —
+   "the checks ran but the answer was never written".
+
+**What was not exercised.** `research` and `view_image` were offered and not
+called; `edit_file` `edits` landed only after the fix, so there is no real call
+of a multi-edit list succeeding; the question's read-only shell was offered
+only on the two runs that were misrouted to builds, so its gate has not met a
+real model on a question. The saved-copy download did not run either: this
+harness has no Supabase, so the question read the files already loaded and
+said so in its log (`savedCopy: false`). And the E2B account lists 100
+sandboxes started between June and 19 December that this session did not open
+and did not touch.
+
+`npm test` 8,939 / 0 across 191 suites, typecheck 0, `e2e:cli` 95/95.
+Canaries for the four fixes: 2+0+0+8 — the classifier's rule is a prompt and
+is pinned at the source only; the read-tier rows are pinned by cases.
