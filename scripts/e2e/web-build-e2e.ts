@@ -34,11 +34,12 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const TEMPLATE = resolve(process.env.LAMPCODE_WEB_TEMPLATE ?? join(homedir(), ".lampcode", "e2e-nextjs-template"));
 const TOOLS = "/home/user/.lampcode-tools";
 let SCENARIO = "";
+const AUDIT_REPAIR_MARK = "The build is finished and one thing is wrong with it";
 const SC = () => SCENARIOS[SCENARIO]!;
 
 // ---------------------------------------------------------------- mock model
 type Msg = { role: string; content?: unknown; tool_calls?: unknown };
-const requests: Array<{ tools: number; toolResults: number; lastUser: string; toolText: string; toolNames: string[]; task: string }> = [];
+const requests: Array<{ tools: number; toolResults: number; lastUser: string; toolText: string; toolNames: string[]; task: string; auditRepair: boolean; judge: boolean }> = [];
 const text = (m: Msg | undefined) => (typeof m?.content === "string" ? m.content : JSON.stringify(m?.content ?? ""));
 
 type Files = Array<{ path: string; content: string }>;
@@ -198,7 +199,7 @@ const PROMPT = "Build a counter page with a plus button and a minus button.";
 const DONE = "I built the counter page in app/page.tsx with + and - buttons. Done.";
 // steps: what the model writes on each round in turn; after the last step it
 // says it is done, whatever the checks said.
-const SCENARIOS: Record<string, { prompt: string; steps: Step[]; reply: string; onEvidence?: { says: string; files: Files }; repairWrites?: Files }> = {
+const SCENARIOS: Record<string, { prompt: string; steps: Step[]; reply: string; onEvidence?: { says: string; files: Files }; repairWrites?: Files; analysis?: boolean; unproven?: boolean }> = {
   // Writes the broken page, says done, and fixes it ONLY once a message quotes
   // the type error itself — the loop proving the evidence reached the model.
   "typeerror-responsive": { prompt: PROMPT, steps: [TYPE_ERROR], reply: DONE, onEvidence: { says: "TS2322", files: GOOD } },
@@ -218,6 +219,12 @@ const SCENARIOS: Record<string, { prompt: string; steps: Step[]; reply: string; 
   "missing-import-fixed": { prompt: PROMPT, steps: [MISSING_IMPORT], reply: DONE, onEvidence: { says: 'missing-import — imports "@/components/fancy-title"', files: FANCY } },
   "test-fail-stubborn": { prompt: PROMPT, steps: [FAILING_TEST], reply: DONE },
   "test-pass": { prompt: PROMPT, steps: [PASSING_TEST], reply: DONE },
+  // 2026-12-24: an analysis task ("…don't change anything") whose audit left a
+  // requirement unproven paid for a toolless repair whose only output is
+  // files. Its twin is the same audit on an app build, where the repair runs —
+  // the proof that this harness can see a repair dispatch at all.
+  "analysis-unproven": { prompt: PROMPT, steps: [GOOD], reply: DONE, analysis: true, unproven: true },
+  "app-unproven": { prompt: PROMPT, steps: [GOOD], reply: DONE, unproven: true },
   lazy: { prompt: PROMPT, steps: [], reply: DONE },
 };
 
@@ -231,14 +238,14 @@ function reply(j: { messages?: Msg[]; tools?: Array<{ function?: { name?: string
   // tool's result) and every tool result it has seen so far.
   const toolText = msgs.filter((m) => m.role === "tool").map(text).join("\n---\n");
   const task = text(msgs.find((m) => m.role === "user"));
-  requests.push({ tools: tools.length, toolResults, lastUser: lastUser.slice(-8000), toolText: toolText.slice(-12000), toolNames: tools, task: task.slice(0, 40000) });
+  requests.push({ tools: tools.length, toolResults, lastUser: lastUser.slice(-8000), toolText: toolText.slice(-12000), toolNames: tools, task: task.slice(0, 40000), auditRepair: tools.length === 0 && all.includes(AUDIT_REPAIR_MARK), judge: tools.length === 0 && all.includes('"verdicts"') });
   // Opt-in: keep each tool-carrying request whole, to measure what a build
   // actually sends (system prompt, tools, task). Nothing is kept by default.
   const dumpDir = process.env["LAMPCODE_E2E_DUMP_DIR"];
   if (dumpDir && tools.length > 0) writeFileSync(join(dumpDir, `request-${requests.length}.json`), JSON.stringify(j));
 
   if (all.includes("You are an intent classifier") || lastUser.includes("intent classifier")) {
-    return { content: JSON.stringify({ intent: "build", category: "build", producesApp: true, reason: "mock decision for the harness" }) };
+    return { content: JSON.stringify({ intent: "build", category: "build", producesApp: !SC().analysis, reason: "mock decision for the harness" }) };
   }
   if (all.includes("LAMPCode_BUILD_INTENT_DECISION_V1")) {
     return { content: JSON.stringify({ buildType: "frontend", framework: "nextjs", backendRuntime: "none", database: "none", persistence: "none", needsAuth: false, requiredTools: ["filesystem"], reason: "mock decision for the harness" }) };
@@ -246,7 +253,9 @@ function reply(j: { messages?: Msg[]; tools?: Array<{ function?: { name?: string
   if (tools.length === 0 && all.includes('"verdicts"')) {
     return { content: JSON.stringify({ verdicts: [
       { id: "R1", status: "proven", evidence: "app/page.tsx", quote: "onClick={() => setN(n + 1)}" },
-      { id: "R2", status: "proven", evidence: "app/page.tsx", quote: "onClick={() => setN(n - 1)}" },
+      SC().unproven
+        ? { id: "R2", status: "unverified", note: "nothing in the build shows the minus button" }
+        : { id: "R2", status: "proven", evidence: "app/page.tsx", quote: "onClick={() => setN(n - 1)}" },
     ] }) };
   }
   if (tools.length === 0 && all.includes('"criteria"')) {
@@ -441,7 +450,7 @@ async function startRedis(): Promise<{ url: string; stop: () => void }> {
 }
 
 // ---------------------------------------------------------------- what each scenario must record
-type Result = { ms: number; outcome: Record<string, unknown> | null; sandboxes: number; files: Record<string, string>; requests: Array<{ tools: number; toolResults: number; lastUser: string; toolText: string; toolNames: string[]; task: string }>; events: Array<{ m: string; a: string }> };
+type Result = { ms: number; outcome: Record<string, unknown> | null; sandboxes: number; files: Record<string, string>; requests: Array<{ tools: number; toolResults: number; lastUser: string; toolText: string; toolNames: string[]; task: string; auditRepair: boolean; judge: boolean }>; events: Array<{ m: string; a: string }> };
 type Check = [string, (r: Result) => boolean];
 const o = (r: Result, k: string) => r.outcome?.[k];
 const row = (r: Result, id: string) => ((o(r, "checkRows") as Array<{ id: string; status: string }> | undefined) ?? []).find((x) => x.id === id)?.status;
@@ -557,6 +566,14 @@ const EXPECT: Record<string, Check[]> = {
     }],
     ["a passing test is recorded as passing", (r) => o(r, "checkTests") === "pass" && row(r, "tests") === "pass"],
     fast,
+  ],
+  "analysis-unproven": [
+    ["an analysis task pays for no audit repair, whatever the audit left unproven", (r) => !r.requests.some((q) => q.auditRepair)],
+    ["…and the audit did leave one unproven, so there was something to skip", (r) => r.requests.some((q) => q.judge)],
+  ],
+  "app-unproven": [
+    ["the same audit on an app build DOES dispatch the repair (the harness can see one)",
+      (r) => r.requests.some((q) => q.auditRepair)],
   ],
   lazy: [
     ["a build that wrote nothing is a FAILURE, whatever the model said", (r) => r.events.some((e) => e.m === "buildFailed")],

@@ -5417,10 +5417,21 @@ const fixDescription = descriptionParts.join("\n\n---\n\n");
     if (completionAudit && !canRepair) {
       console.log(`[build] audit repair session=${sessionId} skipped=no-live-sandbox`);
     }
+    // An analysis task's deliverable is its answer, and the user's words
+    // usually include "don't change anything". The audit repair is a toolless
+    // dispatch whose only output is files, so on one it can only break that
+    // instruction or pay to decline it — measured 2026-12-24: $0.04 to read
+    // "Editing a project file would violate R7". What the audit could not
+    // prove stays on the card as unverified, which is the honest reading.
+    const analysisTask = taskKind === "analysis";
+    if (completionAudit && canRepair && analysisTask) {
+      console.log(`[build] audit repair session=${sessionId} skipped=analysis-task`);
+    }
 
     while (
       completionAudit &&
       canRepair &&
+      !analysisTask &&
       repairBatches < MAX_REPAIR_BATCHES &&
       cumulativeCostUsd < MAX_BUILD_COST_USD
     ) {
