@@ -11,20 +11,10 @@ export const editFileHandler: ToolHandler = async (args: Record<string, unknown>
 
       noteWrite(ctx);
       const path = typeof args["path"] === "string" ? args["path"].trim() : "";
-      const oldString = typeof args["old_string"] === "string" ? args["old_string"] : "";
-      const newString = typeof args["new_string"] === "string" ? args["new_string"] : "";
-
       if (!path) return "Error: `path` is required.";
       if (ctx.deletedFiles?.has(path)) return deletedFileEditMessage(path);
-      if (oldString === "") {
-        return (
-          "Error: `old_string` is required and cannot be empty. To create a new file, use " +
-          "write_files instead."
-        );
-      }
-      if (oldString === newString) {
-        return "Nothing was changed: `old_string` and `new_string` are identical.";
-      }
+      const edits = parseEdits(args);
+      if (typeof edits === "string") return edits;
       const inUserFolder = isUserWorkspace(projectId);
       if (!inUserFolder && isTemplateOwnedFile(path)) {
         return (
@@ -52,31 +42,9 @@ export const editFileHandler: ToolHandler = async (args: Record<string, unknown>
         );
       }
 
-      // Exact match, and it has to be unambiguous. Replacing the first of
-      // several matches is how an edit tool quietly changes the wrong line.
-      const occurrences = current.split(oldString).length - 1;
-      if (occurrences === 0) {
-        return (
-          `No change made: that exact text does not appear in ${path}. It must match the ` +
-          `file character for character, including indentation and line breaks. Call ` +
-          `read_file on ${path} and copy the text from what it returns.`
-        );
-      }
-      if (occurrences > 1) {
-        return (
-          `No change made: that text appears ${occurrences} times in ${path}, so it is ` +
-          `ambiguous. Include more of the surrounding lines until it identifies exactly one ` +
-          `place.`
-        );
-      }
-
-      // A FUNCTION replacement, not a string one: in String.replace a literal
-      // replacement treats $&, $1, $` and $' as substitution patterns, so new
-      // text containing them would be silently mangled — and generated code
-      // contains them often, in exactly the regex replacements this tool would
-      // be used to edit. Verified: replacing with "[$&]" writes "[1]" the
-      // naive way and "[$&]" this way.
-      const updated = current.replace(oldString, () => newString);
+      const applied = applyEdits(current, edits, path);
+      if ("refused" in applied) return applied.refused;
+      const updated = applied.text;
       // Before anything is recorded: a file that changed on disk since it was
       // read must be read again, not edited from the old copy (phase 2, M1).
       if (inUserFolder) {
@@ -86,7 +54,7 @@ export const editFileHandler: ToolHandler = async (args: Record<string, unknown>
       // Exact here, unlike write_files: only the replaced span changed, so this
       // is the one measurement that cleanly answers whether an edit removed
       // anything or only added.
-      noteChurn(ctx, oldString, newString, "edited");
+      for (const e of edits) noteChurn(ctx, e.oldString, e.newString, "edited");
       if (ctx.generatedFiles) ctx.generatedFiles[path] = updated;
 
       // Write the WHOLE project, as write_files does: the sandbox may be a fresh
@@ -109,13 +77,103 @@ export const editFileHandler: ToolHandler = async (args: Record<string, unknown>
       if (!inUserFolder) await persistFilesAsWritten(projectId, { [path]: updated });
 
       if (writeError !== undefined) return `Error writing ${path}: ${writeError}`;
-      const removed = newString === "";
-      if (inUserFolder) {
-        return `Edited ${path} — ${removed ? "removed" : "replaced"} 1 occurrence.\n${USER_FOLDER_NO_PREVIEW}`;
-      }
+      const done = editedLine(path, edits);
+      if (inUserFolder) return `${done}\n${USER_FOLDER_NO_PREVIEW}`;
       // The same page check write_files runs: a fix made with edit_file must
       // be looked at too, or the failing verdict it repaired stays on record.
-      return sweepAfterWrite(ctx, projectId, url, `Edited ${path} — ${removed ? "removed" : "replaced"} 1 occurrence.`);
+      return sweepAfterWrite(ctx, projectId, url, done);
     
 };
 
+
+/** At most this many replacements in one call: past it the model is rewriting
+ *  the file, which write_files does with less risk. */
+export const MAX_EDITS_PER_CALL = 30;
+
+export interface Edit {
+  oldString: string;
+  newString: string;
+}
+
+/**
+ * The replacements a call asks for, or the sentence refusing it. One edit
+ * (`old_string`/`new_string`) or a list (`edits`), never both — a call that
+ * carries both is ambiguous about which the model meant (2026-12-24).
+ */
+export function parseEdits(args: Record<string, unknown>): Edit[] | string {
+  const list = args["edits"];
+  const hasSingle = args["old_string"] !== undefined || args["new_string"] !== undefined;
+  if (list !== undefined) {
+    if (hasSingle) return "Error: pass either `edits` or `old_string`/`new_string`, not both. Nothing was changed.";
+    if (!Array.isArray(list) || list.length === 0) return "Error: `edits` must be a non-empty list of { old_string, new_string }. Nothing was changed.";
+    if (list.length > MAX_EDITS_PER_CALL) {
+      return `Error: ${list.length} edits in one call; at most ${MAX_EDITS_PER_CALL}. For a change that large, write the file whole with write_files. Nothing was changed.`;
+    }
+    const out: Edit[] = [];
+    for (const [i, item] of list.entries()) {
+      const o = (item ?? {}) as Record<string, unknown>;
+      const e = { oldString: typeof o["old_string"] === "string" ? o["old_string"] : "", newString: typeof o["new_string"] === "string" ? o["new_string"] : "" };
+      const bad = checkEdit(e, `edit ${i + 1}: `);
+      if (bad !== null) return bad;
+      out.push(e);
+    }
+    return out;
+  }
+  const e = { oldString: typeof args["old_string"] === "string" ? args["old_string"] : "", newString: typeof args["new_string"] === "string" ? args["new_string"] : "" };
+  const bad = checkEdit(e, "");
+  return bad ?? [e];
+}
+
+function checkEdit(e: Edit, where: string): string | null {
+  if (e.oldString === "") {
+    return `Error: ${where}\`old_string\` is required and cannot be empty. To create a new file, use write_files instead.`;
+  }
+  if (e.oldString === e.newString) {
+    return `Nothing was changed: ${where}\`old_string\` and \`new_string\` are identical.`;
+  }
+  return null;
+}
+
+/**
+ * Applies the edits in order to `text`, each against the text the earlier ones
+ * left, and returns the result — or the sentence naming the FIRST edit that
+ * could not be placed, in which case nothing at all has changed. All or
+ * nothing: a file half-edited by a list whose third entry missed is the worst
+ * outcome, because the model believes either all of it or none of it landed.
+ */
+export function applyEdits(text: string, edits: readonly Edit[], path: string): { text: string } | { refused: string } {
+  let out = text;
+  const many = edits.length > 1;
+  for (const [i, e] of edits.entries()) {
+    const which = many ? `edit ${i + 1} of ${edits.length}: ` : "";
+    const nothing = many ? " None of the edits were applied." : "";
+    const occurrences = out.split(e.oldString).length - 1;
+    if (occurrences === 0) {
+      return { refused:
+        `No change made: ${which}that exact text does not appear in ${path}` +
+        (many && i > 0 ? " as the earlier edits left it" : "") +
+        `. It must match the file character for character, including indentation and line ` +
+        `breaks. Call read_file on ${path} and copy the text from what it returns.${nothing}`,
+      };
+    }
+    if (occurrences > 1) {
+      return { refused:
+        `No change made: ${which}that text appears ${occurrences} times in ${path}, so it is ` +
+        `ambiguous. Include more of the surrounding lines until it identifies exactly one ` +
+        `place.${nothing}`,
+      };
+    }
+    // A FUNCTION replacement, not a string one: in String.replace a literal
+    // replacement treats $&, $1, $` and $' as substitution patterns, so new
+    // text containing them would be silently mangled — and generated code
+    // contains them often. Verified: replacing with "[$&]" writes "[1]" the
+    // naive way and "[$&]" this way.
+    out = out.replace(e.oldString, () => e.newString);
+  }
+  return { text: out };
+}
+
+function editedLine(path: string, edits: readonly Edit[]): string {
+  if (edits.length === 1) return `Edited ${path} — ${edits[0]!.newString === "" ? "removed" : "replaced"} 1 occurrence.`;
+  return `Edited ${path} — applied ${edits.length} edits.`;
+}

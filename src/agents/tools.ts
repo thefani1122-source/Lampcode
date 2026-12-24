@@ -405,7 +405,10 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
       "`old_string` must match the file EXACTLY, including indentation and line breaks, and " +
       "must appear exactly ONCE. If it appears more than once, include more surrounding " +
       "lines until it is unique. Read the file first if you are not certain of its contents.\n" +
-      "To delete something, pass an empty `new_string`.",
+      "To delete something, pass an empty `new_string`.\n" +
+      "For several changes to ONE file, pass `edits` instead — a list of { old_string, new_string } " +
+      "applied in order, each matched against the file as the earlier ones left it. All of them " +
+      "apply or none does, so a later miss never leaves the file half-changed.",
     input_schema: {
       type: "object",
       properties: {
@@ -415,8 +418,17 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
           description: "The exact text to replace. Must appear exactly once in the file.",
         },
         new_string: { type: "string", description: "What to put in its place. May be empty." },
+        edits: {
+          type: "array",
+          description: "Several replacements in one call, instead of old_string/new_string.",
+          items: {
+            type: "object",
+            properties: { old_string: { type: "string" }, new_string: { type: "string" } },
+            required: ["old_string", "new_string"],
+          },
+        },
       },
-      required: ["path", "old_string", "new_string"],
+      required: ["path"],
     },
   },
   {
