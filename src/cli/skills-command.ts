@@ -7,7 +7,9 @@
  * out a file under ~/.lampcode/skills no longer matches what was installed.
  */
 import { skillLibrary } from "../agents/skill-library.js";
-import { listProjectSkills } from "../agents/project-skills.js";
+import { listPersonalSkills, listProjectSkills } from "../agents/project-skills.js";
+import { BUNDLED_SKILLS } from "../agents/local-skills.js";
+import { homedir } from "node:os";
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
@@ -41,6 +43,11 @@ export async function skillsLines(projectDir: string, userId: string): Promise<s
   });
   out.push(`This project's skills (.agents/skills, .claude/skills): ${project.length}`);
   for (const s of project) out.push(`  · ${s.name} — ${clip(s.description, 90)}`);
+  const personal = await listPersonalSkills(homedir()).catch(() => []);
+  out.push(`Your own skills (~/.agents/skills, ~/.claude/skills): ${personal.length}`);
+  for (const s of personal) out.push(`  · ${s.name} — ${clip(s.description, 90)}`);
+  out.push(`Shipped with Lampcode: ${BUNDLED_SKILLS.length}`);
+  for (const s of BUNDLED_SKILLS) out.push(`  · ${s.name} — ${clip(s.description, 90)}`);
   out.push(
     "A turn is shown these names and loads a skill's text only when its task needs it. To install one, " +
       "ask in a prompt (\"install the skill at <github url>\"): it is saved only after you approve it.",

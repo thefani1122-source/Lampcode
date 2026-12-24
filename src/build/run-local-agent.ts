@@ -37,7 +37,9 @@ import { loadProjectConversation } from "../websocket/message-recorder.js";
 import { getDispatcher } from "../agents/dispatcher.js";
 import { buildRepoMap } from "../agents/repo-map.js";
 import { libraryIndexEntries, skillIndexBlock, skillLibrary, type IndexEntry } from "../agents/skill-library.js";
-import { listProjectSkills } from "../agents/project-skills.js";
+import { listPersonalSkills, listProjectSkills } from "../agents/project-skills.js";
+import { BUNDLED_SKILLS, BUNDLED_SKILL_PREFIX } from "../agents/local-skills.js";
+import { homedir } from "node:os";
 import {
   damagedFindingsSentence,
   findingsBlock,
@@ -173,6 +175,11 @@ export async function localSkillIndex(dir: string, userId: string): Promise<{ te
   }
   const project = await listProjectSkills(undefined, undefined, dir).catch(() => []);
   for (const skill of project) entries.push({ handle: skill.id, description: skill.description });
+  // The person's own (~/.agents/skills, ~/.claude/skills), then the ones
+  // Lampcode ships for this surface — last, so a full index drops ours first.
+  const personal = await listPersonalSkills(homedir()).catch(() => []);
+  for (const skill of personal) entries.push({ handle: skill.id, description: skill.description });
+  for (const skill of BUNDLED_SKILLS) entries.push({ handle: BUNDLED_SKILL_PREFIX + skill.name, description: skill.description });
   return { text: skillIndexBlock(entries, damaged), entries: entries.length };
 }
 

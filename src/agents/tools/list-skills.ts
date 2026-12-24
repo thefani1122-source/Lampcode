@@ -5,6 +5,9 @@ import type { ToolHandler } from "./registry.js";
 import { skillLibrary } from "../skill-library.js";
 import { formatSkillIndex } from "./library-format.js";
 import { localListSkills } from "./library-local.js";
+import { listPersonalSkills } from "../project-skills.js";
+import { BUNDLED_SKILLS, BUNDLED_SKILL_PREFIX } from "../local-skills.js";
+import { homedir } from "node:os";
 import type { ToolExecutionContext } from "../tools.js";
 
 export const listUserSkillsHandler: ToolHandler = async (
@@ -13,7 +16,21 @@ export const listUserSkillsHandler: ToolHandler = async (
 ): Promise<string> => {
   if (!ctx.userId) return "User-installed skills are unavailable because this dispatch has no authenticated user context.";
   const library = skillLibrary();
-  if (library) return localListSkills(library, ctx.userId);
+  if (library) {
+    // The library, then what else this machine has: the person's own skills
+    // and the ones Lampcode ships here (load_skill takes either handle).
+    const [listed, personal] = await Promise.all([
+      localListSkills(library, ctx.userId),
+      listPersonalSkills(homedir()).catch(() => []),
+    ]);
+    return [
+      listed,
+      ...(personal.length > 0 ? ["", "Personal skills (~/.agents/skills, ~/.claude/skills):",
+        ...personal.map((s) => "- " + s.id + " — " + JSON.stringify(s.description))] : []),
+      "", "Shipped with Lampcode for this machine:",
+      ...BUNDLED_SKILLS.map((s) => "- " + BUNDLED_SKILL_PREFIX + s.name + " — " + JSON.stringify(s.description)),
+    ].join("\n");
+  }
 
   const rows = await db
     .select({

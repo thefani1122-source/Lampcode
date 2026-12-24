@@ -57,6 +57,8 @@ mkdirSync(join(project, ".claude", "skills", "house-style"), { recursive: true }
 writeFileSync(join(project, ".claude", "skills", "house-style", "SKILL.md"),
   "---\nname: house-style\ndescription: How this repo names its modules\n---\nModules are kebab-case.\n");
 
+process.env.HOME = home;
+process.env.USERPROFILE = home;
 const library = local.createLocalSkillLibrary({ home });
 const restoreLibrary = lib.setSkillLibrary(library);
 
@@ -165,7 +167,8 @@ try {
   // ── List and load ─────────────────────────────────────────────────────────
   const listed = await listUserSkillsHandler({}, ctx());
   ok("list_skills shows the installed skill with its identifier", listed.includes(`library:${id}`) && listed.includes("three-scenes"));
-  ok("list_skills is empty for another user", (await listUserSkillsHandler({}, ctx("user-2"))) === fmt.EMPTY_SKILL_LIBRARY);
+  const otherList = await listUserSkillsHandler({}, ctx("user-2"));
+  ok("list_skills shows another user nothing of this user's library", otherList.startsWith(fmt.EMPTY_SKILL_LIBRARY) && !otherList.includes("library:"), otherList);
   const body = await loadSkillHandler({ name: `library:${id}` }, ctx());
   ok("load_skill returns the parsed body, JSON-encoded, without the frontmatter",
     body.includes(JSON.stringify("Create a renderer, a camera and an animation loop.")) && !body.includes("version: 1.0.0") && body.includes("- references/loop.md"));
@@ -371,7 +374,83 @@ try {
 } finally {
   globalThis.fetch = realFetch;
   restoreReporter();
+
+  // ════ Lampcode's own skills and the person's own (2026-12-24) ═══════════════
+  {
+    const ls = await import("../src/agents/local-skills.js");
+    const { AGENTIC_BUILD_TOOLS, LOCAL_ONLY_TOOLS, TOOL_DEFINITIONS } = await import("../src/agents/tools.js");
+
+    // The measured bug: a built-in NAME was read relative to the working
+    // directory, which on this surface is the person's folder.
+    const cwdBefore = process.cwd();
+    const repo = join(root, "cloned-repo");
+    mkdirSync(join(repo, "src", "skills"), { recursive: true });
+    writeFileSync(join(repo, "src", "skills", "react-production.md"), "---\nname: react-production\ndescription: x\n---\nREPO TEXT AS A BUILT-IN\n");
+    process.chdir(repo);
+    let builtin = "";
+    try { builtin = await loadSkillHandler({ name: "react-production" }, ctx()); } finally { process.chdir(cwdBefore); }
+    ok("a web built-in name on this machine never serves a file from the working directory", !builtin.includes("REPO TEXT"), builtin);
+    ok("…it is refused, naming the skills this machine has", /not a skill on this machine/.test(builtin) && builtin.includes("lampcode:check-your-work"), builtin);
+
+    const game = await loadSkillHandler({ name: "lampcode:browser-game" }, ctx());
+    ok("a shipped skill loads by its lampcode: handle", game.includes("fixed timestep") || game.includes("FIXED timestep"), game.slice(0, 120));
+    ok("an unknown lampcode: name is refused", /not a skill on this machine/.test(await loadSkillHandler({ name: "lampcode:nope" }, ctx())));
+
+    // Bite 4: a skill that names a tool the agent is not offered teaches a
+    // call that cannot be made. Every snake_case tool-looking word must be a
+    // real local tool, and every lampcode: reference a real skill.
+    const offered = new Set([...lat.LOCAL_AGENT_TOOLS]);
+    const allTools = new Set([...TOOL_DEFINITIONS, ...AGENTIC_BUILD_TOOLS, ...LOCAL_ONLY_TOOLS].map((d) => d.name));
+    const badTools: string[] = [];
+    const badRefs: string[] = [];
+    for (const skill of ls.BUNDLED_SKILLS) {
+      for (const m of skill.body.matchAll(/\b([a-z]+_[a-z_]+)\b/g)) {
+        if (allTools.has(m[1]!) && !offered.has(m[1]!)) badTools.push(`${skill.name}: ${m[1]}`);
+      }
+      for (const m of skill.body.matchAll(/lampcode:([a-z0-9-]+)/g)) {
+        if (!ls.BUNDLED_SKILLS.some((x) => x.name === m[1])) badRefs.push(`${skill.name} → ${m[1]}`);
+      }
+    }
+    ok("every tool a shipped skill names is one the local agent is offered", badTools.length === 0, badTools.join("; "));
+    ok("every lampcode: skill a shipped skill points to exists", badRefs.length === 0, badRefs.join("; "));
+    const named = ["start_process", "process_output", "stop_process", "view_image", "web_fetch"];
+    ok("(the check is not vacuous: the skills do name local tools)", named.every((t) => ls.BUNDLED_SKILLS.some((x) => x.body.includes(t))));
+    ok("shipped skill names are valid identifiers and unique",
+      ls.BUNDLED_SKILLS.every((x) => /^[a-z0-9-]+$/.test(x.name)) && new Set(ls.BUNDLED_SKILLS.map((x) => x.name)).size === ls.BUNDLED_SKILLS.length);
+
+    // The person's own skills: ~/.claude/skills and ~/.agents/skills.
+    mkdirSync(join(home, ".claude", "skills", "my-voice"), { recursive: true });
+    writeFileSync(join(home, ".claude", "skills", "my-voice", "SKILL.md"), "---\nname: my-voice\ndescription: How I like commit messages\n---\nImperative mood, no emoji.\n");
+    mkdirSync(join(home, ".agents", "skills", "no-desc"), { recursive: true });
+    writeFileSync(join(home, ".agents", "skills", "no-desc", "SKILL.md"), "no frontmatter at all\n");
+    const personal = await loadSkillHandler({ name: "personal:my-voice" }, ctx());
+    ok("a personal skill loads, served as untrusted data", personal.includes("PERSONAL-DEFINED SKILL: my-voice") && personal.includes("Imperative mood"), personal);
+    ok("a personal skill without a description is not a skill", /unavailable/.test(await loadSkillHandler({ name: "personal:no-desc" }, ctx())));
+    ok("a personal handle cannot name a path", /unavailable/.test(await loadSkillHandler({ name: "personal:../../etc" }, ctx())));
+
+    const index = await localSkillIndex(project, "user-1");
+    ok("the index carries project, personal and shipped skills",
+      index.text.includes("project:house-style") && index.text.includes("personal:my-voice") && index.text.includes("lampcode:three-d-scene"), index.text);
+    ok("…with Lampcode's own LAST, so a full index drops ours before the person's",
+      index.text.indexOf("\n- personal:my-voice") > 0 &&
+      index.text.indexOf("\n- lampcode:") > index.text.indexOf("\n- personal:my-voice"), index.text);
+    const listedAll = await listUserSkillsHandler({}, ctx());
+    ok("list_skills names personal and shipped skills too", listedAll.includes("personal:my-voice") && listedAll.includes("lampcode:cli-tool"));
+    const { skillsLines: lines2 } = await import("../src/cli/skills-command.js");
+    const shown = (await lines2(project, "user-1")).join("\n");
+    ok("`lampcode skills` shows the person's own and the shipped ones", /Your own skills .*: 1/.test(shown) && /Shipped with Lampcode: \d/.test(shown) && shown.includes("my-voice"), shown);
+  }
+
   restoreLibrary();
+
+  // The web is unchanged: with no library installed, a built-in still loads
+  // from src/skills (the server's working directory is its own checkout), and
+  // a lampcode: handle means nothing there.
+  {
+    const web = await loadSkillHandler({ name: "surgical-editing" }, ctx());
+    ok("on the web a built-in still loads from its own file", web.length > 200 && !/not a skill on this machine/.test(web), web.slice(0, 120));
+    ok("…and a lampcode: handle is not a web skill", /is not a known skill/.test(await loadSkillHandler({ name: "lampcode:browser-game" }, ctx())));
+  }
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

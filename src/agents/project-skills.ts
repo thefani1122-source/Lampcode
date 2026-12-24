@@ -263,3 +263,30 @@ export async function readProjectSkill(
 }
 
 export const PROJECT_SKILL_NAME_PREFIX = PROJECT_SKILL_PREFIX;
+
+/**
+ * The person's OWN skills on this machine (2026-12-24): `~/.agents/skills`
+ * and `~/.claude/skills`, the same two layouts a project uses, so a skill
+ * written for Claude Code or for the agents-skills convention works here
+ * unchanged. Terminal and window only — on the web the home directory is the
+ * server's, and load_skill reaches this only through the local library path.
+ *
+ * Every rule of a project skill applies (folder name is the identifier,
+ * symlinks refused, 24 KB, a description required, the body served as
+ * reference data), because a file under the home directory can still have
+ * been written by something other than the person.
+ */
+const PERSONAL_SKILL_PREFIX = "personal:";
+export const PERSONAL_SKILL_NAME_PREFIX = PERSONAL_SKILL_PREFIX;
+
+export async function listPersonalSkills(home: string): Promise<ProjectSkill[]> {
+  const found = await listProjectSkills(undefined, undefined, home);
+  return found.map((s) => ({ ...s, id: PERSONAL_SKILL_PREFIX + s.name }));
+}
+
+export async function readPersonalSkill(home: string, identifier: string): Promise<{ name: string; body: string } | null> {
+  if (!identifier.startsWith(PERSONAL_SKILL_PREFIX)) return null;
+  const name = identifier.slice(PERSONAL_SKILL_PREFIX.length);
+  if (!SKILL_NAME_RE.test(name)) return null;
+  return readProjectSkill(undefined, PROJECT_SKILL_PREFIX + name, undefined, home);
+}
