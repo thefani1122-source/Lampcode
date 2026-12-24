@@ -12798,3 +12798,62 @@ automatically. Private repositories need a GitHub token the terminal does not
 have. There is no `lampcode skills` command or `/skills` in the session. Not run
 in the real Electron window, on Windows, or with a real model.
 
+
+## 2026-12-24 — skills and plugins with a real model, and two installer bugs on BOTH surfaces
+
+Five turns of `gpt-6-sol` through the built CLI (`--driver local`, `--yes`, a
+temp HOME), **$0.098 of model cost in all**. Test project: a small ES-module
+library with `.claude/skills/house-style/SKILL.md` saying every exported function
+is preceded by `// HOUSE: <lowercase>`, gets a `node:assert/strict` case in
+`test.js`, and returns `NaN` rather than throwing.
+
+| turn | prompt | rounds | cost | outcome |
+|---|---|---|---|---|
+| 1 | add `clamp(x, lo, hi)` with a test — the skill NOT named | 5 | $0.032 | loaded `house-style` itself, followed all three rules, `npm test` passed, `success` |
+| 2 | install a skill from this project's own GitHub tree URL | 3 | $0.009 | **refused: "larger than LampCode's import limit"** — bug 1 |
+| 2b | same, after the fix | 5 | $0.017 | installed, but only on the THIRD call — bug 2 |
+| 3 | which skills can you load? | 3 | $0.014 | named both — the installed one from the index, the repo one too |
+| 4 | install another skill, fresh HOME, after both fixes | 2 | $0.027 | one call, approved by `--yes`, saved mode 600 |
+
+**Bug 1 — the commit lookup could not read a real commit.** Both installers asked
+`GET /repos/{o}/{r}/commits/{ref}` for `application/vnd.github+json` through
+`githubJson`, whose DEFAULT limit is `MAX_ERROR_RESPONSE_BYTES` — 16 KB, meant
+for error bodies. That endpoint returns the whole commit with every changed
+file's patch: **119,581 bytes** for the 12-file head of this repository. So an
+install from any repository whose latest commit changed more than a few lines
+was refused, on the web exactly as on the terminal. The suite's fake GitHub
+answered that path with `{"sha":"…"}`, about 50 bytes — a fake that cannot
+produce the real size cannot show a size bug. Fixed with
+`src/agents/tools/github-commit-ref.ts`, ONE copy for both installers, which asks
+for GitHub's documented `application/vnd.github.sha` media type: the answer is
+the 40-character SHA whatever the commit changed, read under a 256-byte bound.
+404/422 now say which ref was not found. The fake was rebuilt to answer JSON with
+a ~16 KB patch-laden body and the sha type with the sha alone, and counts JSON
+lookups (must be 0). Canaries: JSON accept → 4 red; plugin installer reverted to
+the old lookup → 16 red; 404/422 unmapped → 1 red.
+
+**Bug 2 — an explicit `skill_path` threw away a correct tree URL.** Handed
+`…/tree/main/.claude/skills/vibe-coder-architecture`, the model also filled the
+optional `skill_path` and was refused twice with "No supported SKILL.md was
+found", which said neither where it had looked nor where the skills were; it
+then `web_fetch`ed the GitHub page and succeeded on the third call. The argument
+REPLACED the URL's folder, so `""`, `"  "`, `"SKILL.md"` and the folder's own
+name `vibe-coder-architecture` all resolved to the repository root (reproduced
+offline against that tree; the arguments themselves are not logged anywhere,
+which is its own small gap). `skillScopesToTry` in `github-skill-source.ts`:
+an empty `skill_path` is absent (bite 30's rule), a leading `./` is stripped
+rather than read as a `.` segment, and a `skill_path` is tried repository-relative,
+then inside the URL's folder, then beside it — every candidate through the same
+`normalizeGitHubSkillPath`, so nothing climbs out (`../ops` is refused). A miss
+names the folders it tried and lists the repository's skill folders; the plugin
+installer's miss now names its folder and where `plugin.json` files are. After
+the fix the install was one call. Canaries 5/5 red.
+
+Noted, not changed: asked to DESCRIBE its skills, the model loaded both bodies
+although the index already carries each description (two calls it did not need);
+and turn 2's failed install is recorded `success`, because a local turn that
+changes no files and answers is a successful answer — the text said honestly
+that nothing was installed, but the status cannot tell an install that failed
+from a question that was answered.
+
+`npm test` 8,796 / 0 across 188 suites, typecheck and build 0, `e2e:cli` 95/95, `e2e:web` 65/65.

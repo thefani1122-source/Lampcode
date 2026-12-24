@@ -1563,7 +1563,7 @@ Claude Code does. **Built-in skills are NOT offered locally**: they are written
 for the web's Next.js template. Not done: plugin commands and agents are loadable
 text, not slash commands or subagents (same as the web); MCP templates are not
 auto-connected; private GitHub repos need a token the terminal does not have; no
-`lampcode skills` command; not run with a real model.
+`lampcode skills` command. Run with a real model on 2026-12-24 (a repo skill loaded unprompted and followed; installs from GitHub), which found two installer bugs that were on the web too — HISTORY.
 
 **The package ships `dist` and nothing else.** `npm pack --dry-run` before the
 `files` field: **551 files, 3.1 MB** — all of `src/`, `scripts/`, the skills,
@@ -1833,7 +1833,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 8,776 cases across 188 suites, costs nothing, needs no credentials
+npm test             # 8,796 cases across 188 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json
