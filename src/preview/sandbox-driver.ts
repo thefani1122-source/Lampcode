@@ -298,6 +298,54 @@ function wrapE2bSandbox(sbx: E2bSandbox): SandboxHandle {
  * sandbox, which is what `gate-evidence.test.ts` asserts so that the create
  * retry cannot be routed around.
  */
+/**
+ * The proxy the E2B SDK should use, read the way curl and npm read it.
+ *
+ * e2b's Node path talks through its OWN undici (8.x) Agent, which ignores
+ * HTTPS_PROXY: behind a corporate proxy `--driver e2b` failed with ENOTFOUND
+ * api.e2b.app (measured 2026-12-23). The SDK takes a `proxy` option and
+ * honours it, so it is handed one. NO_PROXY that covers the E2B hosts, or `*`,
+ * means no proxy, as it would for any other client.
+ */
+export function e2bProxyFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const proxy = [env["HTTPS_PROXY"], env["https_proxy"], env["HTTP_PROXY"], env["http_proxy"]]
+    .map((v) => v?.trim()).find((v) => v);
+  if (!proxy) return undefined;
+  const noProxy = (env["NO_PROXY"] ?? env["no_proxy"] ?? "").split(",").map((v) => v.trim().toLowerCase()).filter(Boolean);
+  const domain = (env["E2B_DOMAIN"]?.trim() || "e2b.app").toLowerCase();
+  const covers = (entry: string) => {
+    const bare = entry.replace(/^\*?\./, "");
+    return entry === "*" || domain === bare || domain.endsWith(`.${bare}`);
+  };
+  return noProxy.some(covers) ? undefined : proxy;
+}
+
+const NODE_FETCH_DISPATCHER = Symbol.for("undici.globalDispatcher.1");
+
+/**
+ * Runs an E2B SDK call and puts back the dispatcher Node's own fetch uses.
+ *
+ * e2b's undici 8 installs ITSELF as the process-wide dispatcher on its first
+ * request (measured 2026-12-24: `Symbol.for("undici.globalDispatcher.1")`
+ * becomes a `Dispatcher1Wrapper`). Every later `fetch` in the process — the
+ * model gateway's included — then went through an Agent that ignores
+ * HTTPS_PROXY, so the next model request behind a proxy failed (HTTP 401 when
+ * a proxy injects the key). Once put back, it stays put: a second SDK call did
+ * not replace it again. The SDK's own requests are unaffected, since it keeps
+ * its Agent for itself.
+ */
+export async function keepingNodeFetchDispatcher<T>(call: () => Promise<T>): Promise<T> {
+  const g = globalThis as unknown as Record<symbol, unknown>;
+  const before = g[NODE_FETCH_DISPATCHER];
+  try {
+    return await call();
+  } finally {
+    if (g[NODE_FETCH_DISPATCHER] !== before) {
+      try { g[NODE_FETCH_DISPATCHER] = before; } catch { /* a frozen slot: nothing more can be done here */ }
+    }
+  }
+}
+
 export const e2bDriver: SandboxDriver = {
   name: "e2b",
   requiresApiKey: true,
@@ -305,17 +353,21 @@ export const e2bDriver: SandboxDriver = {
   userOwnsDirectory: false,
   async create(templateId, opts) {
     const { Sandbox } = await import("e2b");
-    return wrapE2bSandbox(await Sandbox.create(templateId, {
+    const proxy = e2bProxyFromEnv();
+    return wrapE2bSandbox(await keepingNodeFetchDispatcher(() => Sandbox.create(templateId, {
       ...(opts.apiKey ? { apiKey: opts.apiKey } : {}),
+      ...(proxy ? { proxy } : {}),
       timeoutMs: opts.timeoutMs,
-    }));
+    })));
   },
   async connect(sandboxId, opts) {
     const { Sandbox } = await import("e2b");
-    return wrapE2bSandbox(await Sandbox.connect(sandboxId, {
+    const proxy = e2bProxyFromEnv();
+    return wrapE2bSandbox(await keepingNodeFetchDispatcher(() => Sandbox.connect(sandboxId, {
       ...(opts.apiKey ? { apiKey: opts.apiKey } : {}),
+      ...(proxy ? { proxy } : {}),
       timeoutMs: opts.timeoutMs,
-    }));
+    })));
   },
 };
 
