@@ -101,8 +101,15 @@ export interface Edit {
  * carries both is ambiguous about which the model meant (2026-12-24).
  */
 export function parseEdits(args: Record<string, unknown>): Edit[] | string {
-  const list = args["edits"];
-  const hasSingle = args["old_string"] !== undefined || args["new_string"] !== undefined;
+  // A model fills EVERY property it is shown (measured 2026-12-24, gpt-6-sol on
+  // a real build: `edits: []` beside a real old_string, and `old_string: ""`
+  // beside a real list — five rounds refused before it gave up on `edits`). So
+  // an empty list and an empty pair are absent; only two forms that BOTH carry
+  // content are ambiguous.
+  const rawList = args["edits"];
+  const list = Array.isArray(rawList) && rawList.length === 0 ? undefined : rawList ?? undefined;
+  const filled = (v: unknown): boolean => typeof v === "string" && v !== "";
+  const hasSingle = filled(args["old_string"]) || filled(args["new_string"]);
   if (list !== undefined) {
     if (hasSingle) return "Error: pass either `edits` or `old_string`/`new_string`, not both. Nothing was changed.";
     if (!Array.isArray(list) || list.length === 0) return "Error: `edits` must be a non-empty list of { old_string, new_string }. Nothing was changed.";

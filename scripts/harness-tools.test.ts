@@ -277,6 +277,9 @@ const code = (p: string) => readFileSync(p, "utf8").split("\n").filter((l) => !/
   for (const cmd of ["git branch -D main", "git branch --delete x", "git branch -m a b", "git diff --output=x.patch", "git log --output x", "tree -o out.txt"]) {
     ok(`\`${cmd}\` is not a read`, classifyShellCommand(cmd).tier !== "read");
   }
+  ok("the review a real model ran on 2026-12-24 is a read, so a question can run it",
+    classifyShellCommand("nl -ba lib/streaks.ts && printf '\\n--- provider ---\\n' && nl -ba components/habit-provider.tsx").tier === "read");
+  ok("and nl/printf into a file is still a write", classifyShellCommand("printf 'x' > out.txt").tier !== "read" && classifyShellCommand("nl a > b").tier !== "read");
   for (const cmd of ["git branch", "git branch -a", "git branch --list", "git blame f", "git diff HEAD~1", "tree src"]) {
     ok(`\`${cmd}\` is still a read`, classifyShellCommand(cmd).tier === "read");
   }

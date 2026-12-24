@@ -79,6 +79,14 @@ try {
   const r4 = await call({ path: "src/values.ts", edits: [{ old_string: "x;", new_string: "y;" }, { old_string: "q", new_string: "r" }] }, ctxFor(projectId));
   ok("an ambiguous edit is refused the same way, naming it", /^No change made: edit 1 of 2: that text appears 2 times/.test(r4) && readFileSync(file, "utf8") === "x;\nx;\n", r4);
 
+  // ── what a real model sent: every property filled (2026-12-24) ──────────
+  writeFileSync(file, ORIGINAL);
+  const r6 = await call({ path: "src/values.ts", old_string: "a = 1", new_string: "a = 6", edits: [] }, ctxFor(projectId));
+  ok("a real old_string beside an EMPTY edits list is the single form, not a refusal", r6.startsWith("Edited src/values.ts — replaced 1 occurrence.") && readFileSync(file, "utf8").includes("a = 6;"), r6);
+  writeFileSync(file, ORIGINAL);
+  const r7 = await call({ path: "src/values.ts", old_string: "", new_string: "", edits: [{ old_string: "c = 3", new_string: "c = 7" }, { old_string: "b = 2", new_string: "b = 7" }] }, ctxFor(projectId));
+  ok("a real list beside an EMPTY old_string/new_string is the list, not a refusal", /applied 2 edits/.test(r7) && readFileSync(file, "utf8").includes("c = 7;") && readFileSync(file, "utf8").includes("b = 7;"), r7);
+
   // ── the single form is unchanged ───────────────────────────────────────
   writeFileSync(file, ORIGINAL);
   const r5 = await call({ path: "src/values.ts", old_string: "b = 2", new_string: "b = 5" }, ctxFor(projectId));
@@ -91,7 +99,9 @@ try {
 // ── the parsing rules, directly ──────────────────────────────────────────
 ok("both forms at once is refused, not guessed between",
   /pass either `edits` or `old_string`\/`new_string`, not both/.test(String(parseEdits({ edits: [{ old_string: "a", new_string: "b" }], old_string: "a" }))));
-ok("an empty list is refused", /non-empty list/.test(String(parseEdits({ edits: [] }))));
+ok("an empty list with no pair either is refused, as having nothing to do", /`old_string` is required/.test(String(parseEdits({ edits: [] }))));
+ok("both forms with content is still refused",
+  /not both/.test(String(parseEdits({ edits: [{ old_string: "a", new_string: "b" }], old_string: "x", new_string: "y" }))));
 ok("an edit with no old_string is refused by number", /edit 2: `old_string` is required/.test(String(parseEdits({ edits: [{ old_string: "a", new_string: "b" }, { new_string: "x" }] }))));
 ok("more than the cap is refused and points at write_files",
   /at most 30\. For a change that large, write the file whole with write_files/.test(String(parseEdits({ edits: Array.from({ length: MAX_EDITS_PER_CALL + 1 }, (_, i) => ({ old_string: `a${i}`, new_string: `b${i}` })) }))));

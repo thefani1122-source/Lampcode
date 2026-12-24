@@ -243,7 +243,11 @@ const NEEDS_APPROVAL = [
 /** Reading and looking. No prompt, and nothing changes. */
 const READ_ONLY = [
   /^(?:ls|pwd|whoami|date|uptime|tree|stat|file|wc|du|df|ps|top|uname|which|type|realpath|basename|dirname|echo)\b/,
-  /^(?:cat|head|tail|less|more|bat)\b/,
+  // `nl` numbers lines — what a model reaches for when asked to cite line
+  // numbers; `printf` is echo with a format. Both were "not recognised", so on
+  // a real build on 2026-12-24 a review's `nl -ba` needed an approval nobody
+  // was there to give. A redirect after either is still judged as a write.
+  /^(?:cat|head|tail|less|more|bat|nl|printf)\b/,
   /^(?:grep|rg|egrep|fgrep|find|fd|sed\s+-n|awk)\b/,
   /^(?:node|npm|npx|python3?|tsc)\s+(?:-v|--version)\b/,
   /^npm\s+(?:ls|list|view|outdated|config\s+get)\b/,
