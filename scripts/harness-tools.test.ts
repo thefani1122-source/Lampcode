@@ -204,6 +204,33 @@ ok("the skill index says to describe skills from its lines, not by loading them"
 
 const code = (p: string) => readFileSync(p, "utf8").split("\n").filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l)).join("\n");
 
+// ── a question's shell reads and never changes or asks ─────────────────────
+{
+  const { shellHandler, questionMayRun } = await import("../src/agents/tools/shell.js");
+  const { classifyShellCommand } = await import("../src/verify/shell-policy.js");
+  const { QUERY_MODE_READONLY_TOOL_NAMES } = await import("../src/agents/tool-disclosure.js");
+  ok("a question is offered shell (and loses it with no sandbox, above)", QUERY_MODE_READONLY_TOOL_NAMES.has("shell"));
+  const q = { projectId: "no-such-project", sessionId: randomUUID(), queryMode: true };
+  for (const cmd of ["npm install lodash", "rm -rf src", "npx vitest run", "sed -i s/a/b/ lib/cart.ts", "git branch -D main", "cat a > b"]) {
+    const r = String(await (shellHandler as (a: unknown, c: unknown) => Promise<unknown>)({ command: cmd }, q));
+    ok(`a question refuses \`${cmd}\` without asking anyone`, /^Error: not run — while answering a question, shell runs only commands that read/.test(r), r.slice(0, 120));
+  }
+  for (const cmd of ["git log --oneline -5", "git blame app/page.tsx", "git status", "cat package.json | grep next", "npx tsc --noEmit", "tsc --noEmit -p tsconfig.json"]) {
+    ok(`a question may run \`${cmd}\``, questionMayRun(cmd, classifyShellCommand(cmd).tier));
+  }
+  for (const cmd of ["npx tsc", "npx tsc --noEmit && rm x", "tsc --noEmit; npm i"]) {
+    ok(`but not \`${cmd}\``, !questionMayRun(cmd, classifyShellCommand(cmd).tier));
+  }
+  const build = String(await (shellHandler as (a: unknown, c: unknown) => Promise<unknown>)({ command: "git branch -D main" }, { projectId: "no-such-project", sessionId: randomUUID() }));
+  ok("a build is unchanged: it does not get the question's refusal", !/while answering a question/.test(build));
+  for (const cmd of ["git branch -D main", "git branch --delete x", "git branch -m a b", "git diff --output=x.patch", "git log --output x", "tree -o out.txt"]) {
+    ok(`\`${cmd}\` is not a read`, classifyShellCommand(cmd).tier !== "read");
+  }
+  for (const cmd of ["git branch", "git branch -a", "git branch --list", "git blame f", "git diff HEAD~1", "tree src"]) {
+    ok(`\`${cmd}\` is still a read`, classifyShellCommand(cmd).tier === "read");
+  }
+}
+
 // ── update_plan reaches the web build, with words true for each surface ─────
 {
   const tools = await import("../src/agents/tools.js");

@@ -26,7 +26,9 @@ const dispatcherSource = readFileSync("src/agents/dispatcher.ts", "utf8");
 const disclosureSource = readFileSync("src/agents/tool-disclosure.ts", "utf8");
 check("dispatcher delegates query filtering to ToolDisclosure", dispatcherSource.includes("ToolDisclosure.filterForTask("), true);
 check("query allowlist is explicit and exported", disclosureSource.includes("QUERY_MODE_READONLY_TOOL_NAMES"), true);
-for (const forbidden of ["write_files", "edit_file", "delete_file", "shell", "deploy_app", "vercel_write", "install_plugin_from_github", "manage_plugin"]) {
+// shell is offered to a question since 2026-12-24, gated to reading commands
+// in its handler — harness-tools.test.ts holds the refusals that make that safe.
+for (const forbidden of ["write_files", "edit_file", "delete_file", "deploy_app", "vercel_write", "install_plugin_from_github", "manage_plugin"]) {
   check(`queryMode excludes ${forbidden}`, QUERY_MODE_READONLY_TOOL_NAMES.has(forbidden), false);
 }
 // `list_files` and `search_code` were here until 2026-12-09, when they were

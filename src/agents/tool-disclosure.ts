@@ -20,6 +20,12 @@ export const QUERY_MODE_READONLY_TOOL_NAMES = new Set([
   // exactly the kind of thing a query turn is asked. It cannot reach
   // localhost or any private address (isFetchableReferenceUrl).
   "web_fetch",
+  // Read-only commands only (2026-12-24): a review needs `git log`, `git
+  // blame` and a type check, which no other tool here gives. shellHandler
+  // refuses everything else on a question WITHOUT asking — a question must
+  // not change the project or prompt the person — and the dispatcher drops it
+  // entirely when no sandbox runs (SANDBOX_ONLY_TOOLS).
+  "shell",
   "review_code",
   "code_intel",
   "check_api",

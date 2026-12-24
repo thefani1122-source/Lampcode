@@ -230,6 +230,14 @@ const NEEDS_APPROVAL = [
   /^find\b.*\s-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)\b/,
   /^awk\b.*(?:\bsystem\s*\(|\bprintf?\b[^;}]*>)/,
   /^sed\b(?!\s+-i).*['";{}\/\d$]\s*[wW]\s+\S/,
+  // Three more measured 2026-12-24, the same disease: READ_ONLY admits
+  // `git branch` (any flags), `git diff`/`git log`/`git show` and `tree`, and
+  // each has a form that changes something. `git branch -D` deletes a branch
+  // with no prompt and no line in the undo record; `--output` and `tree -o`
+  // write a file. A question's read-only shell leans on this list being true.
+  /^git\s+branch\b.*\s(?:-[a-zA-Z]*[dDmMcCf]|--(?:delete|move|copy|force|set-upstream-to|unset-upstream|edit-description))\b/,
+  /^git\s+(?:diff|log|show)\b.*\s--output(?:=|\s)/,
+  /^tree\b.*\s(?:-o\b|--output)/,
 ];
 
 /** Reading and looking. No prompt, and nothing changes. */
@@ -239,7 +247,7 @@ const READ_ONLY = [
   /^(?:grep|rg|egrep|fgrep|find|fd|sed\s+-n|awk)\b/,
   /^(?:node|npm|npx|python3?|tsc)\s+(?:-v|--version)\b/,
   /^npm\s+(?:ls|list|view|outdated|config\s+get)\b/,
-  /^git\s+(?:status|log|diff|show|branch|remote\s+-v|rev-parse)\b/,
+  /^git\s+(?:status|log|diff|show|branch|blame|shortlog|ls-files|remote\s+-v|rev-parse)\b/,
 ];
 
 /** Changes only the project, and the project is ours to change. No prompt. */

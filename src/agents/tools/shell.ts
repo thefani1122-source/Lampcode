@@ -51,6 +51,19 @@ export const shellHandler: ToolHandler = async (
 
   const verdict = classifyShellCommand(command);
 
+  // A question changes nothing and asks nothing: only reading commands run,
+  // and a type check, which writes nothing either. Everything else is refused
+  // here, never sent to an approval, because a person who asked a question has
+  // not agreed to a change (2026-12-24).
+  if (ctx.queryMode && !questionMayRun(command, verdict.tier)) {
+    return (
+      `Error: not run — while answering a question, shell runs only commands that read ` +
+      `(git log, git diff, git blame, git status, cat, ls, grep, rg, npm ls) and a type check ` +
+      `(npx tsc --noEmit). This one ${verdict.tier === "refused" ? "is refused anywhere" : "could change the project"}` +
+      `. Answer from what you can read, and say what you could not run.`
+    );
+  }
+
   if (verdict.tier === "refused") {
     // Logged with the command, because a refusal is the single most useful
     // line in a build's log when someone asks later what the agent tried.
@@ -176,4 +189,15 @@ export async function askForCommandApproval(
     return "Denied: the user did not approve that command. Carry on without it, or do the same thing with a tool that does not need approval.";
   }
   return null;
+}
+
+/**
+ * Whether a question may run this command. The read tier, plus a type check
+ * written plainly: `tsc --noEmit` (through npx or not, with an optional
+ * `-p <config>`) emits nothing by definition. Tests are NOT here: a test run
+ * writes a snapshot that does not exist yet and caches into the project.
+ */
+export function questionMayRun(command: string, tier: string): boolean {
+  if (tier === "read") return true;
+  return /^(?:npx\s+)?tsc\s+--noEmit(?:\s+(?:-p|--project)\s+[\w./-]+)?(?:\s+--pretty\s+false)?$/.test(command.trim());
 }
