@@ -11,8 +11,9 @@ import {
 } from "../user-skills.js";
 import {
   findGitHubSkillPaths,
-  normalizeGitHubSkillPath,
   parseGitHubSkillSourceUrl,
+  skillFoldersIn,
+  skillScopesToTry,
 } from "../github-skill-source.js";
 import type { ToolHandler } from "./registry.js";
 import { skillLibrary } from "../skill-library.js";
@@ -173,13 +174,12 @@ export const installSkillFromGitHubHandler: ToolHandler = async (
     return "Error: provide an HTTPS GitHub repository URL, a GitHub tree URL for a skill folder, or a raw GitHub SKILL.md URL. Other hosts and arbitrary URLs are not accepted.";
   }
 
-  const explicitArgPath = typeof args["skill_path"] === "string" ? args["skill_path"].trim() : undefined;
-  const rawSkillPath = explicitArgPath !== undefined ? explicitArgPath : source.skillPath;
-  const scopePath = rawSkillPath === undefined ? undefined : normalizeGitHubSkillPath(rawSkillPath);
-  if (scopePath === null) {
+  // An empty skill_path is absent, and one is also tried relative to the URL's
+  // own folder: see skillScopesToTry for the real-model refusals behind this.
+  const scopes = skillScopesToTry(source.skillPath, args["skill_path"]);
+  if (scopes === null) {
     return "Error: skill_path must be a safe repository-relative folder path containing a SKILL.md file.";
   }
-  const validatedScopePath: string | undefined = scopePath;
 
   try {
     const token = ctx.gitHubToken;
@@ -213,7 +213,18 @@ export const installSkillFromGitHubHandler: ToolHandler = async (
     });
 
     const regularFiles = treeEntries.filter((entry) => entry.type === "blob" && entry.mode === "100644");
-    const candidatePaths = findGitHubSkillPaths(regularFiles.map((entry) => entry.path), validatedScopePath);
+    const treePaths = regularFiles.map((entry) => entry.path);
+    let candidatePaths: string[] = [];
+    let validatedScopePath: string | undefined;
+    if (scopes === undefined) {
+      candidatePaths = findGitHubSkillPaths(treePaths);
+    } else {
+      for (const scope of scopes) {
+        candidatePaths = findGitHubSkillPaths(treePaths, scope);
+        validatedScopePath = scope;
+        if (candidatePaths.length > 0) break;
+      }
+    }
     if (candidatePaths.length === 0) {
       const hasPluginManifest = regularFiles.some((entry) =>
         entry.path === "plugin.json" || entry.path === ".claude-plugin/plugin.json",
@@ -221,7 +232,18 @@ export const installSkillFromGitHubHandler: ToolHandler = async (
       if (hasPluginManifest) {
         return "This GitHub repository contains a plugin manifest but no supported SKILL.md entry point at the selected path. LampCode can import standard skills from plugin repositories, but arbitrary plugin code, agents, commands, MCP server processes and hooks are not executable through the skill installer. Nothing was installed or executed.";
       }
-      return "No supported SKILL.md was found at the repository or selected skill_path. Provide the GitHub tree URL for the folder that contains SKILL.md.";
+      // Name where it looked and where the skills ARE, so the next call can be
+      // right instead of another guess.
+      const looked = scopes === undefined
+        ? "anywhere in the repository"
+        : "in " + scopes.map((scope) => (scope ? `"${scope}/"` : "the repository root")).join(" or ");
+      const folders = skillFoldersIn(treePaths);
+      return [
+        "No supported SKILL.md was found " + looked + ". Nothing was installed.",
+        ...(folders.length > 0
+          ? ["This repository's skill folders (pass one as skill_path, or use its tree URL alone):", ...folders.map((folder) => "- " + folder)]
+          : ["This repository has no SKILL.md at all."]),
+      ].join("\n");
     }
 
     let skillEntryPath: string;

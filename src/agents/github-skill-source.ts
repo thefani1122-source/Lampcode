@@ -174,3 +174,57 @@ export function findGitHubSkillPaths(paths: string[], scopePath?: string): strin
     return a.localeCompare(b);
   });
 }
+
+/**
+ * Which folders to look in for a SKILL.md, given the URL's own folder and the
+ * optional `skill_path` argument. Returns `undefined` to discover every skill
+ * in the repository, `null` for an unsafe path, or the folders to try in order.
+ *
+ * Measured with a real model on 2026-12-24: handed a correct tree URL, it
+ * also filled the optional `skill_path`, twice, and was refused twice — an
+ * explicit argument replaced the URL's folder outright, so `""`, `"SKILL.md"`
+ * or a name relative to the URL's folder all meant "the repository root". The
+ * rules now:
+ *
+ *  - an empty or whitespace `skill_path` is ABSENT (the same rule config.ts
+ *    applies to an empty environment variable), so the URL's folder stands;
+ *  - a `skill_path` is tried as repository-relative first, and then, when the
+ *    URL names a folder, inside that folder and then beside it — so
+ *    `SKILL.md` and `vibe-coder-architecture` both find the folder the URL
+ *    already named, and a sibling skill's name finds the sibling.
+ *
+ * Nothing here can reach outside the repository: every candidate is checked by
+ * the same `normalizeGitHubSkillPath` as before.
+ */
+export function skillScopesToTry(urlSkillPath: string | undefined, skillPathArg: unknown): string[] | undefined | null {
+  // A leading "./" says "relative", nothing more; without stripping it the "."
+  // segment reads as traversal and the whole call is refused.
+  const trimmed = typeof skillPathArg === "string" ? skillPathArg.trim().replace(/^(?:\.\/+)+/, "") : "";
+  const arg = trimmed !== "" ? trimmed : undefined;
+  if (arg === undefined) {
+    if (urlSkillPath === undefined) return undefined;
+    const own = normalizeGitHubSkillPath(urlSkillPath);
+    return own === null ? null : [own];
+  }
+  const direct = normalizeGitHubSkillPath(arg);
+  if (direct === null) return null;
+  const scopes = [direct];
+  if (urlSkillPath) {
+    const folder = urlSkillPath.replace(/\/+$/, "");
+    const rest = arg;
+    const parent = folder.includes("/") ? folder.slice(0, folder.lastIndexOf("/")) : "";
+    // Inside the URL's folder, then beside it: skills sit side by side, and
+    // the real model's second refusal was the URL folder's own NAME.
+    for (const joined of [folder + "/" + rest, (parent ? parent + "/" : "") + rest]) {
+      const candidate = normalizeGitHubSkillPath(joined);
+      if (candidate !== null && !scopes.includes(candidate)) scopes.push(candidate);
+    }
+  }
+  return scopes;
+}
+
+/** The skill folders a tree holds, for a refusal that says where to look. */
+export function skillFoldersIn(paths: string[], limit = 10): string[] {
+  const folders = findGitHubSkillPaths(paths).map((p) => (p === "SKILL.md" ? "(repository root)" : p.slice(0, -"/SKILL.md".length)));
+  return folders.length > limit ? [...folders.slice(0, limit), `… and ${folders.length - limit} more`] : folders;
+}

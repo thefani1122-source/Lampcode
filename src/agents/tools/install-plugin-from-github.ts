@@ -215,7 +215,16 @@ export const installPluginFromGitHubHandler: ToolHandler = async (
     const manifestEntry = treeFiles.find((entry) => entry.path === rootPrefix + ".claude-plugin/plugin.json") ??
       treeFiles.find((entry) => entry.path === rootPrefix + "plugin.json");
     if (!manifestEntry) {
-      return "No supported plugin.json was found at the repository root or selected folder. For a standalone Agent Skill, use install_skill_from_github instead.";
+      const manifests = treeEntries
+        .filter((entry) => entry.type === "blob" && /(^|\/)(\.claude-plugin\/)?plugin\.json$/.test(entry.path))
+        .map((entry) => entry.path.replace(/(\.claude-plugin\/)?plugin\.json$/, "").replace(/\/$/, "") || "(repository root)")
+        .slice(0, 10);
+      return [
+        "No supported plugin.json was found in " + (rootPrefix ? `"${rootPrefix}"` : "the repository root") + ". Nothing was installed.",
+        manifests.length > 0
+          ? "plugin.json files in this repository (use the tree URL of one of these folders): " + manifests.join(", ")
+          : "This repository has no plugin.json; for a standalone Agent Skill, use install_skill_from_github instead.",
+      ].join("\n");
     }
 
     if (treeFiles.length > USER_PLUGIN_MAX_FILES) {

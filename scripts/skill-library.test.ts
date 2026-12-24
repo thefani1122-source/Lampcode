@@ -316,6 +316,38 @@ try {
        /could not find the branch, tag or commit "no-such-branch"/.test(missing) && !/import limit/.test(missing), missing.slice(0, 200));
     ok("and nothing was installed", (await library.listSkills("user-1")).items.length === before);
   }
+  {
+    // A correct tree URL must not be overridden by the optional skill_path the
+    // model also fills in. Measured with a real model: "" twice, refused twice.
+    const src = await import("../src/agents/github-skill-source.js");
+    const tree = ["docs/x.md", ".claude/skills/arch/SKILL.md", ".claude/skills/ops/SKILL.md"];
+    const at = (p: string | undefined, arg: unknown) => {
+      const scopes = src.skillScopesToTry(p, arg);
+      if (!scopes) return scopes;
+      for (const scope of scopes) { const hit = src.findGitHubSkillPaths(tree, scope); if (hit.length) return hit[0]; }
+      return "none";
+    };
+    for (const arg of [undefined, "", "   ", "SKILL.md", "arch", "./arch", ".claude/skills/arch", ".claude/skills/arch/SKILL.md"]) {
+      ok(`skill_path ${JSON.stringify(arg)} beside the tree URL of .claude/skills/arch finds it`, at(".claude/skills/arch", arg) === ".claude/skills/arch/SKILL.md", String(at(".claude/skills/arch", arg)));
+    }
+    ok("a skill_path naming a SIBLING folder still wins over the URL's folder", at(".claude/skills/arch", ".claude/skills/ops") === ".claude/skills/ops/SKILL.md");
+    ok("an empty skill_path beside a bare repo URL still discovers", src.skillScopesToTry(undefined, "") === undefined);
+    for (const bad of ["/etc", "../x", ".claude/../../x"]) ok(`an unsafe skill_path ${JSON.stringify(bad)} is refused`, src.skillScopesToTry(".claude/skills/arch", bad) === null);
+    ok("a relative skill_path cannot climb out of the URL's folder", at(".claude/skills/arch", "../ops") === null);
+
+    // And through the real handler, with the approval granted.
+    repos["acme/nested"] = { head: sha(30), commits: { [sha(30)]: {
+      "README.md": "# kit",
+      ".claude/skills/arch/SKILL.md": "---\nname: arch\ndescription: How this system is laid out\n---\nRead CLAUDE.md first.\n",
+      ".claude/skills/ops/SKILL.md": "---\nname: ops\ndescription: How it is deployed\n---\nDeploy from main.\n",
+    } } };
+    answer = true;
+    const viaEmpty = await installSkillFromGitHubHandler({ url: "https://github.com/acme/nested/tree/main/.claude/skills/arch", skill_path: "" }, ctx());
+    ok("an install with a tree URL and an empty skill_path installs that folder's skill", /Skill: "arch"/.test(viaEmpty), viaEmpty.slice(0, 200));
+    const wrong = await installSkillFromGitHubHandler({ url: "https://github.com/acme/nested", skill_path: "skills/arch" }, ctx());
+    ok("a skill_path that finds nothing names where it looked", /No supported SKILL\.md was found in "skills\/arch\/"/.test(wrong), wrong.slice(0, 200));
+    ok("and lists the folders that DO hold a skill, so the next call is not a guess", /- \.claude\/skills\/arch\n- \.claude\/skills\/ops/.test(wrong) && /Nothing was installed/.test(wrong), wrong);
+  }
   ok("no request left the machine", fetches > 0);
 } finally {
   globalThis.fetch = realFetch;
