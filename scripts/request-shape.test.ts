@@ -51,7 +51,7 @@ const strip = (src: string) => src.split("\n").filter((l) => !/^\s*(\/\/|\/\*|\*
   const disp = strip(readFileSync(new URL("../src/agents/dispatcher.ts", import.meta.url), "utf8"));
   ok("the dispatcher filters every round's native tools with the dispatch's credentials",
     /const nativeDefs = dropUnconnectedServiceTools\(/.test(disp) &&
-      /: allNativeDefs,\s*options\.serviceCredentials,\s*\);/.test(disp));
+      /: allNativeDefs,\s*options\.serviceCredentials,\s*\)[;.]/.test(disp));  // `).filter(` — the sandbox-only drop chains after it
 }
 
 // ── B. The prompt goes once ─────────────────────────────────────────────────
