@@ -1258,6 +1258,8 @@ export async function runFastBuild(
         userPrompt: prompt,
         projectFiles: queryFiles.files,
         ...(queryFiles.savedCopy ? { projectFilesAreSavedCopy: true } : {}),
+        // A question offers no tool that could only answer "no sandbox".
+        ...(!inUserFolder && !hasSandbox(projectId) ? { sandboxAbsent: true } : {}),
         gitHubToken: gitHubToken ?? undefined,
         serviceCredentials: restCreds,
         deploy: deployCtx,

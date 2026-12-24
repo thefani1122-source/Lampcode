@@ -150,6 +150,17 @@ try {
     ok(`${tool}'s answer names the reads that do work`, /read_file, glob and grep still work/.test(text));
   }
   ok("those two are recorded as failures", (r2.toolOutcomes ?? []).filter((o) => !o.ok).map((o) => o.name).join(",") === "web_fetch,read_logs", JSON.stringify(r2.toolOutcomes));
+
+  // ── 3. With no sandbox at all, a question is not offered what cannot work ─
+  seen.length = 0;
+  script = [[{ name: "web_fetch", args: { url: "https://example.com/docs" } }], "Done."];
+  const r3 = await getDispatcher().dispatch({ ...query("s3"), sandboxAbsent: true });
+  const offered3 = ((seen[0] as { tools?: Array<{ function: { name: string } }> }).tools ?? []).map((t) => t.function.name);
+  const { SANDBOX_ONLY_TOOLS } = await import("../src/agents/dispatcher.js");
+  ok("no sandbox: none of the sandbox-only tools is offered", offered3.length > 0 && offered3.every((n) => !SANDBOX_ONLY_TOOLS.has(n)), offered3.filter((n) => SANDBOX_ONLY_TOOLS.has(n)).join(","));
+  ok("and the reads that work from the saved copy still are", ["read_file", "glob", "grep"].every((n) => offered3.includes(n)), offered3.join(","));
+  ok("a call to one anyway is refused as not offered", /^Error: "web_fetch" is not one of the tools offered/.test(resultsHanded()["web_fetch"] ?? ""));
+  ok("that refusal is recorded as a failure", JSON.stringify(r3.toolOutcomes) === '[{"name":"web_fetch","ok":false}]', JSON.stringify(r3.toolOutcomes));
 } finally {
   restoreLedger();
   restoreReporter();
@@ -197,6 +208,8 @@ const run = code("src/build/run-fast-build.ts");
 ok("the query dispatch reads the saved copy, not the capped edit context",
   /projectFiles: queryFiles\.files,/.test(run) && /queryProjectFiles\(\{/.test(run) && !/agentType: "query",[\s\S]{0,900}projectFiles: existingFiles,/.test(run));
 ok("the query prompt no longer carries a hand-written tool list", !run.includes("AVAILABLE INSPECTION TOOLS"));
+ok("the query dispatch drops sandbox-only tools exactly when no sandbox runs",
+  /\.\.\.\(!inUserFolder && !hasSandbox\(projectId\) \? \{ sandboxAbsent: true \} : \{\}\),/.test(run));
 const dispatcher = code("src/agents/dispatcher.ts");
 ok("the event, the row and toolOutcomes share one failure rule",
   (dispatcher.match(/toolResultFailed\(result\)/g) ?? []).length === 2 && !/result\.startsWith\("Error:"\)/.test(dispatcher));

@@ -237,6 +237,10 @@ export type DispatchOptions = z.infer<typeof dispatchOptionsSchema> & {
    *  serve reads from memory and keep the sandbox holding the whole project. */
   projectFiles?: Record<string, string> | undefined;
   /** `projectFiles` is the project's whole saved copy (see ToolExecutionContext). */
+  /** No sandbox is running for this project (the query path, decided by the
+   *  caller from `hasSandbox`). Tools that can only work inside a running
+   *  sandbox are then not offered: SANDBOX_ONLY_TOOLS. */
+  sandboxAbsent?: boolean | undefined;
   projectFilesAreSavedCopy?: boolean | undefined;
   /** Does the task promise a RENDERABLE app? Decided from the user's prompt
    *  BEFORE the build starts (prompt-intent.ts) and never revised during it,
@@ -1009,7 +1013,7 @@ export class AgentDispatcher {
         // A lookup that can only answer "not connected" is not offered
         // (service-tools.ts).
         options.serviceCredentials,
-      );
+      ).filter((d) => !(options.sandboxAbsent && agentType !== "local_agent" && SANDBOX_ONLY_TOOLS.has(d.name)));
       const mcpDefs = options.queryMode ? readToolDefs : [...writeProxyDefs, ...readToolDefs];
 
       let roundTools: typeof TOOL_DEFINITIONS | undefined;
@@ -2000,3 +2004,22 @@ export function notOfferedThisRound(name: string, offered: ReadonlyArray<{ name:
 export function toolResultFailed(result: string): boolean {
   return /^(?:Error|Denied|Cancelled):/.test(result);
 }
+
+/**
+ * Tools that only work inside a RUNNING sandbox: they open a page, probe a
+ * server or read its logs there. With no sandbox each can only answer "no
+ * sandbox", so — the same rule as an unconnected service's lookup — they are
+ * not offered at all (2026-12-24). The honest no-sandbox answer stays behind
+ * them for the race where a sandbox dies mid-turn.
+ */
+export const SANDBOX_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  "look_at_page",
+  "browser_interact",
+  "check_api",
+  "check_authz",
+  "check_inputs",
+  "web_fetch",
+  "fetch_reference",
+  "read_logs",
+  "shell",
+]);
