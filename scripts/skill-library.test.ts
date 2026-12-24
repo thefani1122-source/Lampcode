@@ -260,6 +260,14 @@ try {
   ok("the local index lists the repo's own .claude/skills", index.text.includes("project:house-style") && index.text.includes("How this repo names its modules"));
   ok("the index carries descriptions, never bodies", !index.text.includes("Create a renderer") && !index.text.includes("Modules are kebab-case"));
   ok("another user's library is not in their index", !(await localSkillIndex(project, "user-2")).text.includes("three-scenes"));
+  {
+    const rec = JSON.parse(before).record;
+    const offId = "00000000-0000-4000-8000-00000000d15a";
+    await library.saveSkill("user-1", { ...rec, id: offId, slug: "off-skill", name: "off-skill", enabled: false });
+    ok("a disabled skill is not in the index", !(await localSkillIndex(project, "user-1")).text.includes(offId));
+    ok("a disabled skill is not loaded", /unavailable or disabled/.test(await loadSkillHandler({ name: `library:${offId}` }, ctx())));
+    await library.removeSkill("user-1", offId);
+  }
   const task = localTaskDescription({ history: [], repoMap: "MAP", prompt: "make a game", skills: index.text });
   ok("the task carries the index before the repository map", task.indexOf("## Skills you can load") >= 0 && task.indexOf("## Skills you can load") < task.indexOf("MAP"));
   const pskill = await loadSkillHandler({ name: "project:house-style" }, ctx("user-1", { projectSkillDir: project }));
