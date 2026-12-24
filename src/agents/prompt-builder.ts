@@ -2980,11 +2980,16 @@ export class PromptBuilder {
       parts.push("## Target Files", task.targetFiles.join(", "));
     }
 
+    // The prompt is usually ALSO the task's description (the build passes the
+    // same expanded text to both), so repeating it here sent every word of it
+    // — acceptance criteria and rules included — twice, on every round.
+    // Measured 2026-12-24: 3,400 of a 12,600-char task. Said once when equal.
+    const promptRepeated = context.prompt.trim() !== "" && task.description.includes(context.prompt.trim());
     parts.push(
       "## Project Context",
       `- Project ID: ${context.projectId}`,
       `- Build mode: ${context.mode}`,
-      `- User prompt: ${context.prompt}`,
+      promptRepeated ? `- User prompt: as in ## Task above.` : `- User prompt: ${context.prompt}`,
     );
 
     const bc = task.businessContext ?? context.businessContext;

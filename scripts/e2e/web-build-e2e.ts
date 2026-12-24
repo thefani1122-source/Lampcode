@@ -38,7 +38,7 @@ const SC = () => SCENARIOS[SCENARIO]!;
 
 // ---------------------------------------------------------------- mock model
 type Msg = { role: string; content?: unknown; tool_calls?: unknown };
-const requests: Array<{ tools: number; toolResults: number; lastUser: string; toolText: string }> = [];
+const requests: Array<{ tools: number; toolResults: number; lastUser: string; toolText: string; toolNames: string[]; task: string }> = [];
 const text = (m: Msg | undefined) => (typeof m?.content === "string" ? m.content : JSON.stringify(m?.content ?? ""));
 
 type Files = Array<{ path: string; content: string }>;
@@ -210,7 +210,12 @@ function reply(j: { messages?: Msg[]; tools?: Array<{ function?: { name?: string
   // What a check needs: the last message the model was handed (a nudge, or a
   // tool's result) and every tool result it has seen so far.
   const toolText = msgs.filter((m) => m.role === "tool").map(text).join("\n---\n");
-  requests.push({ tools: tools.length, toolResults, lastUser: lastUser.slice(-8000), toolText: toolText.slice(-12000) });
+  const task = text(msgs.find((m) => m.role === "user"));
+  requests.push({ tools: tools.length, toolResults, lastUser: lastUser.slice(-8000), toolText: toolText.slice(-12000), toolNames: tools, task: task.slice(0, 40000) });
+  // Opt-in: keep each tool-carrying request whole, to measure what a build
+  // actually sends (system prompt, tools, task). Nothing is kept by default.
+  const dumpDir = process.env["LAMPCODE_E2E_DUMP_DIR"];
+  if (dumpDir && tools.length > 0) writeFileSync(join(dumpDir, `request-${requests.length}.json`), JSON.stringify(j));
 
   if (all.includes("You are an intent classifier") || lastUser.includes("intent classifier")) {
     return { content: JSON.stringify({ intent: "build", category: "build", producesApp: true, reason: "mock decision for the harness" }) };
@@ -416,7 +421,7 @@ async function startRedis(): Promise<{ url: string; stop: () => void }> {
 }
 
 // ---------------------------------------------------------------- what each scenario must record
-type Result = { ms: number; outcome: Record<string, unknown> | null; sandboxes: number; files: Record<string, string>; requests: Array<{ tools: number; toolResults: number; lastUser: string; toolText: string }>; events: Array<{ m: string; a: string }> };
+type Result = { ms: number; outcome: Record<string, unknown> | null; sandboxes: number; files: Record<string, string>; requests: Array<{ tools: number; toolResults: number; lastUser: string; toolText: string; toolNames: string[]; task: string }>; events: Array<{ m: string; a: string }> };
 type Check = [string, (r: Result) => boolean];
 const o = (r: Result, k: string) => r.outcome?.[k];
 const row = (r: Result, id: string) => ((o(r, "checkRows") as Array<{ id: string; status: string }> | undefined) ?? []).find((x) => x.id === id)?.status;
@@ -506,6 +511,22 @@ const EXPECT: Record<string, Check[]> = {
     fast,
   ],
   "test-pass": [
+    // What the build's own task told the model (2026-12-24): a Next.js
+    // frontend build was told to write src/App.tsx and package.json, the
+    // whole prompt went twice, and six lookups for unconnected services rode
+    // along on every round.
+    ["the task names the Next.js files, not the Vite ones", (r) => {
+      const t = r.requests.find((q) => q.tools > 0)?.task ?? "";
+      return /app\/page\.tsx/.test(t) && !/Always include src\/App\.tsx/.test(t) && /Do NOT generate src\/App\.tsx/.test(t);
+    }],
+    ["the request's words are in the task once, not twice", (r) => {
+      const t = r.requests.find((q) => q.tools > 0)?.task ?? "";
+      return t.length > 0 && (t.match(/USER ACCEPTANCE CRITERIA/g) ?? []).length <= 1 && t.split(PROMPT).length - 1 === 1;
+    }],
+    ["no lookup for a service that is not connected is offered", (r) => {
+      const names = r.requests.find((q) => q.tools > 0)?.toolNames ?? [];
+      return names.length > 0 && !names.some((n) => /^(shopify|wordpress|twilio|sendgrid|mailchimp|netlify)_query$/.test(n)) && names.includes("write_files");
+    }],
     ["a passing test is recorded as passing", (r) => o(r, "checkTests") === "pass" && row(r, "tests") === "pass"],
     fast,
   ],

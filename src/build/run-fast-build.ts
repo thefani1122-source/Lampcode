@@ -1836,7 +1836,20 @@ export async function runFastBuild(
                     "src/db/types.ts must export TypeScript interfaces for every table; src/db/schema.sql must have CREATE TABLE statements for every table.",
                     "Do NOT generate package.json or .env — the preview environment provides them with the Supabase keys wired in.",
                   ]
-          : [
+          // A new FRONTEND-only build. This branch used to send the Vite lines
+          // whatever the framework, so the default build (Next.js) was told to
+          // write src/App.tsx, src/index.tsx and package.json — files a Next.js
+          // App Router project does not have, one of them template-owned —
+          // while its own system prompt said app/page.tsx. Found 2026-12-24 by
+          // reading a captured request; the fullstack Next.js branch above had
+          // always said the opposite.
+          : fullstackFramework === "nextjs"
+            ? [
+                "Output EVERY file using the exact format: ```filename:<path> (path in the fence opening).",
+                "Write the home route as app/page.tsx and any other route as app/<route>/page.tsx; reusable components in components/, shared logic in lib/.",
+                "Do NOT generate src/App.tsx, src/index.tsx, next.config.*, package.json or .env — this is a Next.js App Router project, not React/Vite, and the environment provides its config files.",
+              ]
+            : [
               "Output EVERY file using the exact format: ```filename:src/App.tsx (path in the fence opening).",
               "Always include src/App.tsx, src/index.tsx, and package.json.",
               "src/App.tsx must have `export default function App()`.",

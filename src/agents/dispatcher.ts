@@ -25,6 +25,7 @@ import { PSEUDO_TOOL_CORRECTION } from "./pseudo-tools.js";
 import { visionSupported } from "./vision.js";
 import type { BuildEvent } from "../verify/outcome-projection.js";
 import { handleAgentStream, type StreamChunk as HandlerStreamChunk, type StreamResult } from "./stream-handler.js";
+import { dropUnconnectedServiceTools } from "./service-tools.js";
 import {
   TOOL_DEFINITIONS,
   AGENTIC_BUILD_TOOLS,
@@ -983,12 +984,16 @@ export class AgentDispatcher {
       // Self-authored tools are added for the local agent whatever the web's
       // flag says — on by default on the user's machine — and `locallyAllowed`
       // decides, so the off switch and the allow-list are one test.
-      const nativeDefs =
+      const nativeDefs = dropUnconnectedServiceTools(
         agentType === "local_agent"
           ? [...allNativeDefs, ...LOCAL_ONLY_TOOLS, ...(options.queryMode ? [] : SELF_AUTHORED_TOOLS.filter((d) => !allNativeDefs.some((n) => n.name === d.name)))]
               .filter((d) => locallyAllowed(d.name))
               .map((d) => (LOCAL_TOOL_DESCRIPTIONS[d.name] ? { ...d, description: LOCAL_TOOL_DESCRIPTIONS[d.name]! } : d))
-          : allNativeDefs;
+          : allNativeDefs,
+        // A lookup that can only answer "not connected" is not offered
+        // (service-tools.ts).
+        options.serviceCredentials,
+      );
       const mcpDefs = options.queryMode ? readToolDefs : [...writeProxyDefs, ...readToolDefs];
 
       let roundTools: typeof TOOL_DEFINITIONS | undefined;
