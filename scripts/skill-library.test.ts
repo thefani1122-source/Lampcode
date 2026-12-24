@@ -66,8 +66,10 @@ const repos: Record<string, Repo> = {};
 const sha = (n: number) => String(n).padStart(40, "a");
 let fetches = 0;
 const realFetch = globalThis.fetch;
-globalThis.fetch = (async (input: string | URL | Request) => {
+let jsonCommitLookups = 0;
+globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   fetches += 1;
+  const accept = new Headers(init?.headers).get("accept") ?? "";
   const url = new URL(String(input instanceof Request ? input.url : input));
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   const m = /^\/repos\/([^/]+)\/([^/]+)(\/.*)?$/.exec(url.pathname);
@@ -77,7 +79,19 @@ globalThis.fetch = (async (input: string | URL | Request) => {
   const rest = m[3] ?? "";
   if (rest === "") return json({ default_branch: "main" });
   let c: RegExpExecArray | null;
-  if ((c = /^\/commits\/(.+)$/.exec(rest))) return json({ sha: c[1] === "main" ? repo.head : c[1] });
+  if ((c = /^\/commits\/(.+)$/.exec(rest))) {
+    // Modelled on the REAL endpoint, which is what this fake used to get wrong:
+    // the JSON form carries every changed file's patch (119,581 bytes for a
+    // 12-file commit on this project's own repo, 2026-12-24), while the sha
+    // media type answers with the 40 characters alone. A fake that answered
+    // JSON with {"sha":…} hid an installer that could not read the real one.
+    const resolved = c[1] === "main" ? repo.head : c[1]!;
+    if (!/^[0-9a]{40}$/.test(resolved) && !(c[1]! in repo.commits)) return json({ message: "No commit found for SHA: " + c[1] }, 422);
+    if (accept === "application/vnd.github.sha") return new Response(resolved, { status: 200, headers: { "content-type": "application/vnd.github.sha" } });
+    jsonCommitLookups += 1;
+    const patch = "@@ -1,3 +1,3 @@\n-old line\n+new line\n".repeat(400);
+    return json({ sha: resolved, files: Array.from({ length: 12 }, (_, i) => ({ filename: `src/f${i}.ts`, patch })) });
+  }
   if ((c = /^\/git\/trees\/([0-9a]{40})$/.exec(rest))) {
     const files = repo.commits[c[1]!] ?? {};
     return json({ truncated: false, tree: Object.entries(files).map(([path, body]) => ({ path, mode: "100644", type: "blob", sha: "b".repeat(40), size: Buffer.byteLength(body) })) });
@@ -291,6 +305,16 @@ try {
     }
     ok("the CLI installs it on both drivers", /setSkillLibrary\(createLocalSkillLibrary\(\)\)/.test(code("src/cli/main.ts")) && /restoreLibrary\(\);/.test(code("src/cli/main.ts")));
     ok("the image ships the built-in skills load_skill reads", /COPY --from=builder \/app\/src\/skills \.\/src\/skills/.test(readFileSync("Dockerfile", "utf8")));
+  }
+  {
+    // The commit lookup must ask for the sha alone: the JSON form carries every
+    // patch, and its size depends on what the commit changed, not on the skill.
+    ok("neither installer asked GitHub for the commit as JSON", jsonCommitLookups === 0, String(jsonCommitLookups));
+    const before = (await library.listSkills("user-1")).items.length;
+    const missing = await installSkillFromGitHubHandler({ url: "https://github.com/acme/three-skill/tree/no-such-branch" }, ctx());
+    ok("an unknown branch is named in a sentence, not a size limit",
+       /could not find the branch, tag or commit "no-such-branch"/.test(missing) && !/import limit/.test(missing), missing.slice(0, 200));
+    ok("and nothing was installed", (await library.listSkills("user-1")).items.length === before);
   }
   ok("no request left the machine", fetches > 0);
 } finally {

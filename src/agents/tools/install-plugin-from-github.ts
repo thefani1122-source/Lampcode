@@ -18,6 +18,7 @@ import { skillLibrary } from "../skill-library.js";
 import { localInstallPlugin } from "./library-local.js";
 import { formatPluginResult } from "./library-format.js";
 import type { ToolExecutionContext } from "../tools.js";
+import { resolveGitHubCommitSha } from "./github-commit-ref.js";
 
 const GITHUB_API = "https://api.github.com";
 const MAX_TREE_RESPONSE_BYTES = 2 * 1024 * 1024;
@@ -186,11 +187,9 @@ export const installPluginFromGitHubHandler: ToolHandler = async (
     const requestedRef = source.ref || String(repository["default_branch"] ?? "");
     if (!requestedRef) return "Error: GitHub did not report a default branch for this repository.";
 
-    const commit = await githubJson(repoEndpoint + "/commits/" + encodeURIComponent(requestedRef), token);
-    const commitSha = typeof commit["sha"] === "string" ? commit["sha"] : "";
-    if (!/^[0-9a-f]{40}$/i.test(commitSha)) {
-      return "Error: GitHub did not resolve the requested branch or tag to an immutable commit.";
-    }
+    // The sha media type: the JSON form of this endpoint carries every patch
+    // in the commit and overflowed the reader's limit (see github-commit-ref.ts).
+    const commitSha = await resolveGitHubCommitSha(repoEndpoint, requestedRef, token);
 
     const treePayload = await githubJson(
       repoEndpoint + "/git/trees/" + commitSha + "?recursive=1",
