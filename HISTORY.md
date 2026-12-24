@@ -12583,3 +12583,85 @@ old behaviour.
 judgement from the model into a list, and the list was a Vite-era list on a
 Next.js default. The free e2e could not catch it, because its pages never
 exported anything a framework reads. A real build did.
+
+## 2026-12-24 — a local turn had no room for big work, and "continue" started from nothing
+
+**Measured first: what one local request carries.** One turn ran against a
+stub model on an almost empty folder, and the request was captured:
+
+- `system` message: 7,353 chars, the `local_agent` prompt;
+- `user` message: 671 chars (the repository map, the machine line and the
+  user's message, plus any instruction files, findings and history);
+- **20 tools, 24,055 chars of JSON schema**, three times the system prompt;
+- `max_tokens` 32,000, `reasoning_effort` as configured, streamed.
+
+The tools are the largest part of every request, and they are what the model
+can *do*. They are identical on every round, so they sit in the cached
+prefix.
+
+**What stopped a big request.** The user's case is "a big program, a big
+game, an automation" on their own machine. Three things ended it partway:
+
+1. **12 rounds.** `AGENTIC_MAX_TURNS` defaults to 12 in `config.ts`, a web
+   default that production overrides to 40. A terminal user sets nothing, so
+   every local turn got 12. That is enough for a bug fix and nowhere near
+   enough to scaffold, write, run and fix a program. The Snake game of
+   2026-12-22 fitted only because the harness had set the variable.
+2. **The checklist died with the turn.** `update_plan` stored the plan in a
+   process-wide map keyed by session id, and every turn mints a new one. In
+   the terminal it is also a new process.
+3. **"continue" had nothing to continue from.** The next turn got the
+   conversation text (the stopped turn's reply was often the canned "I ran
+   out of rounds"), the findings and the files. It did not get the original
+   request or what was planned next.
+
+**Fixed.**
+
+- `LOCAL_DEFAULT_ROUNDS = 60` when `AGENTIC_MAX_TURNS` is unset or empty; an
+  explicit value always wins. The dispatcher takes a per-call cap through
+  the pure `roundCap()`, which never accepts zero, a fraction or NaN
+  (bite 26). The spending ceiling (`MAX_BUILD_COST_USD`, default $1.00
+  locally) is still the real budget, so a longer cap cannot spend more than
+  before. It can only use the budget instead of stopping at round 12.
+- `src/agents/unfinished-work.ts` keeps
+  `.lampcode/memory/unfinished.json`: the ORIGINAL request (so a resume
+  still knows what "continue" refers to), why the turn stopped (rounds,
+  budget, open plan), the plan with its marks, and the files changed. Secrets
+  are redacted. The next turn is handed an `UNFINISHED WORK` block just
+  before the repository map, and `seedPlan` restores the checklist, so
+  `update_plan` continues it.
+- Lifecycle (`decideUnfinished`, pure, every branch has a case):
+  - **saved** when a turn is cut short or ends with steps open;
+  - **cleared** when the plan ends fully done;
+  - **kept as is** when a turn neither changed the plan nor was cut short,
+    because a question asked halfway through a build must not erase the
+    build;
+  - **dropped** by `/undo` of the turn that wrote it, and by `/forget`.
+  
+  A damaged record is reported and never overwritten. `/memory` shows it.
+- The closing hint now says why the turn stopped, how many steps remain,
+  which variable raises the limit, and to say "continue".
+
+**Proof.**
+
+- `scripts/unfinished-work.test.ts`: decisions, disk round trip, damaged
+  states, the block, plan seeding, the round cap by behaviour, and
+  `/memory`, `/forget` and `/undo` against a real turn journal.
+- `e2e:cli` has a new scenario on the built CLI. A turn capped at 3 rounds
+  plans three steps and never finishes, and the record is on disk. A second
+  process run with `continue` is handed the original request and
+  `[>] grid model`, marks the plan done and finishes. The record is then
+  gone, and a third `continue` is not handed finished work.
+- Canaries, all red:
+  - 9 against the unit suite;
+  - a 10th against the e2e (the save removed: 3 checks red).
+  - One canary did NOT go red first time: the round-cap source check matched
+    `options.maxRounds` inside the condition, so ignoring the value still
+    passed. The cap became the pure `roundCap()` and is now tested by
+    behaviour (bite 27 again).
+
+**Not done.** Context inside one long turn is still bounded the old way
+(older tool results shortened, notes kept). Claude Code instead summarises
+the conversation when it nears the window. Whether 60 rounds under the
+48,000-token compaction target loses something a model needed has not been
+measured on a real model.

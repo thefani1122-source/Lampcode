@@ -1464,7 +1464,12 @@ Next.js template. `start_process` / `process_output` / `stop_process`
 the SAME shell policy and approval flow as `shell` (`askForCommandApproval`);
 at most four, output tail-bounded and redacted, still-running ones named at the
 end of every turn and stopped by a one-shot `lampcode build`. `update_plan`
-keeps a checklist the terminal prints. `shell` takes `timeout_seconds` (120 s
+keeps a checklist the terminal prints. A local turn gets **60 rounds** unless
+`AGENTIC_MAX_TURNS` is set (the config default of 12 is a web number), and a
+turn cut short or ending with steps open leaves
+`.lampcode/memory/unfinished.json` — the request, the plan, the files — which
+the next turn is handed and whose plan it restores, so "continue" resumes
+(`src/agents/unfinished-work.ts`, 2026-12-24). `shell` takes `timeout_seconds` (120 s
 default locally, cap 600) and a timeout is REPORTED as one. The local driver
 runs every command in its own process group: a deadline kills the group, and
 every live group is killed when Lampcode exits — detached groups would
@@ -1804,7 +1809,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 8,610 cases across 185 suites, costs nothing, needs no credentials
+npm test             # 8,667 cases across 186 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json
