@@ -185,6 +185,44 @@ export function projectFacts(files: Record<string, string>, projectKey?: string)
   const byPath = new Map<string, FileFacts>();
   const unresolvedLocal: Array<{ path: string; source: string }> = [];
 
+  // ── modules opened at RUN time: import("x"), require("x") ─────────────────
+  // `next/dynamic(() => import("@/components/chart"))` is how a Next.js app
+  // keeps a heavy client component out of the server bundle, and the
+  // identifier pass above never sees it: the compiler does not give `m.Chart`
+  // a symbol through an import() type here (measured 2026-12-24, relative and
+  // aliased alike). Every export of such a module counts as referenced from
+  // the file that opens it. Coarse on purpose — which names `m` reads is not
+  // knowable in general, and the cut acts on this graph, so a false "unused"
+  // deletes live code while a false "used" costs only a missed tidy-up.
+  const openedAtRuntime = new Map<string, Set<string>>();
+  for (const source of sourceFiles) {
+    const from = view.pathOf(source);
+    if (broken.has(from)) continue;
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+        const isImportCall = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+        const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
+        const arg = node.arguments[0];
+        if ((isImportCall || isRequire) && arg !== undefined && ts.isStringLiteralLike(arg)) {
+          const kind = classify(arg.text, prefixes);
+          const target = checker.getSymbolAtLocation(arg)?.declarations?.find(ts.isSourceFile);
+          if (target && sourceFiles.includes(target)) {
+            const targetPath = view.pathOf(target);
+            let set = openedAtRuntime.get(targetPath);
+            if (!set) openedAtRuntime.set(targetPath, (set = new Set()));
+            set.add(from);
+          } else if (kind !== "bare") {
+            // A local module this pass cannot place is a missing edge, and a
+            // missing edge is exactly what could make live code look dead.
+            unresolvedLocal.push({ path: from, source: arg.text });
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+  }
+
   for (const source of sourceFiles) {
     const path = view.pathOf(source);
     if (broken.has(path)) {
@@ -235,7 +273,8 @@ export function projectFacts(files: Record<string, string>, projectKey?: string)
           try { target = checker.getAliasedSymbol(target); } catch { /* keep the alias */ }
         }
         const seen = referencedBy.get(target) ?? referencedBy.get(exported);
-        const referencedFrom = [...(seen ?? [])].filter((p) => p !== path).sort();
+        const referencedFrom = [...new Set([...(seen ?? []), ...(openedAtRuntime.get(path) ?? [])])]
+          .filter((p) => p !== path).sort();
         exports.push({ name: exported.getName(), referencedFrom });
       }
     }

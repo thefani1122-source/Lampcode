@@ -102,5 +102,54 @@ ok("a component that IS imported is not reported",
     `${found.length} found: ${found.join(", ")}`);
 }
 
+// ── the other ways a component is consumed (2026-12-24) ──────────────────────
+// Each of these read as "unwired" and paid for a repair at working code, and
+// told the user a component was not wired in.
+{
+  const comp = `"use client";\nexport function ExpenseTracker() { return <div />; }\n`;
+  const shapes: Record<string, Record<string, string>> = {
+    "next/dynamic": {
+      "app/page.tsx": `import dynamic from "next/dynamic";\nconst ET = dynamic(() => import("@/components/expense-tracker").then((m) => m.ExpenseTracker), { ssr: false });\nexport default function Page() { return <ET />; }`,
+    },
+    "a lazy import with a relative path": {
+      "app/page.tsx": `import { lazy } from "react";\nconst ET = lazy(() => import('../components/expense-tracker'));\nexport default function Page() { return <ET />; }`,
+    },
+    "require": {
+      "app/page.tsx": `const { ExpenseTracker } = require("../components/expense-tracker");\nexport default function Page() { return <ExpenseTracker />; }`,
+    },
+    "a barrel's export { X } from": {
+      "components/index.ts": `export { ExpenseTracker } from "./expense-tracker";`,
+      "app/page.tsx": `import { ExpenseTracker } from "@/components";\nexport default function Page() { return <ExpenseTracker />; }`,
+    },
+    "a barrel's export * from": {
+      "components/index.ts": `export * from "./expense-tracker";`,
+      "app/page.tsx": `import { ExpenseTracker } from "@/components";\nexport default function Page() { return <ExpenseTracker />; }`,
+    },
+    "a namespace import": {
+      "app/page.tsx": `import * as T from "@/components/expense-tracker";\nexport default function Page() { return <T.ExpenseTracker />; }`,
+    },
+    "a default-plus-named import": {
+      "app/page.tsx": `import React, { ExpenseTracker } from "@/components/expense-tracker";\nexport default function Page() { return <ExpenseTracker />; }`,
+    },
+  };
+  for (const [shape, rest] of Object.entries(shapes)) {
+    const files = { "components/expense-tracker.tsx": comp, ...rest };
+    ok(`${shape} counts as wiring the component in`, names(files).length === 0, JSON.stringify(names(files)));
+  }
+
+  // The other direction: none of that may hide a component nobody renders.
+  const files = {
+    "components/expense-tracker.tsx": comp,
+    "components/forgotten-panel.tsx": `export function ForgottenPanel() { return <div />; }`,
+    "components/index.ts": `export { ExpenseTracker } from "./expense-tracker";`,
+    "app/page.tsx": `import dynamic from "next/dynamic";\nimport * as Other from "@/lib/other";\nconst ET = dynamic(() => import("@/components"));\nexport default function Page() { return <ET />; }`,
+    "lib/other.ts": `export const x = 1;`,
+  };
+  ok("a component nothing imports, dynamically or not, is still reported",
+    names(files).join(",") === "ForgottenPanel", JSON.stringify(names(files)));
+  ok("an import() of a DIFFERENT module does not clear it",
+    names({ ...files, "app/page.tsx": `const X = () => import("@/lib/other");\nexport default function Page() { return null; }` }).includes("ForgottenPanel"));
+}
+
 console.log(`\n${checks} orphan-export checks, ${failures} failed`);
 if (failures > 0) process.exit(1);

@@ -36,6 +36,16 @@ const FASTAPI_ROUTE_RE = /@app\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"`]([
 // export consumed only through `@/` — the import style the prompt teaches —
 // read as an orphan and drew a tool-less repair at working code.
 const IMPORT_RE = /import\s+(?:type\s+)?(?:\{([^}]+)\}|(\w+))\s+from\s+['"]((?:\.|@\/)[^'"]+)['"]/g;
+/** `import Default, { A, B } from "./x"` — both halves name exports. */
+const COMBINED_RE = /import\s+(\w+)\s*,\s*\{([^}]+)\}\s*from\s+['"]((?:\.|@\/)[^'"]+)['"]/g;
+/** `import * as ns from "./x"`, `export * from "./x"`, `export * as ns from "./x"`. */
+const OTHER_ALL_RE = /(?:import\s+\*\s+as\s+\w+|export\s+\*(?:\s+as\s+\w+)?)\s+from\s+['"]((?:\.|@\/)[^'"]+)['"]/g;
+/** `import("./x")` and `require("./x")`, anywhere in the file. */
+const DYNAMIC_IMPORT_RE = /\b(?:import|require)\s*\(\s*['"`]((?:\.|@\/)[^'"`]+)['"`]\s*\)/g;
+/** `export { A, B as C } from "./x"` — a barrel passes these names on. */
+const REEXPORT_RE = /export\s+(?:type\s+)?\{([^}]+)\}\s*from\s+['"]((?:\.|@\/)[^'"]+)['"]/g;
+/** Stands for every export of a module; see extractImportedNames. */
+const ALL_EXPORTS = "*";
 
 // ── Path → purpose inference ──────────────────────────────────────────────────
 
@@ -163,6 +173,37 @@ function extractImportedNames(content: string): ImportedNames[] {
     if (defaultName) names.push(defaultName);
     if (names.length > 0) results.push({ names, specifier });
   }
+  // The other ways a module is consumed. `ALL_EXPORTS` stands for every
+  // export of the target: a namespace import, an `export *`, or a module
+  // opened at run time (`next/dynamic(() => import("@/components/chart"))`,
+  // which is how a Next.js app keeps a heavy client component out of the
+  // server bundle) can reach any name, and which ones is not knowable from
+  // text. Measured 2026-12-24: all three, plus `export { X } from`, read as
+  // "unwired" — and each such report paid for a repair at working code and
+  // told the user a component was not wired in.
+  for (const re of [OTHER_ALL_RE, DYNAMIC_IMPORT_RE]) {
+    re.lastIndex = 0;
+    while ((m = re.exec(content)) !== null) {
+      if (m[1]) results.push({ names: [ALL_EXPORTS], specifier: m[1] });
+    }
+  }
+  REEXPORT_RE.lastIndex = 0;
+  while ((m = REEXPORT_RE.exec(content)) !== null) {
+    const specifier = m[2];
+    if (!specifier) continue;
+    const names = (m[1] ?? "").split(",")
+      .map((part) => part.trim().replace(/^type\s+/, "").split(/\s+as\s+/)[0]?.trim() ?? "")
+      .filter(Boolean);
+    if (names.length > 0) results.push({ names, specifier });
+  }
+  COMBINED_RE.lastIndex = 0;
+  while ((m = COMBINED_RE.exec(content)) !== null) {
+    const specifier = m[3];
+    if (!specifier) continue;
+    const names = [m[1] ?? "", ...(m[2] ?? "").split(",").map((part) => part.trim().split(/\s+as\s+/)[0]?.trim() ?? "")]
+      .filter(Boolean);
+    if (names.length > 0) results.push({ names, specifier });
+  }
   return results;
 }
 
@@ -273,6 +314,7 @@ export function findOrphanExports(files: Record<string, string>): OrphanExport[]
     const exported = extractExports(content);
     const types = typeOnlyExports(content);
     const imported = importedByFile.get(p) ?? new Set<string>();
+    if (imported.has(ALL_EXPORTS)) continue;
 
     for (const name of exported) {
       if (imported.has(name)) continue;

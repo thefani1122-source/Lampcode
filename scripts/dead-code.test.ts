@@ -617,6 +617,33 @@ check(
   }).some((f) => f.kind === "unused-import" && f.symbol === "useState"));
 }
 
+// ── a module opened at RUN time is a use (2026-12-24) ───────────────────────
+// `next/dynamic(() => import("@/lib/chart"))` gave the opened module's exports
+// no reference, so they read as unreferenced — and the cut deletes those.
+{
+  const lib = { "lib/money.ts": `export function formatMoney(n: number) { return "$" + n }\n` };
+  const shapes: Record<string, string> = {
+    "await import() with the @/ alias": `export default async function Page() { const m = await import("@/lib/money"); return <p>{m.formatMoney(1)}</p> }\n`,
+    "import() with a relative path": `export default async function Page() { const m = await import("../lib/money"); return <p>{m.formatMoney(1)}</p> }\n`,
+    "next/dynamic(() => import().then(...))": `import dynamic from "next/dynamic"\nconst X = dynamic(() => import("@/lib/money").then((m) => () => <p>{m.formatMoney(1)}</p>))\nexport default function Page() { return <X /> }\n`,
+    "require()": `const { formatMoney } = require("../lib/money")\nexport default function Page() { return <p>{formatMoney(1)}</p> }\n`,
+  };
+  for (const [shape, page] of Object.entries(shapes)) {
+    const found = findDeadCode({ ...lib, "app/page.tsx": page });
+    ok(`an export reached through ${shape} is not unreferenced`, !found.some((f) => f.symbol === "formatMoney"),
+      JSON.stringify(found.map((f) => `${f.kind}:${f.path}:${f.symbol}`)));
+  }
+  // The other direction: opening one module at run time clears only that one.
+  const found = findDeadCode({
+    ...lib,
+    "lib/other.ts": `export function forgotten() { return 1 }\n`,
+    "app/page.tsx": shapes["await import() with the @/ alias"]!,
+  });
+  ok("…while an export of a module nothing opens is still reported",
+    found.some((f) => f.symbol === "forgotten" && f.kind === "unreferenced-export"),
+    JSON.stringify(found.map((f) => `${f.kind}:${f.path}:${f.symbol}`)));
+}
+
 if (failures > 0) {
   console.error(`\n${failures} dead-code case(s) failed.`);
   process.exit(1);
