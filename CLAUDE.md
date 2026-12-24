@@ -1284,6 +1284,7 @@ callers use. Nothing imports a concrete implementation across a seam.
 | `src/preview/sandbox-driver.ts` | `SandboxHandle`, 14 members | E2B v2 | `local-driver.ts` |
 | `src/websocket/build-reporter.ts` | `BuildReporter` | `WebSocketServer` | `TerminalReporter`, and `src/desktop/desktop-reporter.ts` for the window |
 | `src/server/build-store.ts` | `BuildStore`, 17 operations | Drizzle + Postgres | `src/cli/local-build-store.ts` |
+| `src/agents/skill-library.ts` (2026-12-24) | `SkillLibrary` — installed skills and plugins | Postgres `user_skills`/`user_plugins`, read by the handlers when nothing is registered | `src/cli/local-skill-library.ts`, `~/.lampcode/skills` and `~/.lampcode/plugins`; only `src/cli/` installs it |
 | `src/agents/usage-ledger.ts` (2026-12-21) | `UsageLedger` — task rows and credit deduction | `databaseLedger`, the default when nothing is registered | `unrecordedLedger`; only `src/cli/` may install it, or the server stops charging |
 
 **The terminal's logs are in `~/.lampcode/logs/`, not on the screen** (2026-12-21,
@@ -1540,6 +1541,29 @@ the network was denied or limited, the card says so before the user approves,
 and a tool that declares hosts or keys still asks every run. A `path` input is
 made absolute and contained to the project. Not run in the real Electron window
 or on Windows.
+
+**Skills and plugins on this machine (2026-12-24).** The seven tools —
+`list_skills`, `load_skill`, `install_skill_from_github`, `list_plugins`,
+`load_plugin_capability`, `install_plugin_from_github`, `manage_plugin` — read
+and wrote Postgres directly, so on the terminal and in the window every one of
+them failed. Each now asks `skillLibrary()` first; the CLI installs
+`src/cli/local-skill-library.ts` on BOTH drivers (one JSON file per item, mode
+600, atomic rename) and the web installs nothing. Fetching, limits, parsing and
+every sentence a model is handed stay one copy — the text in
+`src/agents/tools/library-format.ts`. Terminal-only rules: an install is saved
+only after the person APPROVES it (through `askForCommandApproval`), because the
+library is read by every later turn in every project and the request may come
+from text in a cloned repo; a record whose content no longer matches its install
+hash is DAMAGED — named, never loaded, never overwritten, and uninstall still
+removes it; another user's record is invisible; an id must be a UUID before it
+reaches a path. The local agent sees a bounded index (4,000 chars) of names and
+descriptions — library skills, plugin skills, and the repo's own `.agents/skills`
+and `.claude/skills` via `projectSkillDir` — and loads a body on demand, the way
+Claude Code does. **Built-in skills are NOT offered locally**: they are written
+for the web's Next.js template. Not done: plugin commands and agents are loadable
+text, not slash commands or subagents (same as the web); MCP templates are not
+auto-connected; private GitHub repos need a token the terminal does not have; no
+`lampcode skills` command; not run with a real model.
 
 **The package ships `dist` and nothing else.** `npm pack --dry-run` before the
 `files` field: **551 files, 3.1 MB** — all of `src/`, `scripts/`, the skills,
@@ -1809,7 +1833,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 8,702 cases across 187 suites, costs nothing, needs no credentials
+npm test             # 8,776 cases across 188 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

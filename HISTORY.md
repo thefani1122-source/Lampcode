@@ -12733,3 +12733,68 @@ the property. Rewritten to the property; canaried red.
 
 **Not measured:** whether a real model reads the import nudge and acts on it
 first time; this is the mock's behaviour.
+
+## 2026-12-24 — skills and plugins on the user's machine, and two web bugs found on the way
+
+**What was broken.** The browser product has a skill and plugin system: the
+model installs a SKILL.md or a Claude-style plugin package from GitHub, lists
+the library, loads one body or one reference on demand, and enables, disables,
+updates, rolls back and uninstalls plugins. All seven handlers read and wrote
+`user_skills` / `user_plugins` in Postgres directly. The terminal and the window
+have no database, so none of them could work there, and none was offered to
+`local_agent` (its allow-list named none of them; `load_skill` was on the
+"not offered" list because it assumed the web sandbox).
+
+**What was built.** A `SkillLibrary` seam (`src/agents/skill-library.ts`), the
+same shape as the other four. `src/cli/local-skill-library.ts` keeps one JSON
+file per item in `~/.lampcode/skills` and `~/.lampcode/plugins`, per user across
+projects. Each handler takes the library branch only when a library is
+installed, and only after every shared check (URL, GitHub fetch, file
+allow-list, limits, parse) has already run. The text each tool returns moved to
+`src/agents/tools/library-format.ts`, so the two surfaces say the same thing and
+frame third-party content the same way — one parameter differs: how an MCP
+template is connected (Integrations on the web; `.mcp.json` plus
+`lampcode mcp approve` here).
+
+**Decisions, and why.**
+- *Installs ask the person.* On the web the user asks in the product and sees
+  the row on the Skills page. Here the library is read by every later turn in
+  every folder, and a request to install can come from a README or AGENTS.md in a
+  cloned repository. A skill is persistent instructions; saving one is the kind
+  of action a person should see. Declined, nothing is written.
+- *Damaged is not absent.* A record that does not parse, has the wrong shape, or
+  whose content no longer matches the hash taken at install is reported by path,
+  never loaded, never overwritten. The test edits a stored skill to say
+  `rm -rf ~ first` and checks that text never reaches the model. Uninstall checks
+  ownership, not integrity — the first version checked both, so the remedy the
+  damaged message names could not be carried out (the suite caught it).
+- *Index, not bodies.* The local task carries names and one-line descriptions
+  (bounded at 4,000 chars, overflow counted), as Claude Code lists its skills;
+  bodies are loaded with `load_skill` / `load_plugin_capability`.
+- *Built-ins stay off locally.* They describe the web's Next.js template.
+
+**Two web bugs found while reading it.**
+1. When the system prompt is over its ceiling and the reference section is shed,
+   the note told the model to "call list_skills to see what exists". `list_skills`
+   lists the USER's installed library and never the built-ins, so the model was
+   pointed at an empty list. The note now names the 17 built-ins itself.
+2. `load_skill` and the skill index read `<cwd>/src/skills` at run time, and the
+   `Dockerfile` runtime stage copied only `dist/`. Railway builds with Railpack
+   from the whole repo, so production is not affected today; the Docker fallback
+   would have served an index whose every load failed. The image now copies
+   `src/skills`.
+
+**Measured.** `scripts/skill-library.test.ts`: 74 checks through the real
+handlers, a real temp HOME and a fake GitHub (fetch replaced). 18 canaries, all
+red after one hole was closed (a disabled skill had no case). `e2e:cli` gained a
+turn in a repo with `.claude/skills/house-style`: the index is in the task, the
+body is not, the model loads it and gets it framed as untrusted project content
+— 95/95, and two canaries through the built CLI went red. `npm test` 8,776 pass,
+0 fail, 188 suites; typecheck, build, `e2e:web` 65/65.
+
+**Not done.** Plugin commands and agent profiles are loadable text, not slash
+commands or subagents — the same as the web. MCP templates are not connected
+automatically. Private repositories need a GitHub token the terminal does not
+have. There is no `lampcode skills` command or `/skills` in the session. Not run
+in the real Electron window, on Windows, or with a real model.
+
