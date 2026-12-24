@@ -13032,3 +13032,46 @@ and did not touch.
 `npm test` 8,939 / 0 across 191 suites, typecheck 0, `e2e:cli` 95/95.
 Canaries for the four fixes: 2+0+0+8 — the classifier's rule is a prompt and
 is pinned at the source only; the read-tier rows are pinned by cases.
+
+## 2026-12-24 — two checks that called live code unused, and a repair that could only disobey
+
+Found by reading the logs of the paid builds already run, so no money spent.
+
+**1. "Nothing uses this" was decided from static imports alone, in two places.**
+The orphan check (`findOrphanExports`) read only `import {X} from` and `import
+X from`. Next.js apps consume components in six other ways it did not see:
+`next/dynamic(() => import(…))` (the standard way to keep a heavy client
+component out of the server bundle), `React.lazy`, `require()`, a barrel's
+`export { X } from` and `export * from`, a namespace import, and `import D, { X }
+from`. Each read as "unwired". On the 2026-12-23 paid build that meant a
+toolless repair dispatch at working code (the model answered "`ExpenseTracker`
+is already imported and rendered") and the user being told "Some issues remain:
+unwired components: ExpenseTracker. Try a follow-up prompt."
+
+The dead-code graph (`projectFacts`) was the worse half, because the cut acts on
+it. The compiler gives an `import()` type's members no symbol here — measured
+with relative and `@/` paths alike — so an export reached only through
+`import()` was "unreferenced", which is the kind the cut deletes. The type check
+after a cut would have reverted it, taking the cut's real removals with it. A
+module opened at run time now counts every export as referenced from the
+opener: coarse on purpose, because a false "unused" deletes live code and a
+false "used" costs one missed tidy-up. A local `import()` that cannot be placed
+marks the graph incomplete, so the text fallback decides.
+
+**2. The audit repair ran on an analysis task.** The question misrouted to an
+analysis build this morning ("…run git log and the type check, don't change
+anything") left two requirements unproven — "run git log", "do not change
+anything" — and the audit repair, a toolless dispatch whose only output is
+files, was sent to fix them. The model declined ("editing a project file would
+violate R7") and $0.04 was spent to hear it. An analysis task's deliverable is
+its answer; the repair is skipped there (`skipped=analysis-task`) and what the
+audit could not prove stays unverified on the card.
+
+Cases: 12 new orphan cases and 5 dead-code cases, both directions (a component
+or export nothing opens is still reported). Two `e2e:web` scenarios — the
+analysis task, and its app-build twin, which proves the harness sees a repair
+dispatch when one is sent. Canaries 8/8 red. `npm test` 8,953 / 0, `e2e:web`
+68/68, `e2e:cli` 95/95. **Not run with a real model.**
+
+The 2026-12-24 build turn itself was clean after the morning's fixes: one tool
+loop, the audit and acceptance, and no post-loop repair dispatch at all.
