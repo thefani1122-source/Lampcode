@@ -49,6 +49,23 @@ export async function snapshotFolder(dir: string): Promise<FolderSnapshot> {
 }
 
 /** Paths added, changed or removed since `before`, sorted. */
+/**
+ * Whether `path` was absent when `before` was taken, as far as can be KNOWN.
+ *
+ * A snapshot lists only what the project listing shows, which leaves out
+ * ignored files, so "not in the snapshot" alone does not mean "did not
+ * exist". It is read as absence only when the snapshot was complete AND the
+ * path is listed NOW — which means the listing does not ignore it, so it
+ * would have been in the snapshot had it existed then.
+ */
+export function absentInSnapshot(dir: string, before: FolderSnapshot): (path: string) => Promise<boolean> {
+  return async (path) => {
+    if (!before.complete || before.files.has(path) || ARTEFACT.test(path)) return false;
+    const now = await snapshotFolder(dir);
+    return now.complete && now.files.has(path);
+  };
+}
+
 export async function changedSince(dir: string, before: FolderSnapshot): Promise<string[]> {
   const now = await snapshotFolder(dir);
   const out = new Set<string>();

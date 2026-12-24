@@ -49,6 +49,7 @@ import {
 import {
   attachUserWorkspace,
   beginWorkspaceTurn,
+  knowWorkspaceTurnStart,
   endWorkspaceTurn,
   peekWorkspaceTurn,
   runShellCommand,
@@ -64,7 +65,7 @@ import {
   type ProjectCheckPlan,
   type ProjectCheckResult,
 } from "../agents/project-checks.js";
-import { changedSince, snapshotFolder } from "../agents/folder-snapshot.js";
+import { absentInSnapshot, changedSince, snapshotFolder } from "../agents/folder-snapshot.js";
 import { localShell } from "../preview/local-shell.js";
 import { describeServerStates, localMcpHub, type LocalMcpHub } from "../mcp/local-hub.js";
 import type { ActiveMcpServer } from "../server/routes/integrations.js";
@@ -344,6 +345,9 @@ export async function runLocalAgent(
     // COMMAND makes (`sed -i`, a generator, a formatter) is seen as well as one
     // made through the tools. Taken before the dispatch; null if it cannot be.
     const before = await snapshotFolder(dir).catch(() => null);
+    // …and the undo record learns it too, so a file a command made mid-turn
+    // is put back as ABSENT rather than as the command's bytes.
+    if (before) knowWorkspaceTurnStart(projectId, absentInSnapshot(dir, before));
     let changedByCommands: string[] = [];
 
     // The project's own checks (M4). Run only once this turn has changed a

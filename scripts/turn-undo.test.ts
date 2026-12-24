@@ -281,6 +281,62 @@ try {
     }
   }
 
+  // ── A3. a file a COMMAND made mid-turn goes back to ABSENT (2026-12-24) ────
+  // Measured on a real turn: a headless browser wrote page.png, the model
+  // deleted it with delete_file, and undo brought page.png BACK — the journal
+  // had taken the command's bytes as the turn's starting state.
+  {
+    const { snapshotFolder, absentInSnapshot } = await import("../src/agents/folder-snapshot.js");
+    const dir = await freshDir("lampcode-undo-midturn-");
+    writeFileSync(join(dir, "index.html"), "<p>v0</p>\n");
+    mkdirSync(join(dir, "node_modules", "pkg"), { recursive: true });
+    writeFileSync(join(dir, "node_modules", "pkg", "index.js"), "module.exports = 0;\n");
+    const restoreDriver = setSandboxDriver(createLocalDriver(dir));
+    const projectId = "undo-midturn";
+    try {
+      await service.attachUserWorkspace(projectId);
+      service.beginWorkspaceTurn(projectId, "turn-m", "screenshot and tidy");
+      const before = await snapshotFolder(dir);
+      service.knowWorkspaceTurnStart(projectId, absentInSnapshot(dir, before));
+      const ctx = freshCtx(projectId, "turn-m");
+
+      await call(shellHandler, { command: "printf PNGBYTES > page.png" }, ctx);
+      await service.readProjectFile(projectId, "page.png");
+      const d = await call(deleteFileHandler, { paths: ["page.png"] }, ctx);
+      await call(shellHandler, { command: "printf AGAIN > shot.png" }, ctx);
+      await service.readProjectFile(projectId, "shot.png");
+      const e = await call(editFileHandler, { path: "shot.png", old_string: "AGAIN", new_string: "EDITED" }, ctx);
+      // An existing file a command REPLACED (a new inode, as `sed -i` makes)
+      // and the model then edited: it existed at the start, so its copy stays.
+      await call(shellHandler, { command: "printf '<p>sed</p>\\n' > index.tmp && mv index.tmp index.html" }, ctx);
+      await service.readProjectFile(projectId, "index.html");
+      await call(editFileHandler, { path: "index.html", old_string: "sed", new_string: "model" }, ctx);
+      // An IGNORED file that existed: never in any listing, so never "absent".
+      await service.readProjectFile(projectId, "node_modules/pkg/index.js");
+      await call(editFileHandler, { path: "node_modules/pkg/index.js", old_string: "0", new_string: "1" }, ctx);
+      ok("(setup) the turn deleted page.png and edited the rest", !existsSync(join(dir, "page.png")) &&
+        read(join(dir, "shot.png")) === "EDITED" && read(join(dir, "node_modules", "pkg", "index.js")).includes("= 1"), `${d}\n${e}`);
+      await service.endWorkspaceTurn(projectId);
+
+      const u = await journal.undoLastTurn(dir);
+      ok("undo does not bring back a file a command made and the turn then deleted", !existsSync(join(dir, "page.png")), JSON.stringify(u));
+      ok("…nor leave one a command made and the turn then edited", !existsSync(join(dir, "shot.png")), JSON.stringify(u));
+      // What a command did is not reversed (the record names it); what the
+      // TOOL did is. The property that matters: a file that existed is never
+      // deleted because a command gave it a new inode.
+      ok("a file that EXISTED but a command replaced is restored, not deleted", read(join(dir, "index.html")) === "<p>sed</p>\n");
+      ok("an ignored file that existed is restored, never deleted", read(join(dir, "node_modules", "pkg", "index.js")) === "module.exports = 0;\n");
+    } finally {
+      restoreDriver();
+    }
+    // Unknown is not absent: an incomplete snapshot answers no for everything.
+    const half = absentInSnapshot(dir, { files: new Map(), complete: false });
+    writeFileSync(join(dir, "fresh.txt"), "x");
+    ok("an incomplete snapshot never reports a file as absent", (await half("fresh.txt")) === false);
+    const whole = absentInSnapshot(dir, await snapshotFolder(dir));
+    ok("…and a complete one does not call a file it listed absent", (await whole("fresh.txt")) === false);
+  }
+
   // ── partial failure resumes ────────────────────────────────────────────────
   {
     const dir = await freshDir("lampcode-undo-i-");

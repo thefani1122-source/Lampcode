@@ -1,6 +1,6 @@
 import { sandboxDriver, isCommandExit, type SandboxHandle } from "./sandbox-driver.js";
 import { protectedPathReason } from "./user-paths.js";
-import { TurnJournal } from "./turn-journal.js";
+import { TurnJournal, type AbsentAtStart } from "./turn-journal.js";
 import { randomUUID } from "node:crypto";
 import { config } from "../server/config.js";
 import {
@@ -481,6 +481,11 @@ export function beginWorkspaceTurn(projectId: string, turnId: string, prompt: st
   if (dir === null) return false;
   turnJournals.set(projectId, new TurnJournal(dir, turnId, prompt));
   return true;
+}
+
+/** Tells the open turn's undo record what the folder held when it began. */
+export function knowWorkspaceTurnStart(projectId: string, absentAtStart: AbsentAtStart): void {
+  turnJournals.get(projectId)?.knowStartingState(absentAtStart);
 }
 
 /** What the open turn has changed so far, without finishing it. Null when no

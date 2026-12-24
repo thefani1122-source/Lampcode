@@ -185,18 +185,26 @@ async function missingDirs(projectDir: string, full: string): Promise<string[]> 
  * that only answered a question leaves no record — and `/undo` then reaches the
  * last turn that actually changed something.
  */
+/**
+ * Answers "was this path absent when the turn began?" True only when that is
+ * KNOWN; false and a throw both mean "not known", and a copy is kept.
+ */
+export type AbsentAtStart = (path: string) => Promise<boolean>;
+
 export class TurnJournal {
   private record: TurnRecord;
   private file: string | null = null;
   private readonly maxFileBytes: number;
+  private absentAtStart: AbsentAtStart | null;
 
   constructor(
     readonly projectDir: string,
     turnId: string,
     prompt: string,
-    opts: { maxFileBytes?: number; now?: () => Date } = {},
+    opts: { maxFileBytes?: number; now?: () => Date; absentAtStart?: AbsentAtStart } = {},
   ) {
     this.maxFileBytes = opts.maxFileBytes ?? MAX_UNDO_FILE_BYTES;
+    this.absentAtStart = opts.absentAtStart ?? null;
     this.record = {
       version: JOURNAL_VERSION,
       turnId,
@@ -206,6 +214,11 @@ export class TurnJournal {
       files: [],
       commands: [],
     };
+  }
+
+  /** Set once the turn's starting state is known (see AbsentAtStart). */
+  knowStartingState(absentAtStart: AbsentAtStart): void {
+    this.absentAtStart = absentAtStart;
   }
 
   /** What has been recorded so far. */
@@ -236,7 +249,18 @@ export class TurnJournal {
         continue;
       }
       const full = inside(this.projectDir, path);
-      const bytes = await readOrNull(full);
+      let bytes = await readOrNull(full);
+      // A file a COMMAND made earlier in this turn (a screenshot, a generated
+      // file) is present now and was not when the turn began. Its state at
+      // the start of the turn is "absent", and that is what undo must put
+      // back: recording the command's bytes as "before" brought the file BACK
+      // on undo — measured 2026-12-24, a page.png a headless browser wrote and
+      // the model then deleted reappeared after the turn was undone. Only a
+      // definite "absent" changes anything; unknown keeps the copy, because
+      // deleting a file that did exist would be the worse mistake.
+      if (bytes !== null && this.absentAtStart !== null && (await this.absentAtStart(path).catch(() => false)) === true) {
+        bytes = null;
+      }
       if (bytes !== null && bytes.byteLength > this.maxFileBytes) {
         throw new JournalError(
           `"${path}" is ${bytes.byteLength} bytes, over the ${this.maxFileBytes}-byte limit for keeping an undo copy, so it was not changed`,
