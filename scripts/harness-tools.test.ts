@@ -189,6 +189,7 @@ try {
   const childTools = (childRequest.tools ?? []).map((t) => t.function.name);
   const parentTools = ((seen[0] as { tools?: Array<{ function: { name: string } }> }).tools ?? []).map((t) => t.function.name);
   ok("the local agent is offered research", parentTools.includes("research"), parentTools.join(","));
+  ok("a model that cannot take images is not offered view_image", !parentTools.includes("view_image"));
   ok("the look-up starts from a FRESH conversation: none of the parent's messages",
     JSON.stringify(childRequest.messages ?? []).includes("RESEARCH TASK") && !JSON.stringify(childRequest.messages ?? []).includes("USER MESSAGE: review the cart"));
   ok("the look-up is offered no way to write, and no research of its own",

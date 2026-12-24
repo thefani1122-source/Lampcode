@@ -47,6 +47,7 @@ export const LOCAL_AGENT_TOOLS: ReadonlySet<string> = new Set([
   "stop_process",
   "update_plan",
   "research",
+  "view_image",
   // Tools the model writes, tests and keeps for later (P3, 2026-12-22). Saved
   // in ~/.lampcode/tools and run as programs on this machine — see
   // src/cli/local-self-tools.ts for what is and is not enforced there. On by

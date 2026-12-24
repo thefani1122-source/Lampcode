@@ -1020,7 +1020,10 @@ export class AgentDispatcher {
         // A lookup that can only answer "not connected" is not offered
         // (service-tools.ts).
         options.serviceCredentials,
-      ).filter((d) => !(options.sandboxAbsent && agentType !== "local_agent" && SANDBOX_ONLY_TOOLS.has(d.name)));
+      ).filter((d) => !(options.sandboxAbsent && agentType !== "local_agent" && SANDBOX_ONLY_TOOLS.has(d.name)))
+        // A model that cannot take images is not offered a tool whose only
+        // output is one: it would fail the next request (vision.ts).
+        .filter((d) => d.name !== "view_image" || visionSupported());
       const mcpDefs = options.queryMode ? readToolDefs : [...writeProxyDefs, ...readToolDefs];
 
       let roundTools: typeof TOOL_DEFINITIONS | undefined;

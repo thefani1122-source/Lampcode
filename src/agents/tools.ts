@@ -1320,6 +1320,18 @@ export const AGENTIC_BUILD_TOOLS: ToolDefinition[] = [
  */
 export const LOCAL_ONLY_TOOLS: ToolDefinition[] = [
   {
+    name: "view_image",
+    description:
+      "Look at an image file in the project folder — a design to match, a screenshot of a bug, an " +
+      "icon to check. It is attached to the next message as an image. PNG, JPEG, GIF or WebP, at " +
+      "most 5 MB. Use read_file for text; this is for pictures.",
+    input_schema: {
+      type: "object",
+      properties: { path: { type: "string", description: "The image's path inside the project, e.g. \"docs/design.png\"." } },
+      required: ["path"],
+    },
+  },
+  {
     name: "start_process",
     description:
       "Start a command that keeps running — a dev server, an API, a watcher, a game — in the background, in the user's folder, and get back its first output and any localhost URL it printed. " +
