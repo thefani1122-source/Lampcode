@@ -216,7 +216,7 @@ try {
   seen.length = 0;
   script = [read, read, "Answered from two reads."];
   const r6 = await getDispatcher().dispatch({ ...query("s6"), maxRounds: 2 });
-  const lastUser = JSON.stringify((seen[2] as { messages?: unknown[] }).messages?.slice(-2));
+  const lastUser = JSON.stringify((seen[2] as { messages?: unknown[] } | undefined)?.messages?.slice(-2) ?? []);
   const { LAST_TOOL_ROUND_NOTE } = await import("../src/agents/dispatcher.js");
   ok("after its last tool round, a question is told to answer now", lastUser.includes(LAST_TOOL_ROUND_NOTE.slice(0, 40)), lastUser.slice(0, 300));
   ok("the last round's tools still ran (their result came with the note)", lastUser.includes("xs.reduce"));
