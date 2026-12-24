@@ -12938,3 +12938,40 @@ prior turn's four findings (400 chars each) travel into the next prompt. On the
 terminal, `.lampcode/memory/findings.json` keeps up to 40 `note_finding` notes
 across sessions. A long review's raw results are therefore NOT kept whole — only
 what the model chose to write down survives a compaction or a new turn.
+
+## 2026-12-24 — the tools the harness was missing, and three holes in the read tier
+
+Built after the harness review above, cheapest first. All free; no model run.
+
+| tool | where | what it is | the property that matters |
+|---|---|---|---|
+| `update_plan` | web build too (was terminal-only) | the checklist | the web wording does not claim the person sees it — the web page does not render `build:plan`; the build forgets its plan at the end. No prompt line was added: the largest shape had **179 characters** under its 93,000 ceiling |
+| `edit_file` `edits` | everywhere | several replacements in one call, at most 30 | ALL OR NOTHING: a list whose third entry misses leaves the file AND the build's record untouched, and says which edit missed |
+| `shell` on a question | web question with a live sandbox | `git log/diff/blame/status`, `cat`, `rg`, `npm ls`, `tsc --noEmit` | everything else is refused WITHOUT asking — a question has not agreed to a change. Tests are not allowed: a run writes snapshots. Dropped when no sandbox runs |
+| `research` | web build, local agent | a read-only look-up in a fresh context; only the answer comes back | runs as a question (read tools, reading shell); cannot nest; ceiling `min($0.15, what is left)`; its cost goes into the parent's loop AND the parent's returned `costUsd`; silent — no prose, no tool rows reach the chat |
+| `view_image` | terminal | attach a PNG/JPEG/GIF/WebP from the folder | real path contained (symlink and `../` refused), type sniffed from the bytes, 5 MB cap before reading, offered only when `visionSupported()` |
+
+**The read tier had three entries that change things.** Checking it before
+giving a question a shell found that `git branch -D/--delete/-m`, `git
+diff/log/show --output` and `tree -o` all classified as `read` — so on the
+terminal they ran without a prompt and without a line in the undo record. Each
+needs approval now; `git blame`, `shortlog` and `ls-files` joined the reads.
+Same disease as `find -delete` on 2026-12-21.
+
+**Two existing pins changed.** `intent-routing.test.ts` asserted a question is
+never offered `shell`; it now is, gated in the handler, and the refusals live in
+`harness-tools.test.ts`. `build-reporter.test.ts` counts emit sites by shape; the
+research silencing was rewritten as `if (…) buildReporter()?.emitToRoom(` so the
+emit still goes through the seam and the count still means something.
+
+**And a suite that held `npm test` open.** `mcp-integration.test.ts` printed its
+pass line and held the chain for 16 minutes once, while `e2e:web` ran beside it.
+Three solo runs exit in about a second; not reproduced. It exits explicitly now,
+per the rule for suites that open servers.
+
+`harness-tools.test.ts` 85 checks (research through the real dispatcher: the
+child's request carries none of the parent's messages, is offered no write tool
+and no research, and the parent's returned cost is exactly four requests'),
+`edit-file-multi.test.ts` 16, `view-image.test.ts` 12, on real folders.
+Canaries 22/22 red. `npm test` 8,922 / 0 across 191 suites in 177 s, typecheck
+and build 0, `e2e:cli` 95/95, `e2e:web` 65/65. **Not run: any of these tools with a real model.**

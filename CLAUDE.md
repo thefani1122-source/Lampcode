@@ -79,7 +79,8 @@ prompt → run-fast-build.ts:runFastBuild()   orchestration, gates, repair loops
 **The agentic harness is the default** (`AGENTIC_BUILD_ENABLED`, true unless set to `"false"`).
 The model drives: `glob`, `grep`, `read_file`, `shell`, `write_files`, `edit_file`,
 `look_at_page`, `web_fetch`, `web_search`, `read_logs`, `note_finding`, `fetch_reference`,
-`find_dead_code`, `find_wiring_gaps`, `review_code`.
+`find_dead_code`, `find_wiring_gaps`, `review_code`, and since 2026-12-24 `update_plan` and
+`research` (a read-only look-up in a fresh context; see the harness section of HISTORY).
 
 **`list_files`, `search_code`, `check_page`, `check_types` and `run_tests` were DELETED as
 tools on 2026-12-09, and the first four lines of this section used to name them.** Two reasons,
@@ -1475,8 +1476,9 @@ default locally, cap 600) and a timeout is REPORTED as one. The local driver
 runs every command in its own process group: a deadline kills the group, and
 every live group is killed when Lampcode exits — detached groups would
 otherwise outlive it. `web_fetch` reads over HTTPS through `secureMcpFetch` on
-this surface. These tools are `LOCAL_ONLY_TOOLS`, offered to `local_agent`
-alone, and `LOCAL_TOOL_DESCRIPTIONS` replaces `shell`'s web wording there.
+this surface. The process tools and `view_image` are `LOCAL_ONLY_TOOLS`,
+offered to `local_agent` alone; `update_plan` moved to the web build as well on
+2026-12-24; `LOCAL_TOOL_DESCRIPTIONS` replaces web wording where the terminal's differs.
 Not done: no browser look at a page on this machine. HISTORY, "P1, the local
 build pipeline".
 
@@ -1833,7 +1835,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 8,836 cases across 189 suites, costs nothing, needs no credentials
+npm test             # 8,922 cases across 191 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json
