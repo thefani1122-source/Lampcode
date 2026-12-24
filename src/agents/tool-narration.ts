@@ -79,6 +79,8 @@ const PHRASES: Record<string, Phrase> = {
   process_output: { past: "Read a process's output", present: "Reading a process's output", arg: "name" },
   stop_process: { past: "Stopped a process", present: "Stopping a process", arg: "name" },
   update_plan: { past: "Updated the plan", present: "Updating the plan" },
+  research: { past: "Looked something up in a separate read", present: "Looking something up" },
+  view_image: { past: "Looked at an image", present: "Looking at an image" },
   find_wiring_gaps: {
     past: "Checked every button and form",
     present: "Checking every button and form",

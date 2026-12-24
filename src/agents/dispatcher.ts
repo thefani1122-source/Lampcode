@@ -1673,7 +1673,7 @@ export class AgentDispatcher {
         try {
           // A research sub-dispatch reports to the agent that asked, not to the
           // chat: its calls are neither shown nor stored as the session's own.
-          (options.researchDepth === undefined ? buildReporter() : null)?.emitToRoom(sessionId, "build:tool_result", {
+          if (options.researchDepth === undefined) buildReporter()?.emitToRoom(sessionId, "build:tool_result", {
             id: tc.id,
             tool: tc.name,
             result: toolResultFailed(result) ? "error" : "success",
