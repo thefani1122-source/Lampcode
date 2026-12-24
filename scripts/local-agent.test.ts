@@ -126,7 +126,13 @@ ok("where the only exception is a name in a registry the classifier built",
 ok("a surface with no preview starts the page gate as unavailable",
   /if \(options\.noPreview === true\) gateResults\.checkPage = "unavailable";/.test(dispatcherCode));
 ok("the free in-loop checks do not run on the agent's partial slice of a repository",
-  /Object\.keys\(generatedFiles\)\.length > 0 && agentType !== "local_agent"\s*\?\s*deterministicObjection\(/.test(dispatcherCode));
+  // The property, not the shape: the one condition that admits the free
+  // checks excludes the local agent, and the objection (and the disk listing
+  // it needs) is reached only through that condition.
+  /const freeChecksApply = Object\.keys\(generatedFiles\)\.length > 0 && agentType !== "local_agent";/.test(dispatcherCode) &&
+    /const freeFindings = freeChecksApply\s*\?\s*deterministicObjection\(/.test(dispatcherCode) &&
+    /freeChecksApply && options\.presentPaths\s*\?/.test(dispatcherCode) &&
+    (dispatcherCode.match(/deterministicObjection\(/g) ?? []).length === 1);
 
 // ── 3. the prompt ───────────────────────────────────────────────────────────
 ok("the agent type exists and stays on the configured model",

@@ -12665,3 +12665,71 @@ game, an automation" on their own machine. Three things ended it partway:
 the conversation when it nears the window. Whether 60 rounds under the
 48,000-token compaction target loses something a model needed has not been
 measured on a real model.
+
+## 2026-12-24 — what a build request carries, and imports moved inside the loop
+
+**Measured, not estimated.** `npm run e2e:web` gained an opt-in dump
+(`LAMPCODE_E2E_DUMP_DIR`): the default build — Next.js, frontend only,
+nothing connected — sent **110,650 chars** with its first tool-carrying
+request: system prompt 46,179, task 12,618, 50 tool schemas 51,853. All of it
+goes again on every round; caching prices the unchanged prefix at a tenth,
+and a compaction breaks the prefix from where it rewrites.
+
+The system prompt by block: HOW TO BUILD 17,513 (the largest; identical
+across shapes), reference material ~15,500 (four skills: nextjs-production,
+react-production, typescript-strict, product-ui-design, plus a 3,144-char
+house-style index), the security contract ~5,600, product and visual quality
+1,609, the frontend-only Next.js block ~1,800. **Nothing in it was cut.** The
+reference material is what bite 12 forbids shedding on an ordinary build; the
+security contract on this shape is the "database/RLS on a frontend-only
+build" slice bite 17 decided to keep; and HOW TO BUILD is the harness's own
+working rules. Those are judgements for the owner, measured here so they can
+be made.
+
+**Three things in the request were waste or wrong, and are fixed:**
+
+1. **The task told a Next.js build to write Vite files.** A new frontend-only
+   build fell to the last branch of the requirements chain, which was written
+   for React/Vite: *"Always include src/App.tsx, src/index.tsx, and
+   package.json"* — on the default framework, whose system prompt says
+   `app/page.tsx` and whose template owns `package.json`. The fullstack
+   Next.js branch had always said the opposite. That branch now asks the
+   framework first.
+2. **The whole prompt went twice.** `buildTaskBlock` appended
+   `- User prompt: ${context.prompt}` after `task.description`, and the build
+   passes the same expanded text to both — acceptance criteria and rules
+   included. 3,400 of 12,618 task chars. When the task already contains the
+   prompt it now says so instead of repeating it.
+3. **Six lookups for services with no credential.** `shopify_query`,
+   `wordpress_query`, `twilio_query`, `sendgrid_query`, `mailchimp_query` and
+   `netlify_query` answer only `notConnected(...)` without a stored credential
+   (`credsFor`), yet were offered on every request. `service-tools.ts` drops
+   them unless their service is connected. github, vercel and supabase are
+   NOT on the list — their credentials can come from MCP or OAuth too — nor
+   is `integrations_status`, which is how the model learns what is connected.
+
+After: **101,376 chars** (task 6,698, 44 tools 48,499). `request-shape.test.ts`
+pins each piece; the `test-pass` e2e scenario checks the assembled request.
+Canaries 6/6 red.
+
+**Imports at the done-gate.** The post-loop broken-imports repair dispatches
+with no tools and writes whole files from memory — the class that cost money
+on 2026-12-23. `deterministicObjection` now also reports
+`missing-import` findings, first in the nudge, so the model fixes them inside
+the loop with its tools. They are judged ONLY against the sandbox's real file
+list (`presentPaths` → `listProjectCodePaths`): the record holds what the
+build wrote, not the template's files, and judging against it alone is the
+false finding of 2026-12-23. Not known (no sandbox, a listing that fails)
+means imports are not checked there — never "everything is missing". The
+post-loop check stays as the fallback. New e2e scenario
+`missing-import-fixed`: the page imports a component nobody wrote and the
+template's `@/lib/utils`; the nudge names only the first, the model writes it
+in the loop, and no tool-less repair runs. With the in-loop check removed the
+scenario goes 5 red and the paid tool-less repair runs. Unit canaries 5/5 red.
+
+A `local-agent.test.ts` case pinned the SHAPE of the condition that keeps
+these checks off the terminal's agent and went red on a refactor that kept
+the property. Rewritten to the property; canaried red.
+
+**Not measured:** whether a real model reads the import nudge and acts on it
+first time; this is the mock's behaviour.
