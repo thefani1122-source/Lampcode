@@ -324,8 +324,8 @@ try {
       // What a command did is not reversed (the record names it); what the
       // TOOL did is. The property that matters: a file that existed is never
       // deleted because a command gave it a new inode.
-      ok("a file that EXISTED but a command replaced is restored, not deleted", read(join(dir, "index.html")) === "<p>sed</p>\n");
-      ok("an ignored file that existed is restored, never deleted", read(join(dir, "node_modules", "pkg", "index.js")) === "module.exports = 0;\n");
+      ok("a file that EXISTED but a command replaced is restored, not deleted", existsSync(join(dir, "index.html")) && read(join(dir, "index.html")) === "<p>sed</p>\n");
+      ok("an ignored file that existed is restored, never deleted", existsSync(join(dir, "node_modules", "pkg", "index.js")) && read(join(dir, "node_modules", "pkg", "index.js")) === "module.exports = 0;\n");
     } finally {
       restoreDriver();
     }
