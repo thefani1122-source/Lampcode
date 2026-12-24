@@ -35,6 +35,7 @@ import { fileURLToPath } from "node:url";
 import {
   BUILD_REPLY, CHECK_FAILURE_TEXT, FINDING_TEXT, INSTALL_COMMAND, INSTALL_REPLY, MCP_ABSENT_REPLY, MCP_PROMPT, MCP_REPLY, NOTE_PROMPT, TOOL_ABSENT_REPLY, TOOL_AGAIN_PROMPT, TOOL_PROMPT, TOOL_REPLY,
   QUERY_REPLY, RECALL_PROMPT, startMockModel, BIG_PROMPT, BIG_DONE_REPLY, BIG_NOT_RESUMED_REPLY,
+  SKILL_PROMPT, SKILL_REPLY,
 } from "./mock-model.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -204,6 +205,17 @@ writeFileSync(join(home, "turn-big-2.log"), big2.out);
 const big2First = big2.requests.find((r) => r.tools > 0);
 const recordLeftAfterBig2 = existsSync(unfinishedPath);
 const big3 = await run(["build", "continue", "--dir", bigProject, "--yes"], bigEnv);
+
+// Skills (2026-12-24): the repository's own .claude/skills, indexed in the task
+// and loaded on demand through load_skill.
+const skillProject = mkdtempSync(join(tmpdir(), "lampcode-e2e-skill-"));
+mkdirSync(join(skillProject, ".claude", "skills", "house-style"), { recursive: true });
+const SKILL_BODY_MARKER = "SKILL-BODY-MARKER: modules are kebab-case here.";
+writeFileSync(join(skillProject, ".claude", "skills", "house-style", "SKILL.md"),
+  `---\nname: house-style\ndescription: How this repository names its modules\n---\n${SKILL_BODY_MARKER}\n`);
+const skillEnv = { ...env, ...homeVars(mkdtempSync(join(tmpdir(), "lampcode-e2e-skillhome-"))) };
+const sk1 = await run(["build", SKILL_PROMPT, "--dir", skillProject, "--yes"], skillEnv);
+const sk1First = sk1.requests.find((r) => r.tools > 0);
 await mock.close();
 
 // ── asserted: what phase 1 fixed ──────────────────────────────────────────
@@ -413,6 +425,15 @@ ok("\"continue\" — a new process — is handed the original request and the pl
 ok("and finishes from there", big2.code === 0 && big2.out.includes(BIG_DONE_REPLY) && !big2.out.includes(BIG_NOT_RESUMED_REPLY), big2.out.slice(-600));
 ok("a plan finished in full clears the record", !recordLeftAfterBig2);
 ok("so a later \"continue\" is not handed finished work again", big3.out.includes(BIG_NOT_RESUMED_REPLY), big3.out.slice(-400));
+
+console.log("── skills: the repository's own .claude/skills ──");
+ok("the task lists the repo's skill by name and description, not its body",
+  !!sk1First && /## Skills you can load[\s\S]*- project:house-style — "How this repository names its modules"/.test(sk1First.body) &&
+  !sk1First.body.slice(0, sk1First.body.indexOf("USER MESSAGE")).includes(SKILL_BODY_MARKER),
+  sk1First?.body.slice(0, 800));
+ok("load_skill is offered to the local agent", !!sk1First && sk1First.toolNames.includes("load_skill"));
+ok("the model loaded the skill on demand and got its body", sk1.code === 0 && sk1.out.includes(SKILL_REPLY) && sk1.out.includes(SKILL_BODY_MARKER), sk1.out.slice(-600));
+ok("the body arrived framed as untrusted project content", sk1.out.includes("UNTRUSTED PROJECT CONTENT"));
 
 // ── reported, not asserted: what phase 2 has not fixed yet ────────────────
 const dbAttempts = logBodies.match(/DATABASE_URL is not set/g)?.length ?? 0;

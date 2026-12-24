@@ -42,6 +42,11 @@ export const TOOL_ABSENT_REPLY = "No tool-writing tool was offered to me.";
 export const BIG_PROMPT = "BIG-BUILD: build the whole level editor.";
 export const BIG_DONE_REPLY = "The level editor is finished: all three steps are done.";
 export const BIG_NOT_RESUMED_REPLY = "I was not told about any unfinished work.";
+// 2026-12-24: a skill the repository keeps in .claude/skills. The mock loads it
+// only when the task's index lists it, and quotes what load_skill returned.
+export const SKILL_PROMPT = "SKILL-USE: follow this repository's house style.";
+export const SKILL_REPLY = "The house-style skill said:";
+export const SKILL_NOT_INDEXED_REPLY = "No skill index was in my task.";
 const COUNT_MANIFEST = {
   slug: "count-lines",
   name: "Count lines",
@@ -171,6 +176,19 @@ function reply(j, requests) {
     }
     const last = [...msgs].reverse().find((m) => m.role === "tool");
     return { content: `${MCP_REPLY} ${text(last)}` };
+  }
+  if (toolNames.length > 0 && firstUser.includes(`USER MESSAGE:\n${SKILL_PROMPT}`)) {
+    if (!toolNames.includes("load_skill") || !/## Skills you can load[\s\S]*- project:house-style — /.test(firstUser)) {
+      return { content: SKILL_NOT_INDEXED_REPLY };
+    }
+    if (toolResults === 0) {
+      return {
+        tool_calls: [{ index: 0, id: "call_skill", type: "function", function: { name: "load_skill", arguments: JSON.stringify({ name: "project:house-style" }) } }],
+        finish: "tool_calls",
+      };
+    }
+    const last = [...msgs].reverse().find((m) => m.role === "tool");
+    return { content: `${SKILL_REPLY} ${text(last)}` };
   }
   for (const [prompt, again] of [[TOOL_PROMPT, false], [TOOL_AGAIN_PROMPT, true]]) {
     if (toolNames.length === 0 || !firstUser.includes(`USER MESSAGE:\n${prompt}`)) continue;
