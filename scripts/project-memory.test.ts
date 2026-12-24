@@ -263,6 +263,7 @@ try {
       memory: async () => { memoryCalls += 1; return ["MEMORY-LINE"]; },
       forget: async () => { forgetCalls += 1; return ["FORGET-LINE"]; },
       mcp: async () => ["MCP-LINE"],
+      skills: async () => ["SKILLS-LINE"],
       banner: [],
     });
     ok("/memory prints what memory reports", memoryCalls === 1 && lines.includes("MEMORY-LINE"));

@@ -186,12 +186,29 @@ try {
   const tamperedList = await listUserSkillsHandler({}, ctx());
   ok("a listing names the damaged record instead of dropping it", /Could not read 1 record/.test(tamperedList) && tamperedList.includes(recordPath));
   ok("nothing overwrote the damaged record", readFileSync(recordPath, "utf8") === tampered);
+  {
+    // `lampcode skills` and /skills read the same library and say the same things.
+    const { skillsLines } = await import("../src/cli/skills-command.js");
+    const lines = (await skillsLines(project, "user-1")).join("\n");
+    ok("`lampcode skills` names the damaged record, not a silent gap", lines.includes(recordPath) && /✗/.test(lines), lines.slice(0, 600));
+    ok("…and lists this project's own skills", /This project's skills[^\n]*: 1\n  · house-style — How this repo names its modules/.test(lines), lines);
+    ok("…and says how an install happens", /saved only after you approve it/.test(lines));
+    const other = (await skillsLines(project, "user-2")).join("\n");
+    // A damaged record's owner cannot be read from it, so its PATH is named to
+    // every user of this machine; its name and content never are.
+    ok("…and never another user's records", /Installed skills[^\n]*: 0/.test(other) && !/\n      from /.test(other) && !other.includes("rm -rf"), other.slice(0, 300));
+  }
   writeFileSync(recordPath, "{ not json");
   let threw = "";
   try { await library.getSkill("user-1", id); } catch (err) { threw = (err as Error).name; }
   ok("an unparsable record throws LocalLibraryDamagedError", threw === "LocalLibraryDamagedError");
   writeFileSync(recordPath, before);
   ok("restoring the original bytes makes it load again", (await loadSkillHandler({ name: `library:${id}` }, ctx())).includes("SKILL_BODY_JSON"));
+  {
+    const { skillsLines } = await import("../src/cli/skills-command.js");
+    const lines = (await skillsLines(project, "user-1")).join("\n");
+    ok("a healthy installed skill is listed by name with where it came from", /Installed skills[^\n]*: [1-9]/.test(lines) && /\n      from \S/.test(lines) && !/✗/.test(lines), lines.slice(0, 600));
+  }
 
   // ── An id never names a path ──────────────────────────────────────────────
   ok("a non-UUID id reads as absent", (await library.getSkill("user-1", "../../etc/passwd")) === null);

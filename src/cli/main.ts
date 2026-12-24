@@ -182,6 +182,25 @@ export async function runCli(argv: readonly string[], io: CliIo = stdio): Promis
     return mcpCommand(io, projectDir, args.prompt);
   }
 
+  if (args.command === "skills") {
+    const { setSkillLibrary } = await import("../agents/skill-library.js");
+    const { createLocalSkillLibrary } = await import("./local-skill-library.js");
+    const restore = setSkillLibrary(createLocalSkillLibrary());
+    try {
+      const { skillsLines } = await import("./skills-command.js");
+      for (const line of await skillsLines(projectDir, localIdentity(projectDir).userId)) io.out(line);
+      return 0;
+    } finally {
+      restore();
+    }
+  }
+
+  if (args.command === "memory") {
+    const { memoryLines } = await import("../agents/project-memory.js");
+    for (const line of await memoryLines(projectDir)) io.out(line);
+    return 0;
+  }
+
   if (args.command === "host") {
     const { host } = await import("./host.js");
     return host(
@@ -831,6 +850,7 @@ async function session(
         return (await undoTurnWithMemory(ctx.projectDir, { force })).lines;
       },
       memory: async () => (await import("../agents/project-memory.js")).memoryLines(ctx.projectDir),
+      skills: async () => (await import("./skills-command.js")).skillsLines(ctx.projectDir, localIdentity(ctx.projectDir).userId),
       forget: async () => (await import("../agents/project-memory.js")).forgetLines(ctx.projectDir),
       mcp: async () => {
         const { localMcpHub, describeServerStates } = await import("../mcp/local-hub.js");

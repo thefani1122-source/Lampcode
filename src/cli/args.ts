@@ -20,7 +20,7 @@
  *    something unrelated.
  */
 
-export type Command = "build" | "doctor" | "config" | "session" | "host" | "undo" | "mcp" | "help" | "version";
+export type Command = "build" | "doctor" | "config" | "session" | "host" | "undo" | "mcp" | "skills" | "memory" | "help" | "version";
 
 export interface ParsedArgs {
   readonly command: Command;
@@ -61,6 +61,9 @@ export const USAGE = `lampcode — build an app from a prompt, on this machine o
                                    ~/.lampcode/mcp.json, and whether each connects
   lampcode mcp approve <name|all>  allow a server from THIS project's .mcp.json to
                                    run on this machine, exactly as it is written
+  lampcode skills                  the skills a turn here can load: installed ones
+                                   and this project's .agents/skills, .claude/skills
+  lampcode memory                  what every turn here is told about this folder
   lampcode host                    serve one build at a time over stdin/stdout as
                                    JSON lines — what the desktop window talks to,
                                    not meant to be typed
@@ -126,7 +129,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
 
     if (
       command === null &&
-      (arg === "build" || arg === "doctor" || arg === "config" || arg === "session" || arg === "host" || arg === "undo" || arg === "mcp")
+      (arg === "build" || arg === "doctor" || arg === "config" || arg === "session" || arg === "host" || arg === "undo" || arg === "mcp" || arg === "skills" || arg === "memory")
     ) {
       command = arg;
       continue;
@@ -173,6 +176,11 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     throw new ArgumentError(
       `\`lampcode mcp\` takes nothing, or \`approve <name>\` (or \`approve all\`). "${prompt}" is neither.\n\n${USAGE}`,
     );
+  }
+
+  // Both only read. A word after either would be ignored, so it is refused.
+  if ((command === "skills" || command === "memory") && prompt !== "") {
+    throw new ArgumentError(`\`lampcode ${command}\` takes nothing. "${prompt}" was not used.\n\n${USAGE}`);
   }
 
   return { command, prompt, dir, driver, store, color, assumeYes };

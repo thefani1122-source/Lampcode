@@ -45,7 +45,7 @@ export type SessionInput =
   | { readonly kind: "prompt"; readonly text: string };
 
 /** The commands a session understands. An allow-list, deliberately (bite #34). */
-export const SESSION_COMMANDS = ["help", "exit", "quit", "config", "doctor", "where", "undo", "memory", "forget", "mcp"] as const;
+export const SESSION_COMMANDS = ["help", "exit", "quit", "config", "doctor", "where", "undo", "memory", "forget", "mcp", "skills"] as const;
 export type SessionCommand = (typeof SESSION_COMMANDS)[number];
 
 export const SESSION_HELP = `In a session:
@@ -61,6 +61,7 @@ export const SESSION_HELP = `In a session:
                     kept from earlier turns
   /forget           delete the kept findings (instruction files are untouched)
   /mcp              the MCP servers this session uses, and why any is not
+  /skills           the skills a turn can load: installed, and this project's own
   /exit             leave (Ctrl-D does the same)
 
 Ctrl-C during a build ends the session. It cannot cancel one build and keep the
@@ -115,6 +116,8 @@ export interface SessionDeps {
   /** `/mcp`. Connects the session's servers if no turn has yet, and says
    *  what each one is doing. */
   readonly mcp: () => Promise<readonly string[]>;
+  /** `/skills`. Reads only; spends nothing. */
+  readonly skills: () => Promise<readonly string[]>;
   /** The opening lines, including what a build costs. */
   readonly banner: readonly string[];
 }
@@ -199,6 +202,18 @@ export async function runSession(deps: SessionDeps): Promise<SessionResult> {
           for (const l of await deps.mcp()) io.out(l);
         } catch (err) {
           io.err(`/mcp failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        continue;
+      }
+      if (input.name === "skills") {
+        if (input.rest !== "") {
+          io.err(`/skills takes nothing. "${input.rest}" was not used, and nothing was done.`);
+          continue;
+        }
+        try {
+          for (const l of await deps.skills()) io.out(l);
+        } catch (err) {
+          io.err(`/skills failed: ${err instanceof Error ? err.message : String(err)}`);
         }
         continue;
       }

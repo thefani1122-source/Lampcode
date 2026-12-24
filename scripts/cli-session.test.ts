@@ -78,6 +78,7 @@ function harness(
     memory: async () => ["MEMORY-LINE"],
     forget: async () => ["FORGET-LINE"],
     mcp: async () => ["MCP-LINE"],
+    skills: async () => ["SKILLS-LINE"],
   };
 
   return { deps, out, err, built, doctored: () => doctored, configured: () => configured, wheres: () => wheres, undos };
@@ -105,6 +106,21 @@ async function main(): Promise<void> {
   }
   ok("every listed command is recognised", SESSION_COMMANDS.every((c) => isSessionCommand(c)));
   ok("an unlisted one is not", !isSessionCommand("exti") && !isSessionCommand("build"));
+
+  {
+    const h = harness(["/skills", "/skills all"]);
+    await runSession(h.deps);
+    ok("/skills prints the library listing and builds nothing", h.out.includes("SKILLS-LINE") && h.built.length === 0);
+    ok("/skills with a word after it is refused, not guessed at", h.err.some((l) => /\/skills takes nothing/.test(l)) && h.out.filter((l) => l === "SKILLS-LINE").length === 1);
+    ok("/help names /skills", SESSION_HELP.includes("/skills"));
+  }
+  {
+    const { parseArgs } = await import("../src/cli/args.js");
+    ok("`lampcode skills` and `lampcode memory` parse", parseArgs(["skills"]).command === "skills" && parseArgs(["memory"]).command === "memory");
+    let refused = 0;
+    for (const argv of [["skills", "install"], ["memory", "clear"]]) { try { parseArgs(argv); } catch { refused += 1; } }
+    ok("…and a word after either is refused", refused === 2);
+  }
 
   // ── The refusal that protects money ───────────────────────────────────────
 

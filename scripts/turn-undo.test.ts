@@ -645,6 +645,7 @@ try {
         memory: async () => ["MEMORY-LINE"],
         forget: async () => ["FORGET-LINE"],
         mcp: async () => ["MCP-LINE"],
+        skills: async () => ["SKILLS-LINE"],
       });
       ok(`session ${line} → undo(${JSON.stringify(want)})`, JSON.stringify(undos) === JSON.stringify(want) && built === 0,
         JSON.stringify({ undos, err }));
