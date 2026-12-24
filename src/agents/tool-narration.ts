@@ -25,6 +25,8 @@ interface Phrase {
   present: string;
   /** Argument holding the thing to name after the verb. */
   arg?: string;
+  /** Said after the verb when `arg` is absent, so the row still reads as a sentence. */
+  orElse?: string;
   /** Argument holding a list whose LENGTH is named: "Wrote 19 files". */
   countArg?: string;
   countNoun?: string;
@@ -40,7 +42,9 @@ const PHRASES: Record<string, Phrase> = {
     countNoun: "file",
   },
   edit_file: { past: "Edited", present: "Editing", arg: "path" },
-  delete_file: { past: "Deleted", present: "Deleting", arg: "path" },
+  // `paths` is a LIST (tools.ts), and naming `path` here printed a bare
+  // "Deleted" on every real deletion (2026-12-24).
+  delete_file: { past: "Deleted", present: "Deleting", arg: "paths" },
   glob: { past: "Looked for files matching", present: "Looking for files matching", arg: "pattern" },
   grep: { past: "Searched the code for", present: "Searching the code for", arg: "pattern" },
   web_fetch: { past: "Read the page", present: "Reading the page", arg: "url" },
@@ -80,7 +84,7 @@ const PHRASES: Record<string, Phrase> = {
   stop_process: { past: "Stopped a process", present: "Stopping a process", arg: "name" },
   update_plan: { past: "Updated the plan", present: "Updating the plan" },
   research: { past: "Looked something up in a separate read", present: "Looking something up" },
-  view_image: { past: "Looked at an image", present: "Looking at an image" },
+  view_image: { past: "Looked at", present: "Looking at", arg: "path", orElse: "an image" },
   find_wiring_gaps: {
     past: "Checked every button and form",
     present: "Checking every button and form",
@@ -164,6 +168,12 @@ function shortenUrl(value: string): string | undefined {
 }
 
 function describeArg(value: unknown): string | undefined {
+  // A list of names: the first, and how many more — "Deleted a.ts and 2 more".
+  if (Array.isArray(value)) {
+    const named = value.map(describeArg).filter((v): v is string => v !== undefined);
+    if (named.length === 0) return undefined;
+    return named.length === 1 ? named[0] : `${named[0]} and ${named.length - 1} more`;
+  }
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   if (!trimmed) return undefined;
@@ -230,7 +240,7 @@ export function narrateTool(tool: string, args?: unknown): ToolNarration {
     // model wrote nothing — so say nothing rather than "0 files".
     if (count > 0) suffix = ` ${count} ${phrase.countNoun}${count === 1 ? "" : "s"}`;
   } else if (phrase.arg) {
-    const described = describeArg(bag[phrase.arg]);
+    const described = describeArg(bag[phrase.arg]) ?? phrase.orElse;
     if (described) suffix = ` ${described}`;
   }
 

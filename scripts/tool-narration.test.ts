@@ -181,6 +181,26 @@ eq("an insertion-only delta omits the minus half", formatLineDelta(4, 0), "+4");
 }
 
 // The guard that would have caught the shipped bug: the callers' own type.
+// Rows read off a real terminal turn on 2026-12-24: every deletion printed a
+// bare "Deleted", because delete_file takes `paths` and the phrase read `path`.
+{
+  const { narrateTool: n } = await import("../src/agents/tool-narration.js");
+  ok("a deletion names the file", n("delete_file", JSON.stringify({ paths: ["page.png"] })).label === "Deleted page.png");
+  ok("…and several files as the first and a count", n("delete_file", { paths: ["a.ts", "src/b.ts", "c.ts"] }).label === "Deleted a.ts and 2 more");
+  ok("an image look names the image", n("view_image", { path: "docs/design.png" }).label === "Looked at docs/design.png");
+  ok("…and still reads as a sentence without one", n("view_image", {}).label === "Looked at an image");
+  // Every phrase that names an argument must name one its tool really takes.
+  const { TOOL_DEFINITIONS, AGENTIC_BUILD_TOOLS, LOCAL_ONLY_TOOLS } = await import("../src/agents/tools.js");
+  const schema = new Map([...TOOL_DEFINITIONS, ...AGENTIC_BUILD_TOOLS, ...LOCAL_ONLY_TOOLS].map((d) => [d.name, Object.keys((d.input_schema as { properties?: object }).properties ?? {})]));
+  const src = readFileSync("src/agents/tool-narration.ts", "utf8");
+  const wrong: string[] = [];
+  for (const m of src.matchAll(/^\s*([a-z_]+): \{[^}]*\b(?:arg|countArg): "([a-z_]+)"/gm)) {
+    const props = schema.get(m[1]!);
+    if (props && !props.includes(m[2]!)) wrong.push(`${m[1]}.${m[2]} (takes ${props.join(", ")})`);
+  }
+  ok("every narrated argument is one the tool's schema has", wrong.length === 0, wrong.join("; "));
+}
+
 // If arguments ever stop being a string, these tests are describing something
 // the code no longer does.
 {
