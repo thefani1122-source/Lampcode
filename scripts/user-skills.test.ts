@@ -220,5 +220,17 @@ assert.match(loadSkillSource, /formatSkillReference\(skill\.name, resourcePath, 
   assert.ok(body.includes(JSON.stringify('Use "this"')) && body.includes("- references/a.md"), "a skill body is JSON-encoded and its references listed");
   assert.ok(formatSkillReference("n", "references/a.md", "a\nb").includes(JSON.stringify("a\nb")), "a reference stays JSON-encoded");
 }
-assert.match(loadSkillSource, /JSON\.stringify\(projectSkill\.body\)/);
+{
+  // A project skill's body reaches the model JSON-encoded, behind the
+  // untrusted banner — read through the real handler, not off its source.
+  const { mkdtempSync, mkdirSync: mk, writeFileSync: wf } = await import("node:fs");
+  const { tmpdir: td } = await import("node:os");
+  const dir = mkdtempSync(join(td(), "lampcode-projskill-"));
+  mk(join(dir, ".agents", "skills", "house"), { recursive: true });
+  wf(join(dir, ".agents", "skills", "house", "SKILL.md"), '---\nname: house\ndescription: house rules\n---\nSay "hi"\nthen stop.\n');
+  const { loadSkillHandler } = await import("../src/agents/tools/load-skill.js");
+  const out = await loadSkillHandler({ name: "project:house" }, { userId: "u", projectSkillDir: dir } as never);
+  assert.ok(out.includes(JSON.stringify('Say "hi"\nthen stop.')), "a project skill body is JSON-encoded: " + out);
+  assert.ok(/UNTRUSTED PROJECT CONTENT/.test(out) && !out.includes('Say "hi"\nthen'), "and only ever as encoded data");
+}
 assert.doesNotMatch(loadSkillSource, /BEGIN UNTRUSTED USER SKILL|END UNTRUSTED USER SKILL|BEGIN UNTRUSTED PROJECT SKILL|END UNTRUSTED PROJECT SKILL/);
