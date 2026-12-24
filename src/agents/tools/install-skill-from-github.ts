@@ -230,7 +230,7 @@ export const installSkillFromGitHubHandler: ToolHandler = async (
         entry.path === "plugin.json" || entry.path === ".claude-plugin/plugin.json",
       );
       if (hasPluginManifest) {
-        return "This GitHub repository contains a plugin manifest but no supported SKILL.md entry point at the selected path. LampCode can import standard skills from plugin repositories, but arbitrary plugin code, agents, commands, MCP server processes and hooks are not executable through the skill installer. Nothing was installed or executed.";
+        return "Error: This GitHub repository contains a plugin manifest but no supported SKILL.md entry point at the selected path. LampCode can import standard skills from plugin repositories, but arbitrary plugin code, agents, commands, MCP server processes and hooks are not executable through the skill installer. Nothing was installed or executed.";
       }
       // Name where it looked and where the skills ARE, so the next call can be
       // right instead of another guess.
@@ -239,7 +239,7 @@ export const installSkillFromGitHubHandler: ToolHandler = async (
         : "in " + scopes.map((scope) => (scope ? `"${scope}/"` : "the repository root")).join(" or ");
       const folders = skillFoldersIn(treePaths);
       return [
-        "No supported SKILL.md was found " + looked + ". Nothing was installed.",
+        "Error: no supported SKILL.md was found " + looked + ". Nothing was installed.",
         ...(folders.length > 0
           ? ["This repository's skill folders (pass one as skill_path, or use its tree URL alone):", ...folders.map((folder) => "- " + folder)]
           : ["This repository has no SKILL.md at all."]),
@@ -341,7 +341,7 @@ export const installSkillFromGitHubHandler: ToolHandler = async (
 
     if (existingRows[0]) {
       if (existingRows[0].contentHash !== parsed.contentHash) {
-        return "A skill named " + JSON.stringify(parsed.name) + " is already installed with different content. LampCode did not overwrite it. Review/update the existing skill explicitly or choose a distinct skill name.";
+        return "Error: A skill named " + JSON.stringify(parsed.name) + " is already installed with different content. LampCode did not overwrite it. Review/update the existing skill explicitly or choose a distinct skill name.";
       }
       return formatInstalledSkill(
         parsed.name,
@@ -405,7 +405,7 @@ export const installSkillFromGitHubHandler: ToolHandler = async (
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown GitHub import error.";
-    return "Could not install the GitHub skill: " + message +
+    return "Error: Could not install the GitHub skill: " + message +
       (message.includes("invalid SKILL.md") || message.includes("Skill name") || message.includes("Skill version")
         ? " Check the repository's SKILL.md frontmatter and supported Agent Skills format."
         : "");

@@ -1,0 +1,205 @@
+/**
+ * The harness's tools as the MODEL meets them — 2026-12-24.
+ *
+ * Reported from the product: a model asked about a project said it could not
+ * read files because it had no read_file tool, and that its other tools had
+ * failed. Every tool turned out to be wired (57 definitions, 57 handlers, all
+ * load); what failed was what they ANSWERED on the query path, which never
+ * starts a sandbox:
+ *
+ *  - read_file of anything past the 60,000-character edit context, web_fetch,
+ *    fetch_reference and read_logs all answered "the sandbox is still
+ *    starting… write your files with write_files" — a build's sentence, in a
+ *    turn that offers no write tool;
+ *  - and a call to a tool the round did NOT offer was run anyway, so a
+ *    read-only code-review turn that named write_files got it.
+ *
+ * Driven through the REAL dispatcher against a scripted model on loopback —
+ * no money, no network — because the property is what reaches the model.
+ */
+import http from "node:http";
+
+let pass = 0;
+let fail = 0;
+function ok(name: string, cond: boolean, detail = ""): void {
+  if (cond) { pass += 1; console.log(`✔ ${name}`); }
+  else { fail += 1; console.log(`✘ ${name}${detail ? `\n    ${detail}` : ""}`); }
+}
+
+// ── A scripted model: each dispatch gets its script, round by round ─────────
+type Call = { name: string; args: Record<string, unknown> };
+let script: Array<Call[] | string> = [];
+const seen: Array<Record<string, unknown>> = [];
+const server = http.createServer((req, res) => {
+  let body = "";
+  req.on("data", (d) => (body += d));
+  req.on("end", () => {
+    const j = JSON.parse(body || "{}") as Record<string, unknown>;
+    seen.push(j);
+    const step = script.shift() ?? "done";
+    const delta = typeof step === "string"
+      ? { content: step }
+      : { tool_calls: step.map((c, i) => ({ index: i, id: `call_${seen.length}_${i}`, type: "function", function: { name: c.name, arguments: JSON.stringify(c.args) } })) };
+    const finish = typeof step === "string" ? "stop" : "tool_calls";
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    for (const c of [
+      { choices: [{ index: 0, delta: { role: "assistant", ...delta }, finish_reason: null }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: finish }] },
+      { choices: [], usage: { prompt_tokens: 100, completion_tokens: 10 } },
+    ]) res.write(`data: ${JSON.stringify(c)}\n\n`);
+    res.end("data: [DONE]\n\n");
+  });
+});
+await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+const port = (server.address() as { port: number }).port;
+
+Object.assign(process.env, {
+  LLM_PROVIDER_MODE: "openai",
+  LLM_ENDPOINT_URL: `http://127.0.0.1:${port}/openai`,
+  LLM_API_KEY: "test-key",
+  LLM_MODEL_NAME: "gpt-6-sol",
+  LLM_TRANSPORT: "chat",
+  MODAL_REASONING_EFFORT: "off",
+});
+
+const { getDispatcher, notOfferedThisRound, toolResultFailed } = await import("../src/agents/dispatcher.js");
+const { setUsageLedger, unrecordedLedger } = await import("../src/agents/usage-ledger.js");
+const { setBuildReporter } = await import("../src/websocket/build-reporter.js");
+const { noSandboxAnswer, NOT_READY } = await import("../src/agents/tools/shared.js");
+const { queryProjectFiles } = await import("../src/build/query-files.js");
+const { failedActions, localTurnStatus } = await import("../src/build/run-local-agent.js");
+const { skillIndexBlock } = await import("../src/agents/skill-library.js");
+const { readFileSync } = await import("node:fs");
+
+const restoreLedger = setUsageLedger(unrecordedLedger);
+const restoreReporter = setBuildReporter({ emitToRoom() {} } as unknown as Parameters<typeof setBuildReporter>[0]);
+
+/** The tool results the model was handed, by tool name, from the LAST request. */
+function resultsHanded(): Record<string, string> {
+  const last = seen[seen.length - 1] as { messages?: Array<{ role: string; content?: unknown; tool_call_id?: string }> };
+  const msgs = last.messages ?? [];
+  const names = new Map<string, string>();
+  for (const m of msgs as Array<{ role: string; tool_calls?: Array<{ id: string; function: { name: string } }> }>) {
+    for (const tc of m.tool_calls ?? []) names.set(tc.id, tc.function.name);
+  }
+  const out: Record<string, string> = {};
+  for (const m of msgs) {
+    if (m.role === "tool" && m.tool_call_id) out[names.get(m.tool_call_id) ?? "?"] = String(m.content);
+  }
+  return out;
+}
+
+const project = {
+  "app/page.tsx": "export default function Page() { return <h1>Shop</h1>; }\n",
+  "lib/cart.ts": "export const total = (xs: number[]) => xs.reduce((a, b) => a + b, 0);\n",
+};
+import { randomUUID } from "node:crypto";
+const query = (_label: string) => ({
+  agentType: "query" as const,
+  usageCategory: "build" as const,
+  provider: "modal" as const,
+  task: { description: "USER MESSAGE: review the cart", outputFormat: "markdown" as const },
+  sessionId: randomUUID(),
+  userId: randomUUID(),
+  projectId: randomUUID(),
+  enableTools: true,
+  queryMode: true,
+  agenticBuild: false,
+  userPrompt: "review the cart",
+  projectFiles: project,
+  projectFilesAreSavedCopy: true,
+  costGuard: { cumulativeUsd: 0, maxUsd: 1 },
+});
+
+try {
+  // ── 1. A tool the round did not offer is not run ──────────────────────────
+  script = [[
+    { name: "write_files", args: { files: [{ path: "lib/cart.ts", content: "export const total = () => 0;\n" }] } },
+    { name: "read_file", args: { path: "lib/cart.ts" } },
+  ], "The cart sums its items."];
+  const r1 = await getDispatcher().dispatch(query("s1"));
+  const handed1 = resultsHanded();
+  const offered1 = ((seen[0] as { tools?: Array<{ function: { name: string } }> }).tools ?? []).map((t) => t.function.name);
+  ok("the query round does not offer write_files", offered1.length > 0 && !offered1.includes("write_files"), offered1.join(","));
+  ok("a write_files call on a read-only question is refused, not run",
+    /^Error: "write_files" is not one of the tools offered in this conversation, so it was not run\./.test(handed1["write_files"] ?? ""), handed1["write_files"]);
+  ok("the refusal lists the tools that ARE offered", /The tools you have: .*read_file/.test(handed1["write_files"] ?? ""));
+  ok("and nothing was written", Object.keys(r1.generatedFiles ?? {}).length === 0, JSON.stringify(Object.keys(r1.generatedFiles ?? {})));
+  ok("an offered tool in the same round still runs", (handed1["read_file"] ?? "").includes("xs.reduce"), handed1["read_file"]);
+  ok("toolOutcomes records the refusal as a failure and the read as a success",
+    JSON.stringify(r1.toolOutcomes) === JSON.stringify([{ name: "write_files", ok: false }, { name: "read_file", ok: true }]), JSON.stringify(r1.toolOutcomes));
+
+  // ── 2. With no sandbox, a question's reads say what they read ─────────────
+  seen.length = 0;
+  script = [[
+    { name: "glob", args: { pattern: "**/*.ts" } },
+    { name: "grep", args: { pattern: "reduce" } },
+    { name: "web_fetch", args: { url: "https://example.com/docs" } },
+    { name: "read_logs", args: {} },
+  ], "Done."];
+  const r2 = await getDispatcher().dispatch(query("s2"));
+  const handed2 = resultsHanded();
+  ok("glob on a question with no sandbox searches the saved copy and says so",
+    /the project's saved copy/.test(handed2["glob"] ?? "") && /lib\/cart\.ts/.test(handed2["glob"] ?? ""), handed2["glob"]);
+  ok("grep says it searched the saved copy, not 'this build's own files'",
+    /searched the project's saved copy/.test(handed2["grep"] ?? "") && !/this build holds/.test(handed2["grep"] ?? ""), handed2["grep"]);
+  for (const tool of ["web_fetch", "read_logs"]) {
+    const text = handed2[tool] ?? "";
+    ok(`${tool} with no sandbox on a question says so, as an error`, /^Error: no sandbox is running for this project while answering a question/.test(text), text.slice(0, 160));
+    ok(`${tool}'s answer never tells a question to write files`, !/write_files|write your files/.test(text));
+    ok(`${tool}'s answer names the reads that do work`, /read_file, glob and grep still work/.test(text));
+  }
+  ok("those two are recorded as failures", (r2.toolOutcomes ?? []).filter((o) => !o.ok).map((o) => o.name).join(",") === "web_fetch,read_logs", JSON.stringify(r2.toolOutcomes));
+} finally {
+  restoreLedger();
+  restoreReporter();
+  server.close();
+}
+
+// ── 3. The pieces, directly ─────────────────────────────────────────────────
+ok("a build still gets the build's sentence (it IS starting there)", noSandboxAnswer({}, "x") === NOT_READY && noSandboxAnswer({ queryMode: false }, "x") === NOT_READY);
+ok("an approval refusal is a failure", toolResultFailed("Denied: the user did not approve that command.") && toolResultFailed("Cancelled: a previous action was denied this turn."));
+ok("an error is a failure; an ordinary answer is not", toolResultFailed("Error: x") && !toolResultFailed("Read 3 files. Error: appears later") && !toolResultFailed("No matches."));
+ok("the not-offered answer with nothing offered says so", /No tools are offered here\./.test(notOfferedThisRound("x", [])));
+
+const existing = { "a.ts": "old" };
+const download = async () => ({ "a.ts": "new", "b.ts": "b" });
+const qf1 = await queryProjectFiles({ projectId: "p", inUserFolder: false, liveSandbox: false, existing, download });
+ok("no sandbox: the saved copy is read whole and wins where both hold a path", qf1.savedCopy && qf1.files["a.ts"] === "new" && qf1.files["b.ts"] === "b");
+let downloads = 0;
+const counting = async () => { downloads += 1; return { "b.ts": "b" }; };
+const qf2 = await queryProjectFiles({ projectId: "p", inUserFolder: false, liveSandbox: true, existing, download: counting });
+const qf3 = await queryProjectFiles({ projectId: "p", inUserFolder: true, liveSandbox: false, existing, download: counting });
+ok("a live sandbox or the user's own folder downloads nothing", !qf2.savedCopy && !qf3.savedCopy && downloads === 0 && qf2.files === existing);
+const qf4 = await queryProjectFiles({ projectId: "p", inUserFolder: false, liveSandbox: false, existing, download: async () => { throw new Error("storage down"); } });
+ok("a storage failure keeps what was loaded and says why", !qf4.savedCopy && qf4.files === existing && qf4.unavailable === "storage down");
+const qf5 = await queryProjectFiles({ projectId: "p", inUserFolder: false, liveSandbox: false, existing, download: async () => ({}) });
+ok("an empty saved copy is not claimed as one", !qf5.savedCopy && qf5.files === existing);
+
+ok("an install that never succeeded is a failed action",
+  JSON.stringify(failedActions([{ name: "install_skill_from_github", ok: false }, { name: "read_file", ok: true }])) === '["install_skill_from_github"]');
+ok("an install that failed and then succeeded is not",
+  failedActions([{ name: "install_skill_from_github", ok: false }, { name: "install_skill_from_github", ok: true }]).length === 0);
+ok("a no-change turn whose install failed is completed, not success",
+  localTurnStatus({ answered: true, changed: 0, cutShort: false, failedActions: ["install_skill_from_github"] }) === "completed");
+ok("a no-change turn that only answered is still success",
+  localTurnStatus({ answered: true, changed: 0, cutShort: false, failedActions: [] }) === "success" &&
+  localTurnStatus({ answered: true, changed: 0, cutShort: false }) === "success");
+ok("a failed read is not an action: a question that read a missing file still answered",
+  failedActions([{ name: "read_file", ok: false }]).length === 0);
+
+ok("the skill index says to describe skills from its lines, not by loading them",
+  /To say WHICH skills exist or what\s+one is for, answer from these lines/.test(skillIndexBlock([{ name: "x", description: "y" }] as never, [])));
+
+// ── 4. The wiring that the behaviour above depends on ───────────────────────
+const code = (p: string) => readFileSync(p, "utf8").split("\n").filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l)).join("\n");
+const run = code("src/build/run-fast-build.ts");
+ok("the query dispatch reads the saved copy, not the capped edit context",
+  /projectFiles: queryFiles\.files,/.test(run) && /queryProjectFiles\(\{/.test(run) && !/agentType: "query",[\s\S]{0,900}projectFiles: existingFiles,/.test(run));
+ok("the query prompt no longer carries a hand-written tool list", !run.includes("AVAILABLE INSPECTION TOOLS"));
+const dispatcher = code("src/agents/dispatcher.ts");
+ok("the event, the row and toolOutcomes share one failure rule",
+  (dispatcher.match(/toolResultFailed\(result\)/g) ?? []).length === 2 && !/result\.startsWith\("Error:"\)/.test(dispatcher));
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail === 0 ? 0 : 1);

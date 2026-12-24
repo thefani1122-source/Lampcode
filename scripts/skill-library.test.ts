@@ -345,7 +345,7 @@ try {
     const viaEmpty = await installSkillFromGitHubHandler({ url: "https://github.com/acme/nested/tree/main/.claude/skills/arch", skill_path: "" }, ctx());
     ok("an install with a tree URL and an empty skill_path installs that folder's skill", /Skill: "arch"/.test(viaEmpty), viaEmpty.slice(0, 200));
     const wrong = await installSkillFromGitHubHandler({ url: "https://github.com/acme/nested", skill_path: "skills/arch" }, ctx());
-    ok("a skill_path that finds nothing names where it looked", /No supported SKILL\.md was found in "skills\/arch\/"/.test(wrong), wrong.slice(0, 200));
+    ok("a skill_path that finds nothing names where it looked", /no supported SKILL\.md was found in "skills\/arch\/"/i.test(wrong), wrong.slice(0, 200));
     ok("and lists the folders that DO hold a skill, so the next call is not a guess", /- \.claude\/skills\/arch\n- \.claude\/skills\/ops/.test(wrong) && /Nothing was installed/.test(wrong), wrong);
   }
   ok("no request left the machine", fetches > 0);

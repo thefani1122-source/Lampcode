@@ -1,7 +1,7 @@
 import { readProjectFile } from "../../preview/e2b-service.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
-import { NOT_READY, isNoSandbox } from "./shared.js";
+import { isNoSandbox, noSandboxAnswer } from "./shared.js";
 import { analysisFiles } from "../analysis-files.js";
 export const readFileHandler: ToolHandler = async (args: Record<string, unknown>, ctx: ToolExecutionContext) => {
   const projectId = ctx.projectId!;
@@ -19,7 +19,7 @@ export const readFileHandler: ToolHandler = async (args: Record<string, unknown>
         if (content.trim() === "") return `${path} exists but is empty.`;
         return `${path}:\n${content}`;
       } catch (err) {
-        if (isNoSandbox(err)) return NOT_READY;
+        if (isNoSandbox(err)) return noSandboxAnswer(ctx, "a file outside the saved copy");
         // Covers both "refused" (see safeProjectPath) and a genuine miss. Says
         // what to do next rather than just failing, so a wrong guess at a path
         // costs one turn instead of derailing the build.

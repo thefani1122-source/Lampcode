@@ -1,7 +1,7 @@
 import { fetchReferenceDesign, isFetchableReferenceUrl } from "../../preview/e2b-service.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
-import { NOT_READY, isNoSandbox } from "./shared.js";
+import { isNoSandbox, noSandboxAnswer } from "./shared.js";
 export const fetchReferenceHandler: ToolHandler = async (args: Record<string, unknown>, ctx: ToolExecutionContext) => {
   const projectId = ctx.projectId!;
 
@@ -27,7 +27,7 @@ export const fetchReferenceHandler: ToolHandler = async (args: Record<string, un
           `site's words — use them to decide what sections to include, not what to write.`
         );
       } catch (err) {
-        if (isNoSandbox(err)) return NOT_READY;
+        if (isNoSandbox(err)) return noSandboxAnswer(ctx, "opening a reference site");
         return (
           `Could not open ${url}: ${err instanceof Error ? err.message : String(err)}. ` +
           `Build from the user's description instead.`

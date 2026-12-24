@@ -1485,6 +1485,14 @@ export interface ToolExecutionContext {
    *  sandbox holds the WHOLE project and check_page tests the real thing
    *  rather than a template with three edited files dropped into it. */
   projectFiles?: Record<string, string> | undefined;
+  /** True when `projectFiles` is the project's whole SAVED copy (Supabase
+   *  Storage), loaded because no sandbox is running — so glob and grep can say
+   *  what they searched instead of calling it "this build's own file set". */
+  projectFilesAreSavedCopy?: boolean | undefined;
+  /** A read-only question or code review (the query path), not a build. A
+   *  tool whose answer depends on which one this is — what to do when no
+   *  sandbox is running — reads it; nothing grants anything on it. */
+  queryMode?: boolean | undefined;
   /**
    * An INGESTED repository's analysable files — a user's existing project,
    * fetched by `ingest_repo`, not something this build generated.

@@ -220,7 +220,7 @@ export const installPluginFromGitHubHandler: ToolHandler = async (
         .map((entry) => entry.path.replace(/(\.claude-plugin\/)?plugin\.json$/, "").replace(/\/$/, "") || "(repository root)")
         .slice(0, 10);
       return [
-        "No supported plugin.json was found in " + (rootPrefix ? `"${rootPrefix}"` : "the repository root") + ". Nothing was installed.",
+        "Error: no supported plugin.json was found in " + (rootPrefix ? `"${rootPrefix}"` : "the repository root") + ". Nothing was installed.",
         manifests.length > 0
           ? "plugin.json files in this repository (use the tree URL of one of these folders): " + manifests.join(", ")
           : "This repository has no plugin.json; for a standalone Agent Skill, use install_skill_from_github instead.",
@@ -228,12 +228,12 @@ export const installPluginFromGitHubHandler: ToolHandler = async (
     }
 
     if (treeFiles.length > USER_PLUGIN_MAX_FILES) {
-      return "Plugin has more than " + USER_PLUGIN_MAX_FILES + " supported package files. Reduce the package or import the skill directly.";
+      return "Error: Plugin has more than " + USER_PLUGIN_MAX_FILES + " supported package files. Reduce the package or import the skill directly.";
     }
     const totalDeclaredBytes = treeFiles.reduce((total, entry) => total + (entry.size ?? 0), 0);
     if (treeFiles.some((entry) => typeof entry.size !== "number" || entry.size > USER_PLUGIN_MAX_FILE_BYTES) ||
         totalDeclaredBytes > USER_PLUGIN_MAX_TOTAL_BYTES) {
-      return "Plugin package exceeds the 1 MiB total size or 64 KiB per-file limit.";
+      return "Error: Plugin package exceeds the 1 MiB total size or 64 KiB per-file limit.";
     }
 
     const files: Record<string, string> = {};
@@ -281,11 +281,11 @@ export const installPluginFromGitHubHandler: ToolHandler = async (
       return "This exact plugin revision is already installed (enabled=" + existing.enabled + "). Use list_plugins to inspect it or manage_plugin to change its state.";
     }
     if (existing && action !== "update") {
-      return "A plugin with id " + JSON.stringify(parsed.pluginId) + " is already installed at revision " + existing.revision +
+      return "Error: A plugin with id " + JSON.stringify(parsed.pluginId) + " is already installed at revision " + existing.revision +
         ". Nothing was overwritten. Ask explicitly to update it; updates keep the previous three snapshots for rollback.";
     }
     if (!existing && action === "update") {
-      return "This plugin is not installed yet. Use action=install to install it.";
+      return "Error: This plugin is not installed yet. Use action=install to install it.";
     }
 
     const now = new Date();
@@ -363,6 +363,6 @@ export const installPluginFromGitHubHandler: ToolHandler = async (
     return formatPluginResult(row, parsed.capabilities, sourceUrl, commitSha, false);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown GitHub plugin import error.";
-    return "Could not install the GitHub plugin: " + message;
+    return "Error: Could not install the GitHub plugin: " + message;
   }
 };

@@ -236,6 +236,8 @@ export type DispatchOptions = z.infer<typeof dispatchOptionsSchema> & {
   /** The project's current files on a follow-up edit. Lets the agentic tools
    *  serve reads from memory and keep the sandbox holding the whole project. */
   projectFiles?: Record<string, string> | undefined;
+  /** `projectFiles` is the project's whole saved copy (see ToolExecutionContext). */
+  projectFilesAreSavedCopy?: boolean | undefined;
   /** Does the task promise a RENDERABLE app? Decided from the user's prompt
    *  BEFORE the build starts (prompt-intent.ts) and never revised during it,
    *  so it cannot be chosen after a gate goes red. Absent reads as `true`:
@@ -289,6 +291,11 @@ export interface DispatchResult {
   finalContent: string;
   reasoning: string;
   toolCalls: Array<{ id: string; name: string; arguments: string }>;
+  /** Every tool call this dispatch RAN, in order, and whether it reported a
+   *  failure (`Error:`) — so a caller can tell an action that never worked
+   *  from one that did, which the call names alone cannot say. Absent on the
+   *  early returns that ran no tools. */
+  toolOutcomes?: Array<{ name: string; ok: boolean }>;
   /** MCP tool calls actually executed (server-side, already resolved) this dispatch. */
   mcpToolCalls: Array<{ id: string; name: string; serverName: string; isError: boolean }>;
   /** True if the model called request_write_action — a write/destructive
@@ -836,6 +843,7 @@ export class AgentDispatcher {
     let totalCacheWriteTokens = 0;
     let totalOutputTokens = 0;
     const allToolCalls: Array<{ id: string; name: string; arguments: string }> = [];
+    const toolOutcomes: Array<{ name: string; ok: boolean }> = [];
     const allMcpToolCalls: Array<{ id: string; name: string; serverName: string; isError: boolean }> = [];
     let requestedWriteAction = false;
     let loopCostUsd = 0;
@@ -1461,18 +1469,29 @@ export class AgentDispatcher {
         // classifier built, and executeTool takes it through the same read path
         // or approval gate as on the web.
         const offeredMcp = readMcpRegistry.has(tc.name) || writeProxyRegistry.has(tc.name);
+        // And on EVERY surface, a tool that was not in this round's list is not
+        // run. The model names tools it was never offered — from training, or
+        // from an earlier turn's history — and executeTool would run any
+        // registered handler: a read-only code-review turn that named
+        // write_files or deploy_app got them (found 2026-12-24). What a round
+        // offers is the decision; a name is not a grant.
+        const offeredThisRound = roundTools === undefined || roundTools.some((t) => t.name === tc.name);
         const result = agentType === "local_agent" && !locallyAllowed(tc.name) && !offeredMcp
           ? notOfferedLocally(tc.name)
+          : !offeredThisRound
+            ? notOfferedThisRound(tc.name, roundTools ?? [])
           : await executeTool(tc.name, tc.arguments, {
           contextFiles,
           sessionId,
           workspaceDir,
           projectFiles: options.projectFiles,
+          ...(options.projectFilesAreSavedCopy ? { projectFilesAreSavedCopy: true } : {}),
           projectSkillDir: options.projectSkillDir,
           writeMcpRegistry: writeProxyRegistry,
           readMcpRegistry,
           writeDenied,
           toolCallId: tc.id,
+          ...(options.queryMode ? { queryMode: true } : {}),
           ...(agenticBuild || options.queryMode
             ? {
                 projectId,
@@ -1519,7 +1538,9 @@ export class AgentDispatcher {
         }).catch(
           (err) => `Error: tool execution failed: ${err instanceof Error ? err.message : String(err)}`,
         );
-        emitEvent({ type: "tool/result", name: tc.name, ok: !result.startsWith("Error:"), round });
+        const toolOk = !toolResultFailed(result);
+        emitEvent({ type: "tool/result", name: tc.name, ok: toolOk, round });
+        toolOutcomes.push({ name: tc.name, ok: toolOk });
 
         // A gate's verdict, at the moment it was given — emitted because the
         // verdict CHANGED, not because a particular tool was called.
@@ -1622,7 +1643,7 @@ export class AgentDispatcher {
           buildReporter()?.emitToRoom(sessionId, "build:tool_result", {
             id: tc.id,
             tool: tc.name,
-            result: result.startsWith("Error:") ? "error" : "success",
+            result: toolResultFailed(result) ? "error" : "success",
             label: narration.label,
             ...(touched.length > 0 ? { paths: touched } : {}),
             ...(gone.length > 0 ? { deleted: gone } : {}),
@@ -1874,6 +1895,7 @@ export class AgentDispatcher {
       review,
       reasoning: "",
       toolCalls: allToolCalls,
+      toolOutcomes,
       mcpToolCalls: allMcpToolCalls,
       requestedWriteAction,
       stopReason: lastStopReason,
@@ -1951,3 +1973,30 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+
+/**
+ * The answer to a call for a tool this round did not offer. Starts with
+ * `Error:` so it is recorded as the failure it is, and lists what WAS offered
+ * so the next call can be right rather than another guess.
+ */
+export function notOfferedThisRound(name: string, offered: ReadonlyArray<{ name: string }>): string {
+  const names = offered.map((t) => t.name);
+  const shown = names.slice(0, 60).join(", ") + (names.length > 60 ? `, and ${names.length - 60} more` : "");
+  return (
+    `Error: "${name}" is not one of the tools offered in this conversation, so it was not run. ` +
+    (names.length > 0 ? `The tools you have: ${shown}.` : "No tools are offered here.")
+  );
+}
+
+/**
+ * Whether a tool's answer means the thing it was asked to do did NOT happen.
+ *
+ * One rule for the event stream, the recorded row and `toolOutcomes`, which
+ * used to test `startsWith("Error:")` in three places. That missed the two
+ * other ways an action is refused: the approval gate answers "Denied: …" and,
+ * after an earlier refusal in the same round, "Cancelled: …" — so a command the
+ * person said no to was recorded as a successful call (found 2026-12-24).
+ */
+export function toolResultFailed(result: string): boolean {
+  return /^(?:Error|Denied|Cancelled):/.test(result);
+}

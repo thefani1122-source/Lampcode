@@ -250,17 +250,45 @@ export function verificationLine(verdict: "pass" | "fail" | "unverified" | "none
   }
 }
 
+/**
+ * Tools whose call IS the thing asked for when a turn changes no files: an
+ * install, a plugin change, a tool authored or run. If every call of one of
+ * them failed, the turn did not do what it was asked, however well it then
+ * explained why — measured 2026-12-24, an install refused by GitHub was
+ * recorded `success` because the answer was honest and no file changed.
+ */
+export const LOCAL_ACTION_TOOLS: ReadonlySet<string> = new Set([
+  "install_skill_from_github",
+  "install_plugin_from_github",
+  "manage_plugin",
+  "author_tool",
+  "run_tool",
+]);
+
+/** The action tools that were called and never once succeeded this turn. */
+export function failedActions(outcomes: ReadonlyArray<{ name: string; ok: boolean }> | undefined): string[] {
+  if (!outcomes) return [];
+  const called = new Map<string, boolean>();
+  for (const o of outcomes) {
+    if (!LOCAL_ACTION_TOOLS.has(o.name)) continue;
+    called.set(o.name, (called.get(o.name) ?? false) || o.ok);
+  }
+  return [...called].filter(([, everOk]) => !everOk).map(([name]) => name);
+}
+
 export function localTurnStatus(args: {
   answered: boolean;
   changed: number;
   cutShort: boolean;
+  /** From failedActions: an action called this turn that never succeeded. */
+  failedActions?: readonly string[] | undefined;
   /** The project's own checks, run by Lampcode after the last change (M4).
    *  Only `"pass"` lets a turn that changed files be a success; `"none"` — the
    *  project declares no check — is NOT a pass (unknown vs none). */
   checks?: "pass" | "fail" | "unverified" | "none" | null | undefined;
 }): "success" | "completed" {
   if (!args.answered || args.cutShort) return "completed";
-  if (args.changed === 0) return "success";
+  if (args.changed === 0) return (args.failedActions?.length ?? 0) > 0 ? "completed" : "success";
   return args.checks === "pass" ? "success" : "completed";
 }
 
@@ -557,7 +585,13 @@ export async function runLocalAgent(
     }
 
     const verdict = checked === null ? null : checksVerdict(checked.results);
-    const status = localTurnStatus({ answered: answered !== "", changed: changed.length, cutShort, checks: verdict });
+    const status = localTurnStatus({
+      answered: answered !== "",
+      changed: changed.length,
+      cutShort,
+      checks: verdict,
+      failedActions: failedActions(result.toolOutcomes),
+    });
     await buildStore().finishBuild(projectId, sessionId, {
       status,
       phase: 1,

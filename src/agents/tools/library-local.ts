@@ -46,7 +46,7 @@ async function askToSave(ctx: ToolExecutionContext, toolName: string, what: stri
     ctx,
     toolName,
   );
-  return refusal === null ? null : refusal + " Nothing was installed.";
+  return refusal === null ? null : refusal + " Nothing was installed.";  // "Denied:"/"Cancelled:" — recorded as a failure
 }
 
 export async function localInstallSkill(
@@ -60,7 +60,7 @@ export async function localInstallSkill(
   const existing = listing.items.find((s) => s.slug === parsed.slug) ?? null;
   if (existing) {
     if (existing.contentHash !== parsed.contentHash) {
-      return "A skill named " + JSON.stringify(parsed.name) + " is already installed with different content. LampCode did not overwrite it. Review/update the existing skill explicitly or choose a distinct skill name.";
+      return "Error: A skill named " + JSON.stringify(parsed.name) + " is already installed with different content. LampCode did not overwrite it. Review/update the existing skill explicitly or choose a distinct skill name.";
     }
     return formatInstalledSkill(
       parsed.name, parsed.description, existing.id, parsed.version, meta.sourceUrl, meta.commitSha,
@@ -101,10 +101,10 @@ export async function localInstallPlugin(
     return "This exact plugin revision is already installed (enabled=" + existing.enabled + "). Use list_plugins to inspect it or manage_plugin to change its state.";
   }
   if (existing && meta.action !== "update") {
-    return "A plugin with id " + JSON.stringify(parsed.pluginId) + " is already installed at revision " + existing.revision +
+    return "Error: A plugin with id " + JSON.stringify(parsed.pluginId) + " is already installed at revision " + existing.revision +
       ". Nothing was overwritten. Ask explicitly to update it; updates keep the previous three snapshots for rollback.";
   }
-  if (!existing && meta.action === "update") return "This plugin is not installed yet. Use action=install to install it.";
+  if (!existing && meta.action === "update") return "Error: This plugin is not installed yet. Use action=install to install it.";
 
   const refused = await askToSave(ctx, "install_plugin_from_github",
     `${existing ? "update" : "install"} plugin "${parsed.name}" v${parsed.version} from ${meta.sourceUrl}`, library.location.plugins);

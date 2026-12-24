@@ -2,7 +2,7 @@ import { fetchPageText, isFetchableReferenceUrl, isUserWorkspace } from "../../p
 import { secureMcpFetch } from "../../mcp/secure-fetch.js";
 import type { ToolHandler } from "./registry.js";
 import type { ToolExecutionContext } from "../tools.js";
-import { NOT_READY, isNoSandbox } from "./shared.js";
+import { isNoSandbox, noSandboxAnswer } from "./shared.js";
 
 /**
  * Read a page the model needs the CONTENT of.
@@ -51,7 +51,7 @@ export const webFetchHandler: ToolHandler = async (
     // to ("Use web_fetch") could not be used. Read it over plain HTTPS instead.
     result = isUserWorkspace(projectId) ? await fetchPageTextDirect(url) : await fetchPageText(projectId, url);
   } catch (err) {
-    if (isNoSandbox(err)) return NOT_READY;
+    if (isNoSandbox(err)) return noSandboxAnswer(ctx, "opening a web page (pages are opened from inside the sandbox)");
     return (
       `Could not open ${url}: ${err instanceof Error ? err.message : String(err)}. ` +
       `Carry on with what you know and say so if it left something uncertain.`

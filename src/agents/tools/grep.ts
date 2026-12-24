@@ -170,8 +170,10 @@ export const grepHandler: ToolHandler = async (
     ...(glob ? { pathGlob: glob } : {}),
   });
   return (
-    `No live sandbox — searched only the ${Object.keys(files).length} file(s) this build holds in ` +
-    `memory, so anything written by the template or a shell command is not covered.\n` +
+    (ctx.projectFilesAreSavedCopy && !inRepoMode(ctx)
+      ? `No sandbox is running — searched the project's saved copy (${Object.keys(files).length} file(s), as saved after its last change).\n`
+      : `No live sandbox — searched only the ${Object.keys(files).length} file(s) this build holds in ` +
+        `memory, so anything written by the template or a shell command is not covered.\n`) +
     formatSearchHits(hits)
   );
 };

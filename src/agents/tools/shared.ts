@@ -25,6 +25,28 @@ export const NOT_READY =
   "The sandbox is still starting, so there is nothing to read yet. This is normal at " +
   "the beginning of a new build — go ahead and write your files with write_files, " +
   "then read and check afterwards.";
+/**
+ * What a tool says when it needs a running sandbox and there is none.
+ *
+ * NOT_READY above is written for the START of a build, where it is true and
+ * useful: the sandbox really is coming, and writing first is the right move.
+ * It was also the answer on the query path — a question or a code review —
+ * which never starts a sandbox, so a model asked to review a project was told
+ * "the sandbox is still starting… go ahead and write your files with
+ * write_files", in a turn that offers no write tool. It concluded, reasonably,
+ * that it could not read files (reported from the product, 2026-12-24). On
+ * that path the answer says what is true, starts with `Error:` so the call is
+ * recorded as the failure it is, and names the reads that DO work.
+ */
+export function noSandboxAnswer(ctx: { queryMode?: boolean | undefined }, what: string): string {
+  if (!ctx.queryMode) return NOT_READY;
+  return (
+    `Error: no sandbox is running for this project while answering a question, so ${what} could not be done here. ` +
+    "read_file, glob and grep still work: they read the project's saved files. Answer from those, " +
+    "and say plainly in the answer what you could not check."
+  );
+}
+
 export const isNoSandbox = (e: unknown): boolean =>
   e instanceof Error && e.message.includes("no live sandbox");
 

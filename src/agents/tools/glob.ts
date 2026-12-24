@@ -166,7 +166,9 @@ export const globHandler: ToolHandler = async (
       );
     }
     candidates = known.map((p) => ({ path: normalizePath(p), mtime: 0 }));
-    source = "this build's own file set (no live sandbox — files written outside this build are not listed)";
+    source = ctx.projectFilesAreSavedCopy && !inRepoMode(ctx)
+      ? "the project's saved copy (no sandbox is running; this is the project as saved after its last change)"
+      : "this build's own file set (no live sandbox — files written outside this build are not listed)";
   }
 
   const hits = candidates

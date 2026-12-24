@@ -55,6 +55,7 @@ import { recordUserPrompt } from "../websocket/message-recorder.js";
 import { capturePreviewScreenshot, captureStorage, checkInteractions, checkRender, runJourney, runTests, createPreviewSandbox, hasSandbox, writeFilesToSandbox, deleteProjectFileFromSandbox, prewarmSandbox, setProjectPreviewEnv, verifyPreview, runTypeCheck, verifyBrowserRender, isTemplateOwnedFile, sandboxCanStart, attachUserWorkspace } from "../preview/e2b-service.js";
 import { getUserSupabasePreviewCreds, isUserSupabaseConnected, getUserSupabaseMcpAuth, getConnectedMcpServers, getConnectedServicesSummary, getUserVercelDeployToken, getUserVercelTeamId, getUserGitHubToken, getRestProviderCredentials } from "../server/routes/integrations.js";
 import { classifyPromptIntent } from "../agents/prompt-intent.js";
+import { queryProjectFiles } from "./query-files.js";
 import { loadProjectConversation } from "../websocket/message-recorder.js";
 import { applySupabaseSchema } from "../mcp/supabase-mcp.js";
 import { config } from "../server/config.js";
@@ -1210,30 +1211,35 @@ export async function runFastBuild(
         `USER MESSAGE: ${prompt}
 
 ` +
-        `AVAILABLE INSPECTION TOOLS:
-` +
-        `- github_query: READ-ONLY GitHub lookups: repositories (list_repos, get_repo), branches (list_branches), commits (list_commits), issues (list_issues, get_issue, search_issues), pull requests (list_pull_requests, get_pull_request, get_pull_request_files, get_pull_request_status - CI status), code search (search_code), file contents (get_file_contents), CI runs (list_workflow_runs, get_workflow_run_jobs, get_job_logs). GitHub writes are separate tools (github_write, github_merge) that ask the user first.
-` +
-        `- vercel_query: Query connected Vercel account to list deployments (action: "list_deployments") or projects.
-` +
-        `- integrations_status: Report which services are ACTUALLY connected right now. Call this whenever the user asks what is connected, which tools exist, or which services are available — answer ONLY from its result, never from this prompt.
-` +
-        `- shopify_query / wordpress_query / twilio_query / sendgrid_query / mailchimp_query: Inspect the user's connected Shopify store, WordPress site, Twilio account, SendGrid account, or Mailchimp account (each takes an "action" like list_products, list_posts, list_messages, list_templates, list_campaigns).
-` +
-        `- read_file: Read a specific file from the project.
-` +
-        `- glob: Find files by name pattern, e.g. "**/*.tsx" or "app/**/route.ts".
-` +
-        `- grep: Search the files' contents for a regular expression. Default mode lists the files that match; ask for output_mode "content" on the few that matter.
-` +
-        `- web_fetch: Read a public documentation page, changelog or README as text, when a search result is not enough to answer from.
-` +
-        `- review_code: Review code quality or check for bugs.
-` +
-        `- web_search: Search the web for documentation, library details, or technical facts.
+        // No hand-written tool list here any more. It named github_query,
+        // vercel_query and the rest whether or not the service was connected,
+        // while the dispatcher drops an unconnected service's tool — so the
+        // prompt advertised tools the request did not carry (bite 4, on the
+        // query path). The tool definitions in the request ARE the list, with
+        // their own descriptions; this says only how to use them.
+        `HOW TO ANSWER: your tools are the ones defined in this request, and only those. ` +
+        `For anything about this project's code, read it first — glob to find files, grep to search them, read_file to open one — ` +
+        `and answer from what you read. For connected services, call integrations_status before saying what is or is not connected.
 
 ` +
         `Answer the user's message now. Call the matching tool BEFORE making any claim about connected services, deployments or project files, and answer ONLY from real tool results.`;
+
+      // A question reads the WHOLE saved project when no sandbox is running,
+      // not the 60,000-character edit context a build uses (query-files.ts).
+      const queryFiles = await queryProjectFiles({
+        projectId,
+        inUserFolder,
+        liveSandbox: hasSandbox(projectId),
+        existing: existingFiles,
+        download: downloadProjectFiles,
+      });
+      if (queryFiles.unavailable) {
+        logger.warn({ sessionId, projectId, reason: queryFiles.unavailable }, "[query] the saved project could not be read; answering from the files already loaded");
+      }
+      logger.info(
+        { sessionId, projectId, files: Object.keys(queryFiles.files).length, savedCopy: queryFiles.savedCopy, liveSandbox: hasSandbox(projectId) },
+        "[query] project files for this question",
+      );
 
       const queryDispatchResult = await getDispatcher().dispatch({
         agentType: "query",
@@ -1250,7 +1256,8 @@ export async function runFastBuild(
         queryMode: true,
         agenticBuild: false,
         userPrompt: prompt,
-        projectFiles: existingFiles,
+        projectFiles: queryFiles.files,
+        ...(queryFiles.savedCopy ? { projectFilesAreSavedCopy: true } : {}),
         gitHubToken: gitHubToken ?? undefined,
         serviceCredentials: restCreds,
         deploy: deployCtx,
