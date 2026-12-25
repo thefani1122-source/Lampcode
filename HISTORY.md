@@ -13377,3 +13377,83 @@ mid-turn reload and the SIGKILL cases were added; both canaries are red now.
 — silently: five authenticated requests wrote no log line (measured) — which
 is acceptable behind loopback and a per-launch token, and means there is no
 request limit at all here. The engine is not yet what the packaged window starts (S3).
+
+## 2026-12-25 — one UI everywhere, part 2: the web app against `lampcode serve`
+
+**What was built.** The frontend gained a desktop build of ITSELF, not a
+second UI: `vite.desktop.config.ts` builds the same app as a TanStack Start
+SPA (`dist/client/_shell.html`) under `VITE_LAMPCODE_SURFACE=desktop`, and
+`lampcode serve --ui dist/client` serves it beside the API on one 127.0.0.1
+port. The website's `vite.config.ts` is unchanged and its Vercel build was
+re-run and still succeeds.
+
+**Why not the Lovable config with a flag.** Tried first, and it failed three
+ways in a row: its prerender shim assigns to srvx's getter-only `ip`; the
+`static` Nitro preset refuses an html entry for its SSR environment; and its
+shim imports a server entry it had already cleaned away. A plain Vite config
+with TanStack Start, React, Tailwind, the `@` alias and React's dedupe built
+first time.
+
+**Why the token is in the fragment.** The engine could write it into the HTML
+it serves, but then any program on the machine could read it with one GET of
+127.0.0.1, and keeping other local programs out is the whole point of the
+token. A fragment never reaches a server; the page keeps it in
+sessionStorage for the tab and strips it from the address at once.
+
+**Found by running it, each fixed:**
+
+* **Hydration failed on every launch** (React #418). The SPA shell is
+  rendered at build time for "/", the window opens on /workspace/…, and the
+  client rendered a route the shell did not hold. `defaultSsr: false` did not
+  help, because TanStack's shell render returns before it records a match's
+  ssr flag (router-core `load-server.js`, `if (router.isShell()) return
+  route.id === rootRouteId`). Routes now render inside `ClientOnly` on the
+  desktop only.
+* **A page OPENED at /billing stayed there.** The root's `beforeLoad`
+  redirect covers in-app navigation; hydration from the shell does not run it
+  again. The same allow-list is applied where the page is drawn.
+* **A fresh folder spun on "Thinking..." for ever.** The workspace assumed a
+  session in the address; with none it joined a socket for nothing. Also a
+  WEB bug: My Projects opens a project with no last session the same way.
+* **Every question answer and write approval went to the wrong session — a
+  web bug since follow-up turns existed.** A follow-up runs as a new session
+  and the socket sits in ITS room, while all four emit sites sent the
+  address's session; the server rejects that ("socket not in session room").
+  So after the first turn in a workspace no question or approval could be
+  answered: the card vanished client-side and the turn waited out its
+  timeout. `cancel-build` already used `currentSessionIdRef`; the four now do.
+* **A reload rejoined the wrong turn.** The running follow-up's id lived only
+  in memory. `src/lib/active-session.ts` keeps it per tab and project, tied to
+  the address it was started from, so opening another session from history
+  is not overridden.
+* **The website's sandbox instructions went to the local agent.** Every
+  prompt from the workspace had "Sandbox preview compatibility requirements"
+  (no server files, mock every /api call) appended — wrong advice in the
+  person's own repo, and it was recorded as the turn's request (it showed in
+  the undo line). Not appended on the desktop.
+* **Every open tried to resume a preview.** The web's socket handler runs
+  resume-on-open, which on the local driver read stored files from Supabase
+  and told the window "the saved project files could not be read".
+  `resumesPreviewOnOpen()` is `usesTemplates`; both resume paths and the
+  handler check it. E2B is unchanged.
+* **`--ui` was S1's and had two bugs of its own.** It fell back to
+  `index.html`, which an SPA-mode build does not write, and its `*` fallback
+  answered unmounted API routes with the app's HTML and a 200. It was also
+  mounted after `listen` without being awaited.
+
+**Measured.** `npm run e2e:serve-ui`: 30/30 — including a turn typed into the
+website's own composer writing `app/page.tsx` into the folder, undo refused
+then forced, allowing the folder's MCP server, and a question surviving a
+reload with the answer and a refused install both reaching the mock model,
+with zero page errors, console errors or failed requests. Canaries: 10 on the
+frontend unit suite and 6 on the e2e, all red. Frontend `bun test` 79/79
+(26 new), backend `npm test` 9,194 pass / 0 fail.
+
+**Not done, named.** The packaged window still loads its own renderer (S3).
+The earlier turns of a folder are listed in the history panel but not drawn
+in the chat after an engine restart, because the replay buffer is in memory.
+The workspace's clarify step still runs before every follow-up on the desktop
+too — a model call per prompt, as on the web. The workspace file is not
+prettier-clean (807 lint errors before this, 816 after) and was not
+reformatted.
+

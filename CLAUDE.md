@@ -1700,8 +1700,30 @@ machine has is `/api/local/*` — undo, memory, forget, MCP list/approve —
 calling the terminal's own functions. `npm run e2e:serve` drives the built
 engine with the mock model and the real Socket.IO client.
 
-**Not done yet:** the frontend's local mode (S2) and the window loading it
-(S3); until then the window below is still what ships.
+**The web app runs against it (S2, 2026-12-25).** `vibe-coder-suite` has a
+desktop build — `VITE_LAMPCODE_SURFACE=desktop npx vite build --config
+vite.desktop.config.ts` → `dist/client`, served by `lampcode serve --ui` —
+and every desktop difference is keyed off that one flag in its
+`src/lib/surface.ts`: the token arrives in the URL FRAGMENT (never in the
+served HTML, which any local program could GET) and is stripped from the
+address; one backend address (`src/lib/backend.ts`); the app opens on the
+folder's latest turn; account pages land on the folder; Undo / Memory /
+Forget / MCP sit in the workspace header and print the engine's own lines.
+The website's `vite.config.ts` is untouched. The page fallback never answers
+`/api`, `/socket.io` or `/health` — it returned HTML with a 200 for an
+unmounted route — and opening a project resumes no preview on a driver
+without templates (`resumesPreviewOnOpen`). `npm run e2e:serve-ui` drives
+the built UI and engine in Chromium with the mock model (opt-in: it needs
+the frontend's build and Playwright).
+
+**Two web bugs it found, fixed on both surfaces:** every question answer and
+write approval went out with the session in the ADDRESS while a follow-up
+runs as a new session, so the server rejected them and after the first turn
+no question or approval could be answered; and a workspace opened with no
+session spun on "Thinking..." for ever.
+
+**Not done yet:** the window loading this build (S3); until then the window
+below is still what ships.
 
 ### The window (2026-12-18)
 
@@ -1904,12 +1926,13 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 9,182 cases across 196 suites, costs nothing, needs no credentials
+npm test             # 9,194 cases across 196 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json
 npm run audit-probe  # completion-audit probe set, ~$0.02, no builds
 npm run e2e:web      # runFastBuild end to end, real Next.js template, fake E2B, scripted model: free, opt-in
+npm run e2e:serve-ui # the web app's desktop build against lampcode serve, in Chromium: free, opt-in
 ```
 
 `npm test` is the free gate and CI runs it on every push along with typecheck and the build.
