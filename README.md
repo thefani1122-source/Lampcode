@@ -1,28 +1,71 @@
 # Lampcode
 
-An agentic AI coding system that builds and runs full-stack web apps. It has two
-surfaces and **one build loop** — the same `runFastBuild` serves both, so the
-terminal is not a reimplementation of the product:
+An agentic coding system. You describe what you want; it writes the code, runs
+it, checks it, and tells you plainly what it could and could not confirm.
 
-- **the browser** — a hosted workspace with a live preview, at `lampcode.dev`
-- **the terminal** — the `lampcode` command, which builds in a directory on your
-  own machine
+It runs in three places, on one engine — the same tool loop, tools, checks and
+model gateway:
 
-This README documents the terminal surface. It is the one you install.
+- **the browser** — a hosted workspace that builds a full-stack web app from a
+  prompt, in a sandbox, with a live preview
+- **the terminal** — the `lampcode` command, which works in a folder on your
+  own machine: an existing repository or an empty directory, any toolchain the
+  machine has
+- **a desktop window** — an Electron app that runs the same engine as the
+  terminal and shows the same lines
+
+This README covers the terminal and the window. The backend server is the same
+repository (`npm run dev`, `npm start`); its configuration is in
+`.env.example`, and how it is hosted is in `deploy/`.
+
+## What is different about it
+
+Most coding agents stop when the model says it is done. Lampcode treats that as
+a claim to check:
+
+- **The project's own checks run when the model says it has finished** — its
+  tests, type check and lint as the project declares them (`npm test`, pytest,
+  `cargo test`, `go test`, `make test`). A turn is reported as verified only when
+  they ran and passed; when nothing could be checked it says so, with the reason.
+- **Every change is undoable.** Each file the agent writes, edits or deletes is
+  recorded before it changes. `lampcode undo` puts the last turn back, refuses if
+  you edited one of those files since, and names any command whose effects it
+  cannot reverse.
+- **Commands are classified before they run.** Reading and testing run; installs,
+  deletes and generators ask you first; pushing, `sudo` and the like are refused.
+- **In the browser**, a build is audited against your own words: each thing you
+  asked for is marked confirmed, needs work, or not confirmed — and a deploy goes
+  to your own Vercel and is checked to actually answer before it is called done.
 
 ## Requirements
 
-**Node ≥ 22.19.0.** This is a hard floor, not a recommendation. The E2B client
-in the preview path declares it, and Node 20 is past end of life. Below 20.19.0
-it cannot even start: that client is CommonJS and `require()`s an ESM-only
-package, and `require()` of ESM was only unflagged in 20.19.0, so on 20.18.1 the
-process exits before it can print anything useful. `lampcode doctor` checks it.
+**Node ≥ 22.19.0.** A hard floor: the E2B client declares it, and below 20.19.0
+the process cannot even start (an ESM/CommonJS mismatch). `lampcode doctor`
+checks it.
+
+On Windows the terminal needs **Git for Windows** (Git Bash). WSL's `bash.exe`
+is not used, and there is deliberately no `cmd.exe` fallback: the tools are
+written for bash, and in the wrong shell they would return nothing instead of
+failing.
 
 ## Install
 
+**Not published yet.** The name `lampcode` on npm belongs to an unrelated
+package, so `npm install -g lampcode` installs **someone else's CLI**. Do not run
+it. Until a published name is chosen, run from a checkout:
+
 ```bash
-npm install -g lampcode
+git clone https://github.com/thefani1122-source/Lampcode.git
+cd Lampcode
+npm ci
+npm run build
+npm link        # puts `lampcode` on your PATH from this checkout
 ```
+
+The desktop app is built per operating system by
+`.github/workflows/desktop-release.yml` (AppImage and .deb, .exe, .dmg). The
+builds are not code-signed yet, so macOS asks you to choose Open Anyway and
+Windows shows a SmartScreen warning. See `desktop/README.md`.
 
 Then check the machine before you spend anything:
 
@@ -30,25 +73,14 @@ Then check the machine before you spend anything:
 lampcode doctor
 ```
 
-`doctor` reports your toolchain (node, npm, git, the project manifest), the
-driver it would use, where records are kept, what configuration was resolved and
-from where, and whether a model credential is present. It changes nothing and
-creates nothing.
-
 ## Configuration
 
-A build needs a model endpoint and a key. `lampcode` reads them from three
-places, in this order:
-
-1. the shell environment
-2. `<project>/.env`
-3. `~/.lampcode/config.json`
-
-The first place a name appears wins; a name that is set but empty counts as not
-set. Put values wherever suits you:
+A turn needs a model. Settings are read from the shell environment, then
+`<project>/.env`, then `~/.lampcode/config.json`; the first place a name appears
+wins, and a name that is set but empty counts as not set.
 
 ```jsonc
-// ~/.lampcode/config.json
+// ~/.lampcode/config.json   (chmod 600 it)
 {
   "env": {
     "LLM_PROVIDER_MODE": "openai",
@@ -59,82 +91,93 @@ set. Put values wherever suits you:
 }
 ```
 
+Any OpenAI-compatible endpoint works: `LLM_ENDPOINT_URL` stops one level short
+of `/v1/...`. For Anthropic set `LLM_PROVIDER_MODE=anthropic` and
+`ANTHROPIC_API_KEY`.
+
+**Spending.** A turn stops at `MAX_BUILD_COST_USD` (default 1.0). That limit is
+only as good as the price it is computed with: Lampcode knows the prices of the
+models in its own list, and for any other model it uses a guess and says so.
+Declare your model's real price and the limit means what it says:
+
 ```bash
-mkdir -p ~/.lampcode && touch ~/.lampcode/config.json && chmod 600 ~/.lampcode/config.json
+LLM_PRICE_INPUT_PER_M=3 LLM_PRICE_OUTPUT_PER_M=15   # dollars per million tokens
 ```
 
-`lampcode config` shows which names were resolved and which file each came from.
-**It never prints a value**, and there is deliberately no `lampcode config set`
-— a secret typed on a command line ends up in your shell history.
+`lampcode doctor` says whether the price in use is listed, declared or guessed.
+`lampcode config` shows which settings were found and where. **Neither ever
+prints a value**, and there is no `config set`: a secret typed on a command line
+ends up in your shell history.
 
 ## Use
 
 ```bash
-lampcode
+lampcode                                   # an interactive session in this folder
+lampcode build "add a dark mode toggle"    # one turn, then exit
 ```
 
-Bare `lampcode` opens an interactive session: type a prompt, get a build, type
-another. `/help`, `/config`, `/doctor`, `/where` and `/exit` are available
-inside it. The session needs a terminal; piping into it is refused rather than
-guessed at.
+**Every prompt is a real model call and spends real money.** The session says so
+in its banner.
 
-```bash
-lampcode build "a task tracker with a Postgres-backed API"
-```
+In a session: `/undo`, `/memory`, `/forget`, `/skills`, `/mcp`, `/config`,
+`/doctor`, `/where`, `/help`, `/exit`. An unknown `/command` is refused — it is
+never sent to the model as a prompt.
 
-One prompt, one build, then exit. Useful in a script.
-
-An empty directory is a valid starting point — that is where a new app begins. A
-directory that already holds a project is also valid; the build reads what is
-there and edits it.
-
-### Flags
+| command | what it does |
+|---|---|
+| `lampcode doctor` | toolchain, shell, driver, records, settings and pricing; changes nothing |
+| `lampcode undo [force]` | reverse the last turn's file changes |
+| `lampcode memory` | what every turn here is told about this folder |
+| `lampcode skills` | the skills a turn can load |
+| `lampcode mcp` / `lampcode mcp approve <name\|all>` | your MCP servers, and allowing a project's |
+| `lampcode config` | which settings are in force, and from where |
 
 | flag | meaning |
 |---|---|
-| `--dir <path>` | the project directory (default: the current one) |
-| `--driver local\|e2b` | build on this machine, or in a remote sandbox |
-| `--store <path>` | where build records are kept |
-| `--yes` | do not ask for confirmation |
-| `--color` / `--no-color` | force colour on or off |
-| `--help`, `-h` / `--version`, `-v` | |
+| `--dir <path>` | the project folder (default: the current one) |
+| `--driver local\|e2b` | work in this folder (default), or build a new app in a remote sandbox |
+| `--store <path>` | where records are kept (default: `<dir>/.lampcode`) |
+| `--yes` | allow commands that would ask first; still prints each one, and never approves an action marked irreversible |
+| `--color` / `--no-color` | colour on or off |
 
-An unknown flag is refused by name. It is never ignored.
+An unknown flag is refused by name, never ignored.
 
-## What a build costs
+## What it knows between turns
 
-**A prompt is a real build and spends real money** on whichever model you
-configured. There is no free tier here and no local model path. The session says
-so in its banner, every time.
+- **Your instructions:** `LAMPCODE.md`, `AGENTS.md` and `CLAUDE.md` in the
+  repository are handed to every turn.
+- **Findings:** what earlier turns wrote down with `note_finding`, kept in
+  `.lampcode/memory/` (redacted, bounded, marked as possibly stale).
+- **Unfinished work:** a turn cut short leaves its plan behind, so "continue"
+  picks it up.
+- **Skills:** names and one-line descriptions only, loaded in full when a task
+  needs one — skills you install from GitHub (saved only after you approve),
+  the repository's `.agents/skills` and `.claude/skills`, your own
+  `~/.agents/skills` and `~/.claude/skills`, and a few Lampcode ships for this
+  surface (checking your work, browser games, 3D scenes, LLM apps, CLI tools).
+- **MCP servers:** from `.mcp.json` and `~/.lampcode/mcp.json`, in Claude Code's
+  format. A project's server runs only after you approve that exact definition.
+
+Everything Lampcode keeps in a project is under `.lampcode/`, which it gives a
+`.gitignore` of its own, so none of it reaches your repository.
 
 ## Ctrl-C
 
-Pressing Ctrl-C during a build stops it and then **cleans up** — it records the
-build as interrupted and stops the sandbox or the local dev servers. Each step
-is bounded, and anything that could not be stopped is named along with what to
-do by hand. Press Ctrl-C a second time to leave immediately; the same list is
-printed, because a remote sandbox left running is still billing.
+Stops the turn and cleans up: the turn is recorded as interrupted, and
+background processes or a remote sandbox are stopped. Anything that could not be
+stopped is named with what to do by hand. A second Ctrl-C leaves at once.
 
-## Where your data lives with `--driver local`
+## Limits, stated
 
-Records are written to disk on this machine, as JSON, written atomically. That
-means four things, stated rather than implied:
-
-- records live on this machine only
-- no credits are checked or deducted
-- no history is shared across machines
-- nothing serialises two builds in the same directory
-
-`lampcode doctor` prints the same four sentences.
-
-## Not yet
-
-Named so you do not go looking:
-
-- **There is no desktop app** — no installer, no window. "Runs on your desktop"
-  means "runs in a terminal on your desktop".
-- The `--driver e2b` path needs E2B credentials and a built template.
-- This package is not published to npm yet.
+- Records live on this machine only; no credits are checked or deducted; history
+  is not shared across machines; nothing stops two turns running in one folder
+  at once.
+- There is no browser look at a page on this machine; the agent can take a
+  screenshot with a headless browser if one is installed, and says when it
+  could not.
+- Self-authored tools here run with only the keys they name, but **not** in a
+  network or file sandbox, and the approval card says so.
+- Remote MCP servers take a token in `headers`; there is no browser sign-in yet.
 
 ## License
 
