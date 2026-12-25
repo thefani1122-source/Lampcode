@@ -99,6 +99,16 @@ async function main(): Promise<void> {
     readme = "";
   }
   ok("there is a README at all", readme.length > 0, "npm shows it as the package page");
+  // The name `lampcode` on npm is someone else's package (checked 2026-12-19).
+  // An install line for it hands the reader a different program; it may only
+  // appear once this manifest is actually published under that name.
+  {
+    const installs = readme.split("\n").filter((l) => /^\s*npm\s+(i|install)\s+(-g|--global)\s+lampcode\s*$/.test(l));
+    ok("the README never tells anyone to install the npm package called lampcode",
+      installs.length === 0, installs.join(" | "));
+    ok("…and says why, so the next edit does not put it back", /someone else's/.test(readme));
+  }
+
   ok(
     "the README says more than the project's name",
     readme.trim().length > 1_000,
@@ -267,16 +277,6 @@ async function main(): Promise<void> {
 }
 
 main().then(() => {
-  // The name `lampcode` on npm is someone else's package (checked 2026-12-19).
-  // An install line for it hands the reader a different program; it may only
-  // appear once this manifest is actually published under that name.
-  {
-    const readme = await readFile("README.md", "utf8");
-    const installs = readme.split("\n").filter((l) => /^\s*npm\s+(i|install)\s+(-g|--global)\s+lampcode\s*$/.test(l));
-    ok("the README never tells anyone to install the npm package called lampcode",
-      installs.length === 0, installs.join(" | "));
-    ok("…and says why, so the next edit does not put it back", /someone else's/.test(readme));
-  }
   console.log(failures === 0 ? "\nAll package publish cases passed." : `\n${failures} package publish case(s) failed.`);
   process.exit(failures === 0 ? 0 : 1);
 }).catch((err) => {
