@@ -75,6 +75,8 @@ export interface TerminalReporterOptions {
    * it out as a denial. `src/cli/approvals.ts` is what the CLI passes here.
    */
   onApprovalRequired?: (data: Record<string, unknown>) => void;
+  /** Answers `build:question_asked` (an `ask_user` call). */
+  onQuestionAsked?: (data: Record<string, unknown>) => void;
   /**
    * A structured sink: each line with its tone instead of ANSI. Set by the
    * desktop host, so the window shows exactly the lines a terminal would —
@@ -445,6 +447,7 @@ export class TerminalReporter implements BuildReporter {
   private readonly out: (line: string) => void;
   private readonly colour: boolean;
   private readonly onApprovalRequired: ((data: Record<string, unknown>) => void) | null;
+  private readonly onQuestionAsked: ((data: Record<string, unknown>) => void) | null;
   private readonly writeLine: ((text: string, tone: LineTone | null) => void) | null;
 
   /**
@@ -530,6 +533,7 @@ export class TerminalReporter implements BuildReporter {
     this.out = options.write ?? ((l: string) => process.stdout.write(`${l}\n`));
     this.colour = options.color ?? false;
     this.onApprovalRequired = options.onApprovalRequired ?? null;
+    this.onQuestionAsked = options.onQuestionAsked ?? null;
     this.writeLine = options.writeLine ?? null;
   }
 
@@ -624,6 +628,7 @@ export class TerminalReporter implements BuildReporter {
       for (const l of renderer(data)) this.emitLine(l.text, l.colour);
       // After the line, so the question follows what it is about.
       if (event === "build:write_action_approval_required") this.onApprovalRequired?.(data);
+      if (event === "build:question_asked") this.onQuestionAsked?.(data);
       return;
     }
     if (DELIBERATELY_QUIET.has(event)) return;

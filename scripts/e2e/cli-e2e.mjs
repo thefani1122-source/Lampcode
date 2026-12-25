@@ -35,7 +35,7 @@ import { fileURLToPath } from "node:url";
 import {
   BUILD_REPLY, CHECK_FAILURE_TEXT, FINDING_TEXT, INSTALL_COMMAND, INSTALL_REPLY, MCP_ABSENT_REPLY, MCP_PROMPT, MCP_REPLY, NOTE_PROMPT, TOOL_ABSENT_REPLY, TOOL_AGAIN_PROMPT, TOOL_PROMPT, TOOL_REPLY,
   QUERY_REPLY, RECALL_PROMPT, startMockModel, BIG_PROMPT, BIG_DONE_REPLY, BIG_NOT_RESUMED_REPLY,
-  SKILL_PROMPT, SKILL_REPLY,
+  SKILL_PROMPT, SKILL_REPLY, ASK_PROMPT, ASK_QUESTION, askReply,
 } from "./mock-model.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -216,6 +216,33 @@ writeFileSync(join(skillProject, ".claude", "skills", "house-style", "SKILL.md")
 const skillEnv = { ...env, ...homeVars(mkdtempSync(join(tmpdir(), "lampcode-e2e-skillhome-"))) };
 const sk1 = await run(["build", SKILL_PROMPT, "--dir", skillProject, "--yes"], skillEnv);
 const sk1First = sk1.requests.find((r) => r.tools > 0);
+// The agent asks (checked below, after the other turns' checks).
+const askProject = mkdtempSync(join(tmpdir(), "lampcode-e2e-ask-"));
+writeFileSync(join(askProject, ".env"), USER_ENV);
+// Its own HOME, so these two runs' log files do not change the count below.
+const askEnv = { ...env, ...homeVars(mkdtempSync(join(tmpdir(), "lampcode-e2e-askhome-"))) };
+const ask1 = await run(["build", ASK_PROMPT, "--dir", askProject], askEnv);
+const askPty = !WINDOWS && existsSync("/usr/bin/script") ? await new Promise((resolveRun) => {
+    const started = Date.now();
+    const cmd = [EXEC, BIN, "build", ASK_PROMPT, "--dir", askProject].map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
+    const child = spawn("/usr/bin/script", ["-qec", cmd, "/dev/null"], { env: askEnv, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    let answered = false;
+    let declined = false;
+    const onData = (d) => {
+      out += d;
+      if (!answered && out.includes("Your answer (a number")) { answered = true; child.stdin.write("2\r"); }
+      if (answered && !declined && /\[y\/N\]/.test(out)) { declined = true; child.stdin.write("n\r"); }
+    };
+    child.stdout.on("data", onData);
+    child.stderr.on("data", onData);
+    const timer = setTimeout(() => child.kill("SIGKILL"), 120_000);
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      child.stdin.destroy();
+      resolveRun({ code, out: out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ""), seconds: Math.round((Date.now() - started) / 1000) });
+    });
+  }) : null;
 await mock.close();
 
 // ── asserted: what phase 1 fixed ──────────────────────────────────────────
@@ -246,11 +273,13 @@ ok("with no --driver flag, the turn ran the local agent — no classifier was as
 const firstToolRound = t1.requests.find((r) => r.tools > 0);
 ok("the model was handed a map of the repository that names what was already there",
   firstToolRound !== undefined && firstToolRound.body.includes("REPOSITORY MAP") && firstToolRound.body.includes("README.md"));
+ok("it was offered ask_user, which the terminal can answer since 2026-12-25",
+  firstToolRound !== undefined && firstToolRound.toolNames.includes("ask_user"), firstToolRound?.toolNames.join(", "));
 ok("it was offered the folder tools",
   firstToolRound !== undefined && ["read_file", "edit_file", "write_files", "shell", "grep"].every((n) => firstToolRound.toolNames.includes(n)),
   firstToolRound?.toolNames.join(", "));
 ok("and not the web sandbox's preview or deploy tools",
-  firstToolRound !== undefined && !["look_at_page", "browser_interact", "deploy_app", "ask_user"].some((n) => firstToolRound.toolNames.includes(n)),
+  firstToolRound !== undefined && !["look_at_page", "browser_interact", "deploy_app"].some((n) => firstToolRound.toolNames.includes(n)),
   firstToolRound?.toolNames.join(", "));
 // P1 (2026-12-22): a server, a checklist and a page reader on this machine.
 ok("it was offered background processes, a plan and web_fetch",
@@ -434,6 +463,31 @@ ok("the task lists the repo's skill by name and description, not its body",
 ok("load_skill is offered to the local agent", !!sk1First && sk1First.toolNames.includes("load_skill"));
 ok("the model loaded the skill on demand and got its body", sk1.code === 0 && sk1.out.includes(SKILL_REPLY) && sk1.out.includes(SKILL_BODY_MARKER), sk1.out.slice(-600));
 ok("the body arrived framed as untrusted project content", sk1.out.includes("UNTRUSTED PROJECT CONTENT"));
+
+// ── the agent asks: with no terminal, and in a real one ───────────────────
+// ask_user was offered to the local agent on 2026-12-25, when the terminal
+// learned to answer it. With no terminal the answer must be "nothing" AT ONCE
+// (ask_user waits ten minutes otherwise), and the agent must decide for
+// itself; on a real terminal the typed number is handed over as the option's
+// LABEL, in the same queue as the command approval that follows it.
+console.log("── the agent asks a question (no terminal, then a real one) ──");
+ok("with no terminal the turn finishes and exits 0", ask1.code === 0, `exit ${ask1.code}\n${ask1.out.slice(-1500)}`);
+ok("the question is printed", ask1.out.includes(`? ${ASK_QUESTION}`), ask1.out.slice(-1500));
+ok("…and answered with nothing at once, saying the agent will decide", /no terminal to ask, so the agent will decide/.test(ask1.out));
+ok("the command after it is refused at once too", /no terminal to ask, so the agent did not run/.test(ask1.out));
+ok("the model heard no answer and a refusal", ask1.out.includes(askReply("none", "declined")), ask1.out.slice(-800));
+ok("in seconds, not the ten-minute question timeout", ask1.seconds < 60, `${ask1.seconds}s`);
+
+if (askPty !== null) {
+  ok("in a terminal the options are listed, recommended marked", /1\. Blue \(recommended\) — calm/.test(askPty.out) && /2\. Green — brighter/.test(askPty.out), askPty.out.slice(-1500));
+  ok("typing 2 answers with the option's label", askPty.out.includes("✓ answered: Green"));
+  ok("the command approval was asked AFTER the answer, not over it",
+    askPty.out.indexOf("✓ answered: Green") > -1 && askPty.out.indexOf("[y/N]") > askPty.out.indexOf("✓ answered: Green"));
+  ok("the model was handed Green and the refusal", askPty.out.includes(askReply("Green", "declined")), askPty.out.slice(-800));
+  ok("and the turn exits 0", askPty.code === 0, `exit ${askPty.code}`);
+} else {
+  console.log("· the real-terminal answer is NOT CHECKED here (no `script` on this machine)");
+}
 
 // ── reported, not asserted: what phase 2 has not fixed yet ────────────────
 const dbAttempts = logBodies.match(/DATABASE_URL is not set/g)?.length ?? 0;

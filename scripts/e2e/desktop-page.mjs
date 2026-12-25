@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { sanitiseCommand, startEngine } from "../../desktop/engine.mjs";
-import { startMockModel } from "./mock-model.mjs";
+import { ASK_PROMPT, ASK_QUESTION, INSTALL_COMMAND, askReply, startMockModel } from "./mock-model.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const BIN = join(REPO, "dist", "bin.js");
@@ -278,6 +278,35 @@ try {
   ok("the earlier prompt is shown again", reopened.some((l) => l === "you: make a counter page"), reopened.join("\n"));
   ok("…with the earlier answer under it", reopened.some((l) => l.includes("I wrote app/page.tsx with a counter")));
   ok("…marked as earlier, not as a new turn", reopened.some((l) => l === "Earlier in this folder"));
+
+  // ── 10. the agent asks a question, then asks to run a command ───────────
+  // A real turn through the real engine: ask_user puts a card up, the click
+  // goes down the pipe, the model is handed the LABEL; then a command that
+  // needs approval puts up the second card, and "Don't allow" is what the
+  // model hears. Until 2026-12-25 the option buttons read "[object Object]".
+  console.log("── ask and approve ──");
+  const sentBeforeAsk = sentToEngine.length;
+  await page.fill("#prompt", ASK_PROMPT);
+  await page.click("#build");
+  await page.waitForSelector(".ask:not(.spent) h3:has-text('question')", { timeout: 60_000 });
+  const qCard = await page.$eval(".ask:not(.spent)", (n) => n.textContent);
+  ok("the question card shows the question", qCard.includes(ASK_QUESTION), qCard);
+  ok("…its options by label, the recommended one marked", qCard.includes("Blue (recommended)") && qCard.includes("Green — brighter"), qCard);
+  ok("…and never as [object Object]", !qCard.includes("[object Object]"), qCard);
+  await page.click(".ask:not(.spent) button:has-text('Blue')");
+  const answerSent = sentToEngine.slice(sentBeforeAsk).find((c) => c.command === "answer");
+  ok("clicking an option sends its label as the answer", answerSent !== undefined && answerSent.answer === "Blue", JSON.stringify(answerSent));
+  await page.waitForSelector(".ask:not(.spent) h3:has-text('Allow this command?')", { timeout: 60_000 });
+  const aCard = await page.$eval(".ask:not(.spent)", (n) => n.textContent);
+  ok("the approval card shows the command itself", aCard.includes(`$ ${INSTALL_COMMAND}`), aCard);
+  ok("…and is not marked irreversible, which an install is not", !aCard.includes("may not be undoable"), aCard);
+  await page.click(".ask:not(.spent) button:has-text(\"Don't allow\")");
+  const approveSent = sentToEngine.slice(sentBeforeAsk).find((c) => c.command === "approve");
+  ok("“Don't allow” sends approved: false", approveSent !== undefined && approveSent.approved === false, JSON.stringify(approveSent));
+  await waitForLine(new RegExp(askReply("Blue", "declined").replace(/\./g, "\\.")), 60_000);
+  ok("the model was handed both answers", (await lineTexts()).some((l) => l.includes(askReply("Blue", "declined"))));
+  ok("no card is left waiting", (await page.$$(".ask:not(.spent)")).length === 0);
+  await waitIdle();
 } catch (err) {
   failures += 1;
   console.log(`✘ the run stopped: ${err && err.stack ? err.stack : err}`);

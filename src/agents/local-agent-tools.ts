@@ -13,9 +13,10 @@
  * Every tool below reaches the project through the service functions that
  * resolve to the user's folder on this driver (`runShellCommand`,
  * `readProjectFile`, `writeFilesToSandbox`, `deleteProjectFileFromSandbox`),
- * or touches no project at all. `ask_user` is deliberately absent until the
- * terminal can answer it (M3) — offered now, every question would wait out its
- * timeout and read as the user declining.
+ * or touches no project at all. `ask_user` is offered since 2026-12-25, when
+ * the terminal learned to answer it (`createApprover().onQuestionAsked`: a
+ * prompt on a terminal, nothing at once without one) and the window already
+ * could. Before that every question would have waited out ten minutes.
  *
  * Imports nothing, so the prompt test and the dispatcher read the same list.
  */
@@ -46,6 +47,8 @@ export const LOCAL_AGENT_TOOLS: ReadonlySet<string> = new Set([
   "process_output",
   "stop_process",
   "update_plan",
+  // Ask the person, and wait for the answer (terminal prompt or window card).
+  "ask_user",
   "research",
   "view_image",
   // Tools the model writes, tests and keeps for later (P3, 2026-12-22). Saved
@@ -99,6 +102,10 @@ export function locallyAllowed(name: string, env: NodeJS.ProcessEnv = process.en
  * `read_logs` — and every one of those is false in the user's folder.
  */
 export const LOCAL_TOOL_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  ask_user:
+    "Ask the user a question and WAIT for the answer, in their terminal or in the Lampcode window. Use it ONLY when the answer changes what you do and you cannot settle it from the code, the repository's own instructions or the request — two incompatible ways to read the task, or a choice that is theirs to make (which library, whether to change a public API). " +
+    "Never use it for permission (commands that need it ask by themselves), to confirm something you can check, or to report progress. Offer two to four concrete options when you can and mark the one you would pick as recommended. " +
+    "If there is no one to ask, or no answer comes, the result says so: then decide yourself and say in your summary which assumption you made.",
   load_skill:
     "Load the full text of a skill listed under \"Skills you can load\" in your task, or returned by list_skills: names starting library: are the user's installed skills, " +
     "names starting project: are this repository's own .agents/skills and .claude/skills. Pass `resource` to load one of a library skill's listed references. " +

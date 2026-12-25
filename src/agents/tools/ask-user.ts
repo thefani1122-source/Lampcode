@@ -40,13 +40,18 @@ export const askUserHandler: ToolHandler = async (args: Record<string, unknown>,
       return "Could not ask: no live session. Decide it yourself and say which assumption you made.";
     }
 
-    const timeout = new Promise<null>((resolve) =>
-      setTimeout(() => {
+    // Cleared once answered: left armed, a one-shot `lampcode build` that got
+    // its answer at once stayed open for the rest of the ten minutes — the
+    // same fault the approval deadline had (shell.ts).
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
         resolveAnswer(toolCallId, sessionId, "");
         resolve(null);
-      }, ANSWER_TIMEOUT_MS),
-    );
+      }, ANSWER_TIMEOUT_MS);
+    });
     const answer = await Promise.race([pending, timeout]);
+    if (timer !== undefined) clearTimeout(timer);
 
     if (answer === null || answer === "") {
       return (

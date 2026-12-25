@@ -101,7 +101,7 @@ for (const n of ["read_file", "edit_file", "write_files", "glob", "grep", "shell
 }
 // load_skill left this list on 2026-12-24: it is offered here now, with terminal wording,
 // reading the user's ~/.lampcode library and the repo's own skills (skill-library.test.ts).
-for (const n of ["look_at_page", "browser_interact", "deploy_app", "check_api", "checkpoint", "revert", "ask_user"]) {
+for (const n of ["look_at_page", "browser_interact", "deploy_app", "check_api", "checkpoint", "revert"]) {
   ok(`the agent is not offered ${n}, which assumes the web sandbox`, !LOCAL_AGENT_TOOLS.has(n));
 }
 ok("a refusal names the offered tools", /read_file/.test(notOfferedLocally("look_at_page")) && /look_at_page/.test(notOfferedLocally("look_at_page")));

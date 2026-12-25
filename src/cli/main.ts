@@ -291,11 +291,13 @@ async function terminalApprover(
 ): Promise<ReturnType<typeof import("./approvals.js").createApprover>> {
   const { approvalPolicy, createApprover } = await import("./approvals.js");
   const { resolveApproval } = await import("../agents/pending-approvals.js");
+  const { resolveAnswer } = await import("../agents/pending-answers.js");
   const interactive = process.stdin.isTTY === true;
   return createApprover({
     policy: approvalPolicy({ assumeYes: ctx.assumeYes, interactive }),
     interactive,
     resolve: resolveApproval,
+    answer: resolveAnswer,
     out: ctx.io.out,
     ask: async (question, signal) => {
       const { createInterface } = await import("node:readline/promises");
@@ -759,7 +761,12 @@ async function buildInner(
   const approver = await terminalApprover(ctx, null);
   const pieces = await installPieces(
     ctx,
-    new TerminalReporter({ write: ctx.io.out, color: ctx.color, onApprovalRequired: approver.onApprovalRequired }),
+    new TerminalReporter({
+      write: ctx.io.out,
+      color: ctx.color,
+      onApprovalRequired: approver.onApprovalRequired,
+      onQuestionAsked: approver.onQuestionAsked,
+    }),
   );
 
   try {
@@ -827,7 +834,12 @@ async function session(
   const approver = await terminalApprover(ctx, rl);
   const pieces = await installPieces(
     ctx,
-    new TerminalReporter({ write: ctx.io.out, color: ctx.color, onApprovalRequired: approver.onApprovalRequired }),
+    new TerminalReporter({
+      write: ctx.io.out,
+      color: ctx.color,
+      onApprovalRequired: approver.onApprovalRequired,
+      onQuestionAsked: approver.onQuestionAsked,
+    }),
   );
 
   try {

@@ -188,6 +188,9 @@ main {
 }
 
 .ask .clock { font-size: 11px; color: var(--dim); }
+.ask .warn { margin: 6px 0; color: var(--bad); font-weight: 600; }
+.ask .options { margin: 6px 0; padding-left: 18px; font-size: 12px; }
+.ask .options li { margin: 2px 0; }
 
 .ask .buttons {
   display: flex;

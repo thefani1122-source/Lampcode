@@ -87,6 +87,49 @@ export function readApprovalRequest(data: Record<string, unknown>): ApprovalRequ
   return { toolCallId, sessionId, timeoutMs, what, why, irreversible: data["tier"] === "strong-approval" };
 }
 
+/** A question the agent asked with `ask_user`, read off `build:question_asked`. */
+export interface QuestionRequest {
+  readonly toolCallId: string;
+  readonly sessionId: string;
+  readonly timeoutMs: number;
+  readonly question: string;
+  readonly options: ReadonlyArray<{ readonly label: string; readonly description: string; readonly recommended: boolean }>;
+}
+
+export function readQuestionRequest(data: Record<string, unknown>): QuestionRequest | null {
+  const toolCallId = typeof data["toolCallId"] === "string" ? data["toolCallId"] : "";
+  const sessionId = typeof data["sessionId"] === "string" ? data["sessionId"] : "";
+  const question = typeof data["question"] === "string" ? data["question"].trim() : "";
+  if (toolCallId === "" || sessionId === "" || question === "") return null;
+  const raw = Number(data["timeoutMs"]);
+  const timeoutMs = Number.isFinite(raw) && raw > 0 ? raw : 600_000;
+  const options = (Array.isArray(data["options"]) ? data["options"] : [])
+    .filter((o): o is Record<string, unknown> => typeof o === "object" && o !== null)
+    .map((o) => ({
+      label: typeof o["label"] === "string" ? o["label"].trim() : "",
+      description: typeof o["description"] === "string" ? o["description"].trim() : "",
+      recommended: o["recommended"] === true,
+    }))
+    .filter((o) => o.label !== "");
+  return { toolCallId, sessionId, timeoutMs, question, options };
+}
+
+/**
+ * What a typed reply means. A number naming an option is that option's label —
+ * the agent is handed the words, not a digit it would have to map back. Empty
+ * is NO answer, which `ask_user` tells the model to settle itself and say so;
+ * anything else is the person's own words.
+ */
+export function readAnswer(typed: string | null, req: QuestionRequest): string {
+  const t = (typed ?? "").trim();
+  if (t === "") return "";
+  if (/^\d+$/.test(t)) {
+    const n = Number(t);
+    if (n >= 1 && n <= req.options.length) return req.options[n - 1]!.label;
+  }
+  return t;
+}
+
 export interface ApproverDeps {
   readonly policy: ApprovalPolicy;
   /**
@@ -98,9 +141,12 @@ export interface ApproverDeps {
   readonly resolve: (toolCallId: string, sessionId: string, approved: boolean) => boolean | Promise<boolean>;
   readonly out: (line: string) => void;
   readonly now?: () => number;
-  /** Whether `ask` can reach a person. Only consulted for an irreversible
-   *  request under `--yes`; absent means no. */
+  /** Whether `ask` can reach a person. Consulted for an irreversible request
+   *  under `--yes`, and for every question; absent means no. */
   readonly interactive?: boolean;
+  /** `resolveAnswer`. False when nothing was waiting under that id any more.
+   *  Absent: questions are answered with nothing, at once. */
+  readonly answer?: (toolCallId: string, sessionId: string, text: string) => boolean | Promise<boolean>;
 }
 
 /**
@@ -109,6 +155,9 @@ export interface ApproverDeps {
  */
 export function createApprover(deps: ApproverDeps): {
   readonly onApprovalRequired: (data: Record<string, unknown>) => void;
+  /** `build:question_asked`, answered in the SAME queue as approvals, so two
+   *  prompts never share the terminal. */
+  readonly onQuestionAsked: (data: Record<string, unknown>) => void;
   /** Settles when every queued request has been answered. For tests and shutdown. */
   readonly idle: () => Promise<void>;
 } {
@@ -180,7 +229,67 @@ export function createApprover(deps: ApproverDeps): {
     await settle(req, approved, approved ? `  ✓ allowed: ${req.what}` : `  ✗ declined, so the agent did not ${req.what}.`);
   };
 
+  const giveAnswer = async (req: QuestionRequest, text: string, said: string): Promise<void> => {
+    let taken = false;
+    try {
+      taken = deps.answer ? await deps.answer(req.toolCallId, req.sessionId, text) : false;
+    } catch {
+      taken = false;
+    }
+    deps.out(taken ? said : "  ✗ too late: that question had already expired, so the agent decided for itself.");
+  };
+
+  const handleQuestion = async (req: QuestionRequest, deadline: number): Promise<void> => {
+    // `--yes` allows COMMANDS; it is not an answer to a question, so a
+    // terminal that can ask still asks. With no terminal the answer is
+    // "nothing" at once rather than ten minutes of waiting, and ask_user
+    // tells the model to decide and say which assumption it made.
+    if (!deps.interactive) {
+      await giveAnswer(req, "", "  · no terminal to ask, so the agent will decide this itself and say what it assumed.");
+      return;
+    }
+    const left = deadline - now();
+    if (left <= 0) {
+      await giveAnswer(req, "", "  · no answer in time, so the agent will decide this itself.");
+      return;
+    }
+    const lines = req.options.map(
+      (o, i) => `    ${i + 1}. ${o.label}${o.recommended ? " (recommended)" : ""}${o.description !== "" ? ` — ${o.description}` : ""}`,
+    );
+    for (const l of lines) deps.out(l);
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), left);
+    let typed: string | null = null;
+    try {
+      typed = await deps.ask(
+        req.options.length > 0
+          ? `  Your answer (a number, or type your own; Enter to let it decide): `
+          : `  Your answer (Enter to let it decide): `,
+        ac.signal,
+      );
+    } catch {
+      typed = null;
+    } finally {
+      clearTimeout(timer);
+    }
+    const text = readAnswer(typed, req);
+    await giveAnswer(
+      req,
+      text,
+      text === "" ? "  · no answer, so the agent will decide this itself and say what it assumed." : `  ✓ answered: ${text}`,
+    );
+  };
+
   return {
+    onQuestionAsked: (data) => {
+      const req = readQuestionRequest(data);
+      if (req === null) {
+        deps.out("  ✗ the agent asked something that cannot be answered (it named no question), so nothing was sent back.");
+        return;
+      }
+      const deadline = now() + req.timeoutMs;
+      chain = chain.then(() => handleQuestion(req, deadline)).catch(() => {});
+    },
     onApprovalRequired: (data) => {
       const req = readApprovalRequest(data);
       if (req === null) {

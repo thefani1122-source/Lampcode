@@ -260,37 +260,83 @@
     }
   }
 
+  /**
+   * An approval the engine is holding a tool call for. Three things decide
+   * what the card says, all read from the request itself and none guessed:
+   * a shell command is shown AS the question; a tool on a connector names the
+   * tool and the server; and `tier: "strong-approval"` — a delete, a
+   * rollback, a merge — says plainly that it may not be undoable, because
+   * that is the one fact a person must not miss before clicking.
+   */
   function askApproval(data) {
+    var input = data.toolInput;
+    var command = input && typeof input === "object" && typeof input.command === "string" ? input.command : "";
+    var server = typeof data.serverSlug === "string" && data.serverSlug !== "sandbox" ? data.serverSlug : "";
+    var tool = typeof data.toolName === "string" ? data.toolName : "";
+    var irreversible = data.tier === "strong-approval";
+
+    var title = command !== "" ? "Allow this command?" : "Allow " + (tool || "this tool") + (server ? " on " + server : "") + "?";
     var what = [
-      data.toolName ? "tool: " + data.toolName : null,
-      data.serverSlug ? "server: " + data.serverSlug : null,
+      command !== "" ? "$ " + command : null,
       data.tierNote ? String(data.tierNote) : null,
-      data.toolInput !== undefined ? "input:\n" + describe(data.toolInput) : null,
+      command === "" && input !== undefined ? "input:\n" + describe(input) : null,
     ].filter(Boolean).join("\n");
 
-    var card = newAsk("Approve this write?", what || "(the engine sent no detail)", data.timeoutMs);
+    var card = newAsk(title, what || "(the engine sent no detail)", data.timeoutMs);
+    if (irreversible) {
+      var warn = document.createElement("p");
+      warn.className = "warn";
+      warn.textContent = "This may not be undoable — Undo last turn cannot bring it back.";
+      card.node.insertBefore(warn, card.clock);
+    }
     var base = { toolCallId: data.toolCallId, sessionId: data.sessionId };
 
-    button(card, "Approve", "primary", function () {
-      void answerWith(card, { command: "approve", toolCallId: base.toolCallId, sessionId: base.sessionId, approved: true }, "you approved it.");
+    button(card, "Allow", irreversible ? "deny" : "primary", function () {
+      void answerWith(card, { command: "approve", toolCallId: base.toolCallId, sessionId: base.sessionId, approved: true }, "you allowed it.");
     });
-    button(card, "Deny", "deny", function () {
-      void answerWith(card, { command: "approve", toolCallId: base.toolCallId, sessionId: base.sessionId, approved: false }, "you denied it.");
+    button(card, "Don't allow", null, function () {
+      void answerWith(card, { command: "approve", toolCallId: base.toolCallId, sessionId: base.sessionId, approved: false }, "you did not allow it.");
     });
     return card;
   }
 
+  /**
+   * `ask_user`'s options are OBJECTS — `{label, description, recommended}` —
+   * and the answer the agent is handed is the label. (Until 2026-12-25 this
+   * card did `String(option)`, so every button read "[object Object]" and
+   * sent exactly that back as the person's answer.) A plain string option is
+   * still accepted, because an older engine may send one.
+   */
+  function optionOf(raw) {
+    if (typeof raw === "string") return raw.trim() === "" ? null : { label: raw.trim(), description: "", recommended: false };
+    if (!raw || typeof raw !== "object" || typeof raw.label !== "string" || raw.label.trim() === "") return null;
+    return {
+      label: raw.label.trim(),
+      description: typeof raw.description === "string" ? raw.description.trim() : "",
+      recommended: raw.recommended === true,
+    };
+  }
+
   function askQuestion(data) {
-    var card = newAsk("The build has a question", String(data.question || "(no question text)"), data.timeoutMs);
+    var card = newAsk("Lampcode has a question", String(data.question || "(no question text)"), data.timeoutMs);
     var base = { toolCallId: data.toolCallId, sessionId: data.sessionId };
 
-    var options = Array.isArray(data.options) ? data.options : [];
-    for (var i = 0; i < options.length; i++) {
-      (function (option) {
-        button(card, String(option), null, function () {
-          void answerWith(card, { command: "answer", toolCallId: base.toolCallId, sessionId: base.sessionId, answer: String(option) }, "you answered: " + String(option));
+    var options = (Array.isArray(data.options) ? data.options : []).map(optionOf).filter(Boolean);
+    if (options.length > 0) {
+      var list = document.createElement("ul");
+      list.className = "options";
+      card.node.insertBefore(list, card.clock);
+      options.forEach(function (option) {
+        var item = document.createElement("li");
+        var name = document.createElement("strong");
+        name.textContent = option.label + (option.recommended ? " (recommended)" : "");
+        item.appendChild(name);
+        if (option.description !== "") item.appendChild(document.createTextNode(" — " + option.description));
+        list.appendChild(item);
+        button(card, option.label, option.recommended ? "primary" : null, function () {
+          void answerWith(card, { command: "answer", toolCallId: base.toolCallId, sessionId: base.sessionId, answer: option.label }, "you answered: " + option.label);
         });
-      })(options[i]);
+      });
     }
 
     var input = document.createElement("textarea");
@@ -299,13 +345,19 @@
     card.node.appendChild(input);
     card.input = input;
 
-    button(card, "Send answer", "primary", function () {
+    button(card, "Send answer", options.length > 0 ? null : "primary", function () {
       var text = input.value.trim();
       if (text === "") {
         card.clock.textContent = "write an answer first, or pick one of the options.";
         return;
       }
       void answerWith(card, { command: "answer", toolCallId: base.toolCallId, sessionId: base.sessionId, answer: text }, "you answered: " + text);
+    });
+    // Letting it decide is an answer the agent is built for (ask_user tells it
+    // to choose and say what it assumed), and it beats leaving the build parked
+    // for ten minutes.
+    button(card, "Let it decide", null, function () {
+      void answerWith(card, { command: "answer", toolCallId: base.toolCallId, sessionId: base.sessionId, answer: "" }, "you let it decide.");
     });
     return card;
   }

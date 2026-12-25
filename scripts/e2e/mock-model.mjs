@@ -19,6 +19,16 @@ export const BUILD_REPLY = "I wrote app/page.tsx with a counter. Done.";
 export const QUERY_REPLY = "Last time I built a counter page.";
 export const INSTALL_REPLY = "I could not install left-pad, so I left it out.";
 export const INSTALL_COMMAND = "npm install left-pad";
+// 2026-12-25: a turn that asks the person a question with ask_user, then runs
+// a command that needs approval, then says what came back from both — so the
+// window's cards and the terminal's prompts are driven by a real turn.
+export const ASK_PROMPT = "ASK-FIRST: add a theme";
+export const ASK_QUESTION = "Which colour should the theme use?";
+export const ASK_OPTIONS = [
+  { label: "Blue", description: "calm, the usual choice", recommended: true },
+  { label: "Green", description: "brighter" },
+];
+export const askReply = (answer, installed) => `Answer: ${answer}. Install: ${installed}.`;
 
 // Phase 2, M4: a turn whose first change fails the project's own check, so
 // Lampcode hands the failure back, and whose second change makes it pass.
@@ -228,6 +238,34 @@ function reply(j, requests) {
       };
     }
     return { content: CHECKED_REPLY };
+  }
+  if (toolNames.length > 0 && firstUser.includes(`USER MESSAGE:\n${ASK_PROMPT}`)) {
+    if (!toolNames.includes("ask_user")) return { content: askReply("ask_user was not offered", "not tried") };
+    const results = msgs.filter((m) => m.role === "tool").map(text);
+    if (results.length === 0) {
+      return {
+        tool_calls: [{
+          index: 0, id: "call_ask", type: "function",
+          function: { name: "ask_user", arguments: JSON.stringify({ question: ASK_QUESTION, options: ASK_OPTIONS }) },
+        }],
+        finish: "tool_calls",
+      };
+    }
+    if (results.length === 1) {
+      return {
+        tool_calls: [{
+          index: 0, id: "call_ask_install", type: "function",
+          function: { name: "shell", arguments: JSON.stringify({ command: INSTALL_COMMAND }) },
+        }],
+        finish: "tool_calls",
+      };
+    }
+    const answered = /The person answered: (.+)/.exec(results[0]);
+    const answer = answered ? answered[1].trim() : "none";
+    // A shell run that was not allowed says so; one that ran carries npm's
+    // own output or its failure, which is not "declined".
+    const installed = /declined|denied|not approved|not allowed|did not approve/i.test(results[1]) ? "declined" : "ran";
+    return { content: askReply(answer, installed) };
   }
   // Checked before QUESTION: a later turn carries the earlier prompts in its
   // history, so "QUESTION" is in the body of every turn after the second.
