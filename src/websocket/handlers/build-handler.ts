@@ -5,7 +5,7 @@ import { logger } from "../../server/logger.js";
 import { eventBuffer } from "../event-buffer.js";
 import { db } from "../../db/client.js";
 import { buildSessions } from "../../db/schema.js";
-import { pauseSandbox, ensurePreviewForProject, restorePreviewForProject } from "../../preview/e2b-service.js";
+import { pauseSandbox, ensurePreviewForProject, restorePreviewForProject, resumesPreviewOnOpen } from "../../preview/e2b-service.js";
 import { downloadProjectFiles } from "../../storage/project-files.js";
 import { loadMessages } from "../message-recorder.js";
 
@@ -313,6 +313,10 @@ export function registerBuildHandlers(nsp: BuildNamespace): void {
       // The colon-namespaced preview events live outside the typed build event
       // map, so emit them through a loose-typed handle.
       const emitRaw = socket.emit.bind(socket) as (event: string, data: unknown) => boolean;
+      // A project on the person's own machine has no template preview to
+      // bring back, and saying "the preview could not be restored" on every
+      // open would be a failure report about something that never existed.
+      if (!resumesPreviewOnOpen()) return;
       void ensurePreviewForProject(projectId, (line) =>
         emitRaw("build:preview_log", { sessionId, line }),
       )

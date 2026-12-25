@@ -244,7 +244,52 @@ async function main(): Promise<void> {
   }
 }
 
+// ── S2: the web UI served by the engine (2026-12-25) ─────────────────────────
+async function uiCases(): Promise<void> {
+  const { servesUiPage, uiEntryFile } = await import("../src/cli/serve.js");
+  ok("the app's own routes get its page", servesUiPage("/") && servesUiPage("/workspace/local-1") && servesUiPage("/billing"));
+  ok("the API, the socket and /health never get the page — an unmounted route stays a 404, not HTML with a 200",
+    !servesUiPage("/api") && !servesUiPage("/api/users/me/billing") && !servesUiPage("/socket.io/") &&
+    !servesUiPage("/socket.io") && !servesUiPage("/health"));
+  ok("a path that merely starts with the letters is still the app's", servesUiPage("/apiary") && servesUiPage("/healthy"));
+  {
+    const dir = mkdtempSync(join(tmpdir(), "lampcode-ui-"));
+    let threw = "";
+    try { uiEntryFile(dir, existsSync); } catch (err) { threw = (err as Error).message; }
+    ok("a --ui folder with no page is a refusal naming it, not a blank window", threw.includes(dir) && threw.includes("_shell.html"));
+    writeFileSync(join(dir, "_shell.html"), "<html></html>");
+    ok("the desktop build's SPA shell is found", uiEntryFile(dir, existsSync) === "_shell.html");
+    writeFileSync(join(dir, "index.html"), "<html></html>");
+    ok("a Vite index.html wins when both are there", uiEntryFile(dir, existsSync) === "index.html");
+    rmSync(dir, { recursive: true, force: true });
+  }
+  {
+    const src = stripComments(read("src/cli/serve.ts"));
+    const mount = src.indexOf("await mountUi(app, ctx.uiDir)");
+    const listen = src.indexOf("listen({ fetch: app.fetch");
+    ok("the UI is mounted (and awaited) before the engine listens",
+      mount > -1 && listen > -1 && mount < listen, `mount=${mount} listen=${listen}`);
+    ok("the page fallback asks servesUiPage first", /if \(!servesUiPage\(c\.req\.path\)\) return next\(\);/.test(src));
+  }
+  {
+    // e2b-service hangs on import (bite 9), so its half is read as text.
+    const svc = stripComments(read("src/preview/e2b-service.ts"));
+    ok("a project is brought back on open only by a driver that has template previews",
+      /export function resumesPreviewOnOpen\(\): boolean \{\s*return sandboxDriver\(\)\.usesTemplates;/.test(svc));
+    ok("…and both resume paths refuse without it",
+      (svc.match(/if \(!sandboxCanStart\(\) \|\| !resumesPreviewOnOpen\(\)\) return null;/g) ?? []).length === 2);
+    const handler = stripComments(read("src/websocket/handlers/build-handler.ts"));
+    const guard = handler.indexOf("if (!resumesPreviewOnOpen()) return;");
+    const ensure = handler.indexOf("void ensurePreviewForProject(");
+    ok("opening a project on this machine starts no preview and reports no failed one",
+      guard > -1 && ensure > -1 && guard < ensure, `guard=${guard} ensure=${ensure}`);
+    const local = stripComments(read("src/preview/local-driver.ts"));
+    ok("the local driver has no templates, so that guard applies to it", /usesTemplates:\s*false/.test(local) || /usesTemplates: false/.test(local));
+  }
+}
+
 main()
+  .then(uiCases)
   .catch((err) => {
     failures += 1;
     console.error("serve test crashed:", err);

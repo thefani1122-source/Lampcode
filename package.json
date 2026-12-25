@@ -31,6 +31,7 @@
     "e2e:cli": "node scripts/e2e/cli-e2e.mjs",
     "e2e:desktop-page": "node scripts/e2e/desktop-page.mjs",
     "e2e:serve": "node scripts/e2e/serve-e2e.mjs",
+    "e2e:serve-ui": "node scripts/e2e/serve-ui-e2e.mjs",
     "e2e:web": "tsx scripts/e2e/web-build-e2e.ts"
   },
   "repository": {

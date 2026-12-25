@@ -33,7 +33,7 @@
  * about one folder.
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import type { MiddlewareHandler } from "hono";
 import type { BuildReporter } from "../websocket/build-reporter.js";
 
@@ -185,7 +185,9 @@ export async function serve(ctx: ServeContext, deps: ServeDeps): Promise<number>
       omit: new Set(["webhooks", "admin", "billing"]),
     });
     app.route("/api/local", localRouter(ctx.projectDir, identity.projectId));
-    if (ctx.uiDir !== null) mountUi(app, ctx.uiDir);
+    // Mounted BEFORE listening: a window that opens the moment the ready line
+    // appears must not race a mount still in flight.
+    if (ctx.uiDir !== null) await mountUi(app, ctx.uiDir);
 
     const { serve: listen } = await import("@hono/node-server");
     const httpServer = await new Promise<import("@hono/node-server").ServerType>((resolve, reject) => {
@@ -269,10 +271,49 @@ async function ensureProject(
     .where(and(eq(buildSessions.projectId, identity.projectId), eq(buildSessions.status, "running")));
 }
 
-/** Serves the built web UI, with the SPA's own routes falling back to index.html. */
-function mountUi(app: import("hono").Hono, uiDir: string): void {
-  void import("@hono/node-server/serve-static").then(({ serveStatic }) => {
-    app.use("/*", serveStatic({ root: uiDir }));
-    app.get("*", serveStatic({ root: uiDir, path: "index.html" }));
+/**
+ * Whether a path may be answered with the web UI's files or its page. The
+ * API, the socket and the health check never are: an unmounted route such as
+ * `/api/users/me/billing` must stay a 404 the app can read, not become the
+ * app's own HTML with a 200 — which `fetch` would hand back as a "success".
+ */
+export function servesUiPage(pathname: string): boolean {
+  return !(
+    pathname === "/api" ||
+    pathname.startsWith("/api/") ||
+    pathname === "/socket.io" ||
+    pathname.startsWith("/socket.io/") ||
+    pathname === "/health"
+  );
+}
+
+/**
+ * The page a built UI serves for every route the router owns. A Vite SPA
+ * writes `index.html`; the web app's desktop build (TanStack Start in SPA
+ * mode) writes `_shell.html`. A directory with neither is not a built UI, and
+ * starting anyway would serve a blank window, so it is a refusal naming it.
+ */
+export function uiEntryFile(uiDir: string, exists: (p: string) => boolean): string {
+  for (const name of ["index.html", "_shell.html"]) if (exists(join(uiDir, name))) return name;
+  throw new Error(
+    `--ui ${uiDir} is not a built web UI: it holds neither index.html nor _shell.html. ` +
+      "Build it with `VITE_LAMPCODE_SURFACE=desktop npx vite build --config vite.desktop.config.ts` " +
+      "in vibe-coder-suite and pass its dist/client.",
+  );
+}
+
+/** Serves the built web UI, with the SPA's own routes falling back to its page. */
+async function mountUi(app: import("hono").Hono, uiDir: string): Promise<void> {
+  const { existsSync } = await import("node:fs");
+  const entry = uiEntryFile(uiDir, existsSync);
+  const { serveStatic } = await import("@hono/node-server/serve-static");
+  const files = serveStatic({ root: uiDir });
+  const page = serveStatic({ root: uiDir, path: entry });
+  app.use("/*", async (c, next) => (servesUiPage(c.req.path) ? files(c, next) : next()));
+  app.get("*", async (c, next) => {
+    if (!servesUiPage(c.req.path)) return next();
+    // The page names hashed assets; a stale copy would load a build that is gone.
+    c.header("Cache-Control", "no-store");
+    return page(c, next);
   });
 }

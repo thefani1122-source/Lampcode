@@ -226,6 +226,20 @@ export function sandboxCanStart(): boolean {
 }
 
 /**
+ * Whether opening a project should bring its preview back. The preview that
+ * gets resumed is a TEMPLATE sandbox built from the project's stored files —
+ * which a driver with no templates does not have: on the person's machine the
+ * project IS their folder, nothing was uploaded to restore from, and starting
+ * a template dev server there would write into it. Found 2026-12-25 when the
+ * web UI first ran against `lampcode serve`: every open tried to read stored
+ * files from Supabase and told the window "the saved project files could not
+ * be read".
+ */
+export function resumesPreviewOnOpen(): boolean {
+  return sandboxDriver().usesTemplates;
+}
+
+/**
  * The template id to hand `create()`. E2B validates it fail-closed through
  * `selectTemplate`, exactly as before. A driver with no templates gets a label
  * instead: its `create()` ignores the argument, and refusing a build because an
@@ -3867,7 +3881,7 @@ export async function restorePreviewForProject(
   sessionId: string,
   onLog?: PreviewLogCallback,
 ): Promise<string | null> {
-  if (!sandboxCanStart()) return null;
+  if (!sandboxCanStart() || !resumesPreviewOnOpen()) return null;
 
   // A sandbox that is still alive or still resumable beats rebuilding one.
   const existing = await ensurePreviewForProject(projectId, onLog);
@@ -3960,7 +3974,7 @@ export async function ensurePreviewForProject(
   projectId: string,
   onLog?: PreviewLogCallback,
 ): Promise<string | null> {
-  if (!sandboxCanStart()) return null;
+  if (!sandboxCanStart() || !resumesPreviewOnOpen()) return null;
 
   const log = (line: string): void => {
     onLog?.(line);
