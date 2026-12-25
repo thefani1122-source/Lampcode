@@ -174,5 +174,51 @@ near(
   1.0,
 );
 
+
+// ── Declared prices (2026-12-25) ─────────────────────────────────────────────
+// A person on their own key can name any model; an unlisted one is billed at a
+// $1/$4 guess and the spending ceiling is enforced against the guess. The
+// person can declare the price, and every surface says which was used.
+{
+  const mp = await import("../src/agents/model-pricing.js");
+  const yes = (name: string, cond: boolean, detail = ""): void => {
+    if (cond) console.log(`✔ ${name}`);
+    else { failures += 1; console.log(`✘ ${name}${detail ? `\n    ${detail}` : ""}`); }
+  };
+  const env = (extra: Record<string, string>) => ({ LLM_MODEL_NAME: "their-model", ...extra });
+
+  const guess = mp.resolvePricing("their-model", env({}));
+  yes("an unlisted, undeclared model is a GUESS, at the default", guess.source === "guess" && guess.pricing.outputPerM === 4);
+  const declared = mp.resolvePricing("Their-Model", env({ LLM_PRICE_INPUT_PER_M: "15", LLM_PRICE_OUTPUT_PER_M: "75" }));
+  yes("a declared price is used for the configured model, whatever its casing",
+    declared.source === "declared" && declared.pricing.inputPerM === 15 && declared.pricing.outputPerM === 75, JSON.stringify(declared));
+  yes("…and wins over the table, since a renamed Azure deployment takes another model's row",
+    mp.resolvePricing("gpt-6-sol", { LLM_MODEL_NAME: "gpt-6-sol", LLM_PRICE_INPUT_PER_M: "9", LLM_PRICE_OUTPUT_PER_M: "9" }).source === "declared");
+  yes("a declaration says nothing about ANOTHER model (the small one keeps its own row or none)",
+    mp.resolvePricing("gpt-6-luna", env({ LLM_PRICE_INPUT_PER_M: "15", LLM_PRICE_OUTPUT_PER_M: "75" })).source === "table");
+  for (const bad of ["three", "3.0 dollars", "-1", "Infinity", "NaN"]) {
+    const r = mp.resolvePricing("their-model", env({ LLM_PRICE_INPUT_PER_M: bad, LLM_PRICE_OUTPUT_PER_M: "1" }));
+    yes(`"${bad}" is refused, named, and never becomes a price`, r.source === "guess" && /LLM_PRICE_INPUT_PER_M/.test(r.problem ?? "") && Number.isFinite(r.pricing.inputPerM), JSON.stringify(r));
+  }
+  const half = mp.resolvePricing("their-model", env({ LLM_PRICE_INPUT_PER_M: "2" }));
+  yes("an input price alone is not a declaration, and says so", half.source === "guess" && /BOTH/.test(half.problem ?? ""));
+  yes("zero is a real price (a model on the person's own machine)",
+    mp.resolvePricing("their-model", env({ LLM_PRICE_INPUT_PER_M: "0", LLM_PRICE_OUTPUT_PER_M: "0" })).source === "declared");
+
+  // The bill follows the declaration — through the tracker, not a copy of it.
+  const before = { ...process.env };
+  Object.assign(process.env, { LLM_MODEL_NAME: "their-model", LLM_PRICE_INPUT_PER_M: "15", LLM_PRICE_OUTPUT_PER_M: "75" });
+  try {
+    near("the tracker bills a declared model at the declared rate", t.computeUsage("their-model", 1_000_000, 1_000_000).costUsd, 90);
+  } finally {
+    for (const k of ["LLM_MODEL_NAME", "LLM_PRICE_INPUT_PER_M", "LLM_PRICE_OUTPUT_PER_M"]) {
+      if (before[k] === undefined) delete process.env[k]; else process.env[k] = before[k];
+    }
+  }
+  yes("the doctor line says GUESSED for an unknown model and names the remedy",
+    /GUESSED/.test(mp.describePricing("their-model", env({}))) && /LLM_PRICE_INPUT_PER_M/.test(mp.describePricing("their-model", env({}))));
+  yes("…and says where a listed price came from", /price list/.test(mp.describePricing("gpt-6-sol", { LLM_MODEL_NAME: "gpt-6-sol" })));
+}
+
 console.log(failures === 0 ? "\nall cases passed" : `\n${failures} case(s) failed`);
 process.exit(failures === 0 ? 0 : 1);

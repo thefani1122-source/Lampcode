@@ -35,6 +35,7 @@ import { describeConfig, loadCliConfig, type LoadedConfig } from "./config.js";
 import { installInterruptHandler } from "./interrupt.js";
 import { describeIdentity, localIdentity, type LocalIdentity } from "./identity.js";
 import { buildPreflight, describePreflight, PREFLIGHT_VARS } from "./preflight.js";
+import { describePricing, resolvePricing } from "../agents/model-pricing.js";
 import { createLocalBuildStore, localStoreLimitations } from "./local-build-store.js";
 import { withRecording } from "./recording-reporter.js";
 import { TerminalReporter } from "./terminal-reporter.js";
@@ -368,6 +369,8 @@ async function doctor(ctx: CommandContext): Promise<number> {
   io.out("");
   if (pre.ok) {
     io.out(`Model configuration looks complete for provider mode "${pre.providerMode}".`);
+    const model = process.env["LLM_MODEL_NAME"];
+    if (pre.providerMode !== "anthropic" && model) io.out(describePricing(model));
   } else {
     for (const line of describePreflight(pre)) io.out(line);
   }
@@ -409,6 +412,10 @@ async function readyToBuild(ctx: CommandContext): Promise<number | null> {
     for (const line of describePreflight(pre)) io.err(line);
     return 1;
   }
+  // Said once, before any money: a limit computed at a guessed price is not
+  // the limit the person thinks it is. Not a refusal — their key, their call.
+  const model = process.env["LLM_MODEL_NAME"];
+  if (pre.providerMode !== "anthropic" && model && resolvePricing(model).source === "guess") io.err(describePricing(model));
 
   return null;
 }
