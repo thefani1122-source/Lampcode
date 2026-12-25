@@ -15,6 +15,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+const { isolateHome } = await import("./support/temp-records.js");
+isolateHome();
 const uw = await import("../src/agents/unfinished-work.js");
 const mem = await import("../src/agents/project-memory.js");
 const journal = await import("../src/preview/turn-journal.js");
@@ -99,16 +101,17 @@ const end = (o: Partial<Parameters<typeof uw.decideUnfinished>[0]>) => ({
   await uw.applyUnfinished(dir, d);
   const r = await uw.readUnfinished(dir);
   ok("a saved record reads back whole", r.state === "ok" && r.work.plan.length === 2 && r.work.request === "build a tower defence game");
-  ok("it lives under .lampcode, which git ignores", existsSync(join(dir, ".lampcode", ".gitignore")));
+  ok("it lives OUTSIDE the folder, in ~/.lampcode/projects — nothing is written into the person's folder",
+    !existsSync(join(dir, ".lampcode")) && uw.unfinishedFile(dir).startsWith(join(process.env["HOME"]!, ".lampcode", "projects")) && existsSync(uw.unfinishedFile(dir)));
   await uw.applyUnfinished(dir, { action: "keep" });
   ok("keep writes nothing", (await uw.readUnfinished(dir)).state === "ok");
   await uw.applyUnfinished(dir, { action: "clear" });
   ok("clear removes it", (await uw.readUnfinished(dir)).state === "absent");
 
-  writeFileSync(join(dir, uw.UNFINISHED_PATH), "{ not json");
+  writeFileSync(uw.unfinishedFile(dir), "{ not json");
   const bad = await uw.readUnfinished(dir);
   ok("a damaged file reads as damaged, not absent", bad.state === "damaged");
-  writeFileSync(join(dir, uw.UNFINISHED_PATH), JSON.stringify({ version: 1, work: { turnId: "x" } }));
+  writeFileSync(uw.unfinishedFile(dir), JSON.stringify({ version: 1, work: { turnId: "x" } }));
   ok("a record of the wrong shape is damaged too", (await uw.readUnfinished(dir)).state === "damaged");
   ok("/memory reports a damaged record rather than hiding it",
     (await mem.memoryLines(dir)).some((l) => /could not be read/.test(l)));
@@ -211,10 +214,10 @@ const end = (o: Partial<Parameters<typeof uw.decideUnfinished>[0]>) => ({
   ok("/forget drops it", (await uw.readUnfinished(dir2)).state === "absent" && forgot.some((l) => /unfinished work/.test(l)));
 
   const dir3 = await fresh();
-  mkdirSync(join(dir3, ".lampcode", "memory"), { recursive: true });
-  writeFileSync(join(dir3, uw.UNFINISHED_PATH), "garbage");
+  mkdirSync(join(uw.unfinishedFile(dir3), ".."), { recursive: true });
+  writeFileSync(uw.unfinishedFile(dir3), "garbage");
   await mem.forgetLines(dir3);
-  ok("/forget deletes a damaged record too — it is the remedy the warning names", !existsSync(join(dir3, uw.UNFINISHED_PATH)));
+  ok("/forget deletes a damaged record too — it is the remedy the warning names", !existsSync(uw.unfinishedFile(dir3)));
 }
 
 for (const d of dirs) await rm(d, { recursive: true, force: true });

@@ -25,7 +25,7 @@ export const listUserSkillsHandler: ToolHandler = async (
     ]);
     return [
       listed,
-      ...(personal.length > 0 ? ["", "Personal skills (~/.agents/skills, ~/.claude/skills):",
+      ...(personal.length > 0 ? ["", "Personal skills (~/.lampcode/skills, ~/.agents/skills):",
         ...personal.map((s) => "- " + s.id + " — " + JSON.stringify(s.description))] : []),
       "", "Shipped with Lampcode for this machine:",
       ...BUNDLED_SKILLS.map((s) => "- " + BUNDLED_SKILL_PREFIX + s.name + " — " + JSON.stringify(s.description)),

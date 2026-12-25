@@ -53,8 +53,8 @@ const root = await mkdtemp(join(tmpdir(), "lampcode-skilllib-"));
 const home = join(root, "home");
 const project = join(root, "project");
 mkdirSync(home, { recursive: true });
-mkdirSync(join(project, ".claude", "skills", "house-style"), { recursive: true });
-writeFileSync(join(project, ".claude", "skills", "house-style", "SKILL.md"),
+mkdirSync(join(project, ".lampcode", "skills", "house-style"), { recursive: true });
+writeFileSync(join(project, ".lampcode", "skills", "house-style", "SKILL.md"),
   "---\nname: house-style\ndescription: How this repo names its modules\n---\nModules are kebab-case.\n");
 
 process.env.HOME = home;
@@ -291,7 +291,7 @@ try {
   const index = await localSkillIndex(project, "user-1");
   ok("the local index lists the library skill by identifier", index.text.includes(`library:${id} (three-scenes)`));
   ok("the local index lists a plugin skill with how to load it", /plugin skill "canvas" from game-kit \[plugin_id: [0-9a-f-]{36}; kind: skill; capability_id: /.test(index.text));
-  ok("the local index lists the repo's own .claude/skills", index.text.includes("project:house-style") && index.text.includes("How this repo names its modules"));
+  ok("the local index lists the repo's own .lampcode/skills", index.text.includes("project:house-style") && index.text.includes("How this repo names its modules"));
   ok("the index carries descriptions, never bodies", !index.text.includes("Create a renderer") && !index.text.includes("Modules are kebab-case"));
   ok("another user's library is not in their index", !(await localSkillIndex(project, "user-2")).text.includes("three-scenes"));
   {
@@ -418,13 +418,19 @@ try {
     ok("shipped skill names are valid identifiers and unique",
       ls.BUNDLED_SKILLS.every((x) => /^[a-z0-9-]+$/.test(x.name)) && new Set(ls.BUNDLED_SKILLS.map((x) => x.name)).size === ls.BUNDLED_SKILLS.length);
 
-    // The person's own skills: ~/.claude/skills and ~/.agents/skills.
-    mkdirSync(join(home, ".claude", "skills", "my-voice"), { recursive: true });
-    writeFileSync(join(home, ".claude", "skills", "my-voice", "SKILL.md"), "---\nname: my-voice\ndescription: How I like commit messages\n---\nImperative mood, no emoji.\n");
+    // The person's own skills: ~/.lampcode/skills — beside the library's
+    // <uuid>.json records, which this proves neither reader confuses — and
+    // ~/.agents/skills. ~/.claude/skills is Claude Code's and is not read.
+    mkdirSync(join(home, ".claude", "skills", "claude-voice"), { recursive: true });
+    writeFileSync(join(home, ".claude", "skills", "claude-voice", "SKILL.md"), "---\nname: claude-voice\ndescription: Written for Claude Code\n---\nClaude only.\n");
+    mkdirSync(join(home, ".lampcode", "skills", "my-voice"), { recursive: true });
+    writeFileSync(join(home, ".lampcode", "skills", "my-voice", "SKILL.md"), "---\nname: my-voice\ndescription: How I like commit messages\n---\nImperative mood, no emoji.\n");
     mkdirSync(join(home, ".agents", "skills", "no-desc"), { recursive: true });
     writeFileSync(join(home, ".agents", "skills", "no-desc", "SKILL.md"), "no frontmatter at all\n");
     const personal = await loadSkillHandler({ name: "personal:my-voice" }, ctx());
     ok("a personal skill loads, served as untrusted data", personal.includes("PERSONAL-DEFINED SKILL: my-voice") && personal.includes("Imperative mood"), personal);
+    ok("~/.claude/skills is not read: a skill written for Claude Code is not one written for Lampcode",
+      /unavailable/.test(await loadSkillHandler({ name: "personal:claude-voice" }, ctx())));
     ok("a personal skill without a description is not a skill", /unavailable/.test(await loadSkillHandler({ name: "personal:no-desc" }, ctx())));
     ok("a personal handle cannot name a path", /unavailable/.test(await loadSkillHandler({ name: "personal:../../etc" }, ctx())));
 

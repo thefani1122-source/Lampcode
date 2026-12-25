@@ -57,7 +57,7 @@ export const SESSION_HELP = `In a session:
   /undo             reverse the last turn's file changes; refused if you have
                     edited those files since. /undo force restores them anyway.
   /memory           what every turn is told about this folder: its instruction
-                    files (LAMPCODE.md, AGENTS.md, CLAUDE.md) and the findings
+                    files (LAMPCODE.md, ~/.lampcode/LAMPCODE.md, AGENTS.md) and the findings
                     kept from earlier turns
   /forget           delete the kept findings (instruction files are untouched)
   /mcp              the MCP servers this session uses, and why any is not

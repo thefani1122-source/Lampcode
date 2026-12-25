@@ -89,6 +89,7 @@ import {
   type UnfinishedRead,
 } from "../agents/unfinished-work.js";
 import type { BuildOutcome } from "../db/schema.js";
+import { stateDirs } from "../preview/project-state.js";
 
 /** Same variable and default as the build path: one ceiling, one meaning. */
 const MAX_TURN_COST_USD = costCeiling("MAX_BUILD_COST_USD", 1.0);
@@ -193,6 +194,8 @@ export function localTaskDescription(args: {
   findings?: string;
   /** `machineLine(...)`; "" leaves it out. */
   machine?: string;
+  /** The folder's scratch directory, OUTSIDE it (project-state.ts); "" leaves it out. */
+  scratch?: string;
   /** `unfinishedBlock(...)` when an earlier turn left work open; "" for none. */
   unfinished?: string;
   /** `localSkillIndex(...)`: names and descriptions of skills the model can load; "" for none. */
@@ -209,7 +212,12 @@ export function localTaskDescription(args: {
         "\n\n";
   // Instructions first: they are the standing rules for everything below.
   const memory = [args.instructions ?? "", args.findings ?? "", args.skills ?? ""].filter((b) => b !== "").map((b) => `${b}\n\n`).join("");
-  const machine = args.machine ? `${args.machine}\n` : "";
+  const machine =
+    (args.machine ? `${args.machine}\n` : "") +
+    (args.scratch
+      ? `Your scratch folder, outside the project: ${args.scratch} — for screenshots and throwaway files. ` +
+        `Undo does not track it and nothing in it is the person's. Never put such files in the project.\n`
+      : "");
   // Last before the map, so it sits next to the message it may be continued by.
   const unfinished = args.unfinished ? `${args.unfinished}\n\n` : "";
   return `${memory}${historyBlock}${unfinished}${machine}${args.repoMap}\n\nUSER MESSAGE:\n${args.prompt}`;
@@ -474,6 +482,7 @@ export async function runLocalAgent(
           findings: findingsBlock(memory.findings),
           unfinished: unfinished !== null ? unfinishedBlock(unfinished) : "",
           skills: skillIndex.text,
+          scratch: stateDirs.scratch(dir),
           machine: (() => {
             const shell = localShell();
             return machineLine(process.platform, shell.ok ? shell.label : "bash");

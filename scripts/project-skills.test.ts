@@ -28,21 +28,26 @@ async function writeSkill(
 }
 
 try {
+  // Lampcode's own folder and the vendor-neutral one. `.claude/skills` is
+  // Claude Code's and is NOT read (2026-12-25).
+  const lampRoot = join(workspaceDir, ".lampcode", "skills");
   const agentsRoot = join(workspaceDir, ".agents", "skills");
   const claudeRoot = join(workspaceDir, ".claude", "skills");
+  await mkdir(lampRoot, { recursive: true });
   await mkdir(agentsRoot, { recursive: true });
   await mkdir(claudeRoot, { recursive: true });
   await mkdir(outsideDir, { recursive: true });
   await mkdir(projectSourceDir, { recursive: true });
 
-  await writeSkill(agentsRoot, "design-system", "Use the existing design tokens and component patterns.", "BODY_ONLY_SECRET: design guidance.");
-  await writeSkill(claudeRoot, "api-conventions", "Follow the project's API response and validation conventions.", "API skill body.");
+  await writeSkill(lampRoot, "design-system", "Use the existing design tokens and component patterns.", "BODY_ONLY_SECRET: design guidance.");
+  await writeSkill(agentsRoot, "api-conventions", "Follow the project's API response and validation conventions.", "API skill body.");
+  await writeSkill(claudeRoot, "claude-only", "Written for Claude Code, not for Lampcode.", "Claude-only body.");
 
   const discovered = await listProjectSkills(workspaceDir);
   assert.deepEqual(
     discovered.map((skill) => skill.id),
     ["project:api-conventions", "project:design-system"],
-    "both supported roots are discovered and names are stable",
+    "both supported roots are discovered and names are stable — and .claude/skills is not one of them",
   );
 
   const index = await buildProjectSkillIndex(workspaceDir);
@@ -114,8 +119,8 @@ try {
   assert.doesNotMatch(built.systemPrompt, /BODY_ONLY_SECRET/, "full skill bodies are not injected into the base prompt");
 
   // A duplicate name across the two standard roots is deterministic:
-  // .agents/skills takes precedence over .claude/skills.
-  await writeSkill(claudeRoot, "design-system", "The lower-priority duplicate must not win.", "Duplicate body.");
+  // .lampcode/skills takes precedence over .agents/skills.
+  await writeSkill(agentsRoot, "design-system", "The lower-priority duplicate must not win.", "Duplicate body.");
   const duplicateResult = await readProjectSkill(workspaceDir, "project:design-system");
   assert.match(duplicateResult?.body ?? "", /BODY_ONLY_SECRET/);
   assert.doesNotMatch(duplicateResult?.body ?? "", /Duplicate body/);

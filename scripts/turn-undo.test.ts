@@ -24,6 +24,8 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+const { isolateHome } = await import("./support/temp-records.js");
+isolateHome();
 const journal = await import("../src/preview/turn-journal.js");
 const service = await import("../src/preview/e2b-service.js");
 const { setSandboxDriver } = await import("../src/preview/sandbox-driver.js");
@@ -115,8 +117,12 @@ try {
     await j.recordChanges({ "src/a.ts": "export const a = 2;\n" });
     ok("the record is ON DISK after recordChanges, before the caller writes", records(dir).length === 1);
     ok("the file itself is untouched by recording", read(join(dir, "src", "a.ts")) === "export const a = 1;\n");
-    ok(".lampcode/.gitignore holding * is written, so copies of the user's files stay out of git",
-      existsSync(join(dir, ".lampcode", ".gitignore")) && read(join(dir, ".lampcode", ".gitignore")).split("\n").includes("*"));
+    // Copies of the person's files live OUTSIDE their folder (project-state.ts),
+    // the way Claude Code keeps its file history in ~/.claude: nothing for
+    // git, Dropbox, a zip or an editor's file tree to pick up.
+    ok("the record is NOT inside the folder: no .lampcode/ is created there", !existsSync(join(dir, ".lampcode")));
+    ok("…it is in the folder's state directory under ~/.lampcode/projects",
+      journal.checkpointsDir(dir).startsWith(join(process.env["HOME"]!, ".lampcode", "projects")) && records(dir).length === 1);
 
     // Simulate the writes the caller makes after recording.
     writeFileSync(join(dir, "src", "a.ts"), "export const a = 2;\n");
@@ -267,7 +273,8 @@ try {
       e1 instanceof journal.JournalError && /limit/.test(String(e1)));
 
     const blocked = await freshDir("lampcode-undo-h-");
-    writeFileSync(join(blocked, ".lampcode"), "a FILE where the record directory should be");
+    mkdirSync(join(journal.checkpointsDir(blocked), ".."), { recursive: true });
+    writeFileSync(journal.checkpointsDir(blocked), "a FILE where the record directory should be");
     const j = new journal.TurnJournal(blocked, "t", "x");
     let e2: unknown = null;
     try { await j.recordChanges({ "new.txt": "n" }); } catch (e) { e2 = e; }

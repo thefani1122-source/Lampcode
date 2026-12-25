@@ -56,11 +56,13 @@ export interface ServeContext {
 
 export interface ServeDeps {
   readonly readyToBuild: (ctx: ServeContext) => Promise<number | null>;
+  /** Opens the folder's records (the database the terminal shares) and the
+   *  seams; throws an error named LocalDatabaseBusyError when another
+   *  Lampcode has the folder. */
   readonly installPieces: (
     ctx: ServeContext,
     reporter: BuildReporter | null,
-    opts: { readonly store: "database" },
-  ) => Promise<{ readonly restore: () => Promise<void> }>;
+  ) => Promise<{ readonly identity: { readonly userId: string; readonly projectId: string }; readonly restore: () => Promise<void> }>;
   /** Resolves when the server should stop. Defaults to SIGTERM, SIGINT or the
    *  parent closing stdin. */
   readonly untilStopped?: () => Promise<string>;
@@ -118,41 +120,27 @@ export async function serve(ctx: ServeContext, deps: ServeDeps): Promise<number>
   const notReady = await deps.readyToBuild(ctx);
   if (notReady !== null) return notReady;
 
-  const { localIdentity } = await import("./identity.js");
-  const { openLocalDatabase, localDatabaseDir, LocalDatabaseBusyError } = await import("./local-database.js");
-  let local;
-  try {
-    local = await openLocalDatabase(localDatabaseDir(ctx.projectDir));
-  } catch (err) {
-    if (err instanceof LocalDatabaseBusyError) {
-      io.err(err.message);
-      return 1;
-    }
-    throw err;
-  }
-  if (local.setAside !== null) {
-    io.err(
-      `! This folder's earlier records were written by another version of Lampcode, so they were moved to ` +
-        `${local.setAside} and a new record was started. Your files were not touched.`,
-    );
-  }
-
   const restores: Array<() => void | Promise<void>> = [];
   try {
-    const { setDatabase, db } = await import("../db/client.js");
-    restores.push(setDatabase(local.db));
-
-    const pieces = await deps.installPieces(ctx, null, { store: "database" });
+    // The folder's records: the ONE database the terminal uses too, opened
+    // and closed by installPieces (project-records.ts).
+    let pieces;
+    try {
+      pieces = await deps.installPieces(ctx, null);
+    } catch (err) {
+      if (err instanceof Error && err.name === "LocalDatabaseBusyError") {
+        io.err(err.message);
+        return 1;
+      }
+      throw err;
+    }
     restores.push(() => pieces.restore());
-
-    const { setUsageLedger, localDatabaseLedger } = await import("../agents/usage-ledger.js");
-    restores.push(setUsageLedger(localDatabaseLedger));
+    const identity = pieces.identity;
 
     const { setRouteTurnRunner } = await import("../build/turn-runner.js");
     const { runLocalAgent } = await import("../build/run-local-agent.js");
     restores.push(setRouteTurnRunner(runLocalAgent));
 
-    const identity = localIdentity(ctx.projectDir);
     const token = randomBytes(32).toString("base64url");
     const now = new Date().toISOString();
     const { setTokenVerifier } = await import("../auth/token-verifier.js");
@@ -169,8 +157,6 @@ export async function serve(ctx: ServeContext, deps: ServeDeps): Promise<number>
           : null,
       ),
     );
-
-    await ensureProject(db, identity, ctx.projectDir);
 
     const { createApp } = await import("../server/app.js");
     const { localRouter } = await import("./serve-local-routes.js");
@@ -226,49 +212,7 @@ export async function serve(ctx: ServeContext, deps: ServeDeps): Promise<number>
         /* keep restoring the rest */
       }
     }
-    await local.close();
   }
-}
-
-/**
- * The folder IS the project: one row, made on first start, found on every
- * later one. A build left `building` by a process that died is reset, or the
- * route would refuse every build in this folder with 409 for ever.
- */
-async function ensureProject(
-  db: typeof import("../db/client.js").db,
-  identity: { readonly userId: string; readonly projectId: string },
-  projectDir: string,
-): Promise<void> {
-  const { user, projects, buildSessions } = await import("../db/schema.js");
-  const { and, eq } = await import("drizzle-orm");
-  await db
-    .insert(user)
-    .values({
-      id: identity.userId,
-      email: `${identity.userId}@this-machine.lampcode.invalid`,
-      name: "You (this machine)",
-      emailVerified: true,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    })
-    .onConflictDoNothing();
-  await db
-    .insert(projects)
-    .values({
-      id: identity.projectId,
-      userId: identity.userId,
-      name: basename(projectDir) || projectDir,
-      slug: identity.projectId,
-      mode: "fast",
-      description: projectDir,
-    })
-    .onConflictDoNothing();
-  await db.update(projects).set({ status: "idle" }).where(eq(projects.id, identity.projectId));
-  await db
-    .update(buildSessions)
-    .set({ status: "failed", failedAt: new Date(), failureReason: "Lampcode stopped while this turn was running." })
-    .where(and(eq(buildSessions.projectId, identity.projectId), eq(buildSessions.status, "running")));
 }
 
 /**

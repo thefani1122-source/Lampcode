@@ -19,6 +19,7 @@
 import { realpath, stat, open } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { userWorkspaceDir } from "../../preview/e2b-service.js";
+import { stateDirs } from "../../preview/project-state.js";
 import { visionSupported, visionUnavailableReason } from "../vision.js";
 import type { ToolHandler } from "./registry.js";
 
@@ -56,7 +57,12 @@ export const viewImageHandler: ToolHandler = async (args, ctx) => {
   } catch {
     return `Error: ${path} does not exist. Call glob to see what the project contains.`;
   }
-  if (!inside(realRoot, real)) return `Error: ${path} is outside the project folder, so it was not read.`;
+  // The project, or the folder's scratch directory outside it — where a
+  // screenshot belongs, so the person's folder never collects them.
+  const scratch = await realpath(stateDirs.scratch(root)).catch(() => null);
+  if (!inside(realRoot, real) && !(scratch !== null && inside(scratch, real))) {
+    return `Error: ${path} is outside the project folder and its scratch folder, so it was not read.`;
+  }
 
   const info = await stat(real);
   if (!info.isFile()) return `Error: ${path} is not a file.`;

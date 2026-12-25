@@ -97,6 +97,7 @@ ok("a terminal does not print the server's banner", cli.booted && !cli.out.inclu
 
 // ── 3. Build scratch: under the record directory, never the repository ───────
 const { runCli } = await import("../src/cli/main.js");
+const { projectStateDir } = await import("../src/preview/project-state.js");
 const quiet = { out: () => undefined, err: () => undefined };
 const dir = mkdtempSync(join(tmpdir(), "cli-surface-"));
 delete process.env["WORKSPACE_BASE"];
@@ -104,8 +105,8 @@ ok("the surface is server before the CLI runs", surface() === "server");
 await runCli(["doctor", "--driver", "local", "--dir", dir], quiet);
 ok("running the CLI declares the terminal surface", surface() === "cli");
 ok(
-  "a terminal's build scratch goes under .lampcode, not into the project",
-  process.env["WORKSPACE_BASE"] === join(dir, ".lampcode", "workspace"),
+  "a terminal's build scratch goes in the folder's state directory, never into the project",
+  process.env["WORKSPACE_BASE"] === join(projectStateDir(dir), "workspace"),
   String(process.env["WORKSPACE_BASE"]),
 );
 process.env["WORKSPACE_BASE"] = "/explicit/choice";

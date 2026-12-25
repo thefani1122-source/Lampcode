@@ -54,6 +54,7 @@ import { createHash } from "node:crypto";
 import { mkdir, open, readdir, readFile, rename, rm, rmdir, stat, writeFile, chmod } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { protectedPathReason } from "./user-paths.js";
+import { ensureProjectStateDir, stateDirs } from "./project-state.js";
 
 /** Larger than this, a file is not copied — and therefore not changed. */
 export const MAX_UNDO_FILE_BYTES = 10 * 1024 * 1024;
@@ -102,8 +103,10 @@ export class JournalCorruptError extends Error {
   }
 }
 
+/** Undo records live in the folder's state directory, never in the folder
+ *  itself (project-state.ts). */
 export function checkpointsDir(projectDir: string): string {
-  return join(projectDir, ".lampcode", "checkpoints");
+  return stateDirs.checkpoints(projectDir);
 }
 
 export function hashBytes(bytes: Uint8Array): string {
@@ -153,15 +156,6 @@ export async function writeAtomic(full: string, text: string): Promise<void> {
 }
 let writeCounter = 0;
 
-/** `.lampcode/.gitignore` holding `*`, written once, never over the user's. */
-export async function ensureIgnored(projectDir: string): Promise<void> {
-  const dir = join(projectDir, ".lampcode");
-  await mkdir(dir, { recursive: true });
-  const ignore = join(dir, ".gitignore");
-  if ((await readOrNull(ignore)) === null) {
-    await writeFile(ignore, "# Lampcode's records for this project, kept out of git.\n*\n", "utf8");
-  }
-}
 
 /** Every missing ancestor of `full` up to (not including) the project, deepest first. */
 async function missingDirs(projectDir: string, full: string): Promise<string[]> {
@@ -296,7 +290,7 @@ export class TurnJournal {
   private async persist(): Promise<void> {
     try {
       if (this.file === null) {
-        await ensureIgnored(this.projectDir);
+        await ensureProjectStateDir(this.projectDir);
         const dir = checkpointsDir(this.projectDir);
         await mkdir(dir, { recursive: true });
         const seq = (await nextSequence(dir)).toString().padStart(6, "0");

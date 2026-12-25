@@ -52,13 +52,17 @@ Find a browser: \`command -v google-chrome chromium chromium-browser\`; on macOS
 found: say so and stop at status codes and tests. Do not install a browser
 unasked.
 
-Take the screenshot INTO \`.lampcode/shots/\` (it is git-ignored, outside the
-person's project, and undo does not track it), then view_image it:
+Take the screenshot into YOUR SCRATCH FOLDER — its path is in your
+instructions; it is outside the person's project and undo does not track it —
+then view_image it by that absolute path ($SCRATCH below stands for it):
 
-    mkdir -p .lampcode/shots
+    mkdir -p "$SCRATCH/shots"
     "$CHROME" --headless=new --disable-gpu --hide-scrollbars \\
       --window-size=1280,800 --virtual-time-budget=3000 \\
-      --screenshot=.lampcode/shots/desktop.png http://127.0.0.1:PORT/
+      --screenshot="$SCRATCH/shots/desktop.png" http://127.0.0.1:PORT/
+
+Never write a screenshot into the project itself: it would show up in the
+person's folder and in their git status.
 
 Also check a phone width (--window-size=390,844). For canvas or WebGL add
 \`--use-angle=swiftshader --enable-unsafe-swiftshader\`; a black or empty

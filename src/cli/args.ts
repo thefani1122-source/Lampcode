@@ -30,8 +30,6 @@ export interface ParsedArgs {
   readonly dir: string;
   /** `--driver`, unvalidated here — `parseDriverName` owns that vocabulary. */
   readonly driver: string;
-  /** `--store`, where the local build store keeps its records. */
-  readonly store: string;
   readonly color: boolean;
   /** `--yes`: do not stop to confirm anything. */
   readonly assumeYes: boolean;
@@ -48,7 +46,7 @@ export class ArgumentError extends Error {
   }
 }
 
-const VALUE_FLAGS = new Set(["--dir", "--driver", "--store", "--port", "--ui"]);
+const VALUE_FLAGS = new Set(["--dir", "--driver", "--port", "--ui"]);
 const BOOLEAN_FLAGS = new Set(["--color", "--no-color", "--yes", "--help", "-h", "--version", "-v"]);
 
 export const USAGE = `lampcode — build an app from a prompt, on this machine or in a sandbox
@@ -66,7 +64,7 @@ export const USAGE = `lampcode — build an app from a prompt, on this machine o
   lampcode mcp approve <name|all>  allow a server from THIS project's .mcp.json to
                                    run on this machine, exactly as it is written
   lampcode skills                  the skills a turn here can load: installed ones
-                                   and this project's .agents/skills, .claude/skills
+                                   and this project's .lampcode/skills, .agents/skills
   lampcode memory                  what every turn here is told about this folder
   lampcode host                    serve one build at a time over stdin/stdout as
                                    JSON lines — the older desktop wire, not meant
@@ -81,7 +79,6 @@ Options
   --dir <path>        the project directory (default: the current directory)
   --driver <name>     local (work in this folder, the default) or e2b (a remote
                       sandbox that builds a new app from Lampcode's template)
-  --store <path>      where build records are kept (default: <dir>/.lampcode)
   --color             colour the output (off by default, including on a terminal)
   --yes               run commands that would otherwise ask first (installs,
                       deletes). Commands that are refused stay refused.
@@ -94,7 +91,6 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [];
   let dir = "";
   let driver = "";
-  let store = "";
   let color = false;
   let assumeYes = false;
   let port = "";
@@ -118,8 +114,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
       if (arg === "--dir") dir = value;
       else if (arg === "--driver") driver = value;
       else if (arg === "--port") port = value;
-      else if (arg === "--ui") ui = value;
-      else store = value;
+      else ui = value;
       i += 1;
       continue;
     }
@@ -202,9 +197,9 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     throw new ArgumentError(`${port !== "" ? "--port" : "--ui"} is only for \`lampcode serve\`.\n\n${USAGE}`);
   }
 
-  return { command, prompt, dir, driver, store, color, assumeYes, port, ui };
+  return { command, prompt, dir, driver, color, assumeYes, port, ui };
 
   function blank(c: Command): ParsedArgs {
-    return { command: c, prompt: "", dir, driver, store, color, assumeYes, port, ui };
+    return { command: c, prompt: "", dir, driver, color, assumeYes, port, ui };
   }
 }

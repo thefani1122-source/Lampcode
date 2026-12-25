@@ -33,6 +33,7 @@ import { describeIdentity, localIdentity } from "../src/cli/identity.js";
 import { checkNodeFloor, NODE_FLOOR } from "../src/cli/node-floor.js";
 import { buildPreflight, describePreflight, PREFLIGHT_VARS } from "../src/cli/preflight.js";
 import { readVersion, runCli, type CliIo } from "../src/cli/main.js";
+import { projectStateDir } from "../src/preview/project-state.js";
 
 let failures = 0;
 function ok(name: string, condition: boolean, detail = ""): void {
@@ -96,10 +97,15 @@ async function main(): Promise<void> {
 
   // ── 2. flags with values ───────────────────────────────────────────────
   {
-    const r = parse(["doctor", "--dir", "/tmp/x", "--driver", "local", "--store", "/tmp/s"]);
-    ok("--dir, --driver and --store are read",
-      r.ok && r.args.dir === "/tmp/x" && r.args.driver === "local" && r.args.store === "/tmp/s",
+    const r = parse(["doctor", "--dir", "/tmp/x", "--driver", "local"]);
+    ok("--dir and --driver are read",
+      r.ok && r.args.dir === "/tmp/x" && r.args.driver === "local",
       JSON.stringify(r));
+    // Records have ONE place, outside the folder (project-state.ts); a flag that
+    // put them somewhere else would split what the terminal and the window share.
+    const gone = parse(["doctor", "--store", "/tmp/s"]);
+    ok("--store is gone, and refused by name rather than ignored",
+      !gone.ok && /--store/.test(JSON.stringify(gone)), JSON.stringify(gone));
   }
   ok("--color is off unless asked for",
     (() => { const r = parse(["doctor"]); return r.ok && r.args.color === false; })());
@@ -146,7 +152,7 @@ async function main(): Promise<void> {
   ok("the error type is ArgumentError, so a caller can tell it from a crash",
     (() => { try { parseArgs(["--nope"]); return false; } catch (e) { return e instanceof ArgumentError; } })());
   ok("the usage text lists every command and option it accepts",
-    ["doctor", "build", "--dir", "--driver", "--store", "--color", "--yes"].every((t) => USAGE.includes(t)),
+    ["doctor", "build", "--dir", "--driver", "--color", "--yes"].every((t) => USAGE.includes(t)),
     USAGE);
 
   // ── 4. local identity ──────────────────────────────────────────────────
@@ -336,7 +342,7 @@ async function main(): Promise<void> {
       ok("doctor says what the local driver cannot do about network limits",
         /network limits cannot be applied/.test(text), text.slice(0, 400));
       ok("doctor says where the records go and what they cannot do",
-        text.includes(join(projectDir, ".lampcode")) && /No credits are checked/.test(text));
+        text.includes(projectStateDir(projectDir)) && !text.includes(join(projectDir, ".lampcode")) && /No credits are checked/.test(text));
       // The exit code depends on this machine's environment, so it is computed
       // from the same preflight rather than assumed — asserting 0 here would
       // make the suite pass or fail on whether a key happens to be set.

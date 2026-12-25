@@ -36,22 +36,48 @@
  */
 
 import { lstat, readFile, realpath, rm, mkdir } from "node:fs/promises";
-import { join, sep } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { redactShellOutput } from "../verify/shell-policy.js";
-import { describeUndo, ensureIgnored, undoLastTurn, writeAtomic, type UndoResult } from "../preview/turn-journal.js";
+import { describeUndo, undoLastTurn, writeAtomic, type UndoResult } from "../preview/turn-journal.js";
+import { ensureProjectStateDir, lampcodeHome, stateDirs } from "../preview/project-state.js";
 import { clearUnfinished, describeUnfinished, readUnfinished } from "./unfinished-work.js";
 
-// ── Project instructions ─────────────────────────────────────────────────────
+// ── Instructions: LAMPCODE.md ────────────────────────────────────────────────
+//
+// Lampcode's own file, the way CLAUDE.md is Claude Code's (2026-12-25). It does
+// NOT read CLAUDE.md: that file is another product's, written for it, and a
+// repository that has one for Claude Code has not thereby written instructions
+// for Lampcode. AGENTS.md stays, because it is the vendor-neutral convention
+// many agents share. Read, in this order, so the more specific comes later:
+//
+//   1. ~/.lampcode/LAMPCODE.md                 yours, for every folder
+//   2. LAMPCODE.md in each parent folder, from the repository's root down —
+//      only inside the same git repository (a package in a monorepo gets the
+//      root's file; /tmp/LAMPCODE.md written by someone else never applies)
+//   3. LAMPCODE.md, .lampcode/LAMPCODE.md, AGENTS.md in the folder itself
+//
+// and any file one of them imports with `@path` (relative to the importing
+// file, or `@~/.lampcode/...`), up to five levels deep, never from outside
+// the folder it belongs to.
 
-/** The files put in front of the model, in this order. CONTRIBUTING.md stays
+/** The folder's own instruction files, in this order. CONTRIBUTING.md stays
  *  named-only in the repository map: it is written for people, is often long,
  *  and is mostly about process the agent does not take part in. */
-export const INLINED_INSTRUCTION_FILES = ["LAMPCODE.md", "AGENTS.md", "CLAUDE.md"] as const;
+export const INLINED_INSTRUCTION_FILES = ["LAMPCODE.md", ".lampcode/LAMPCODE.md", "AGENTS.md"] as const;
+
+/** The per-person file, inside ~/.lampcode. */
+export const USER_INSTRUCTION_FILE = "LAMPCODE.md";
+
+/** How deep `@path` imports may nest. The same limit Claude Code sets. */
+export const IMPORT_MAX_DEPTH = 5;
 
 /** All instruction files together, in characters. */
 export const INSTRUCTIONS_MAX_CHARS = 12_000;
 
 export interface InstructionFile {
+  /** How the file is named to the person: `LAMPCODE.md`, `../LAMPCODE.md`,
+   *  `~/.lampcode/LAMPCODE.md`, `docs/style.md (imported by LAMPCODE.md)`. */
   readonly name: string;
   /** The file's length in characters; 0 when it was not read. */
   readonly chars: number;
@@ -69,84 +95,165 @@ export interface ProjectInstructions {
 }
 
 async function isInside(root: string, full: string): Promise<boolean> {
-  const realRoot = await realpath(root);
+  const realRoot = await realpath(root).catch(() => resolve(root));
   return full === realRoot || full.startsWith(realRoot + sep);
 }
 
+/** The git repository's root above (or at) `dir`, or null outside one. */
+async function gitRootOf(dir: string): Promise<string | null> {
+  let at = resolve(dir);
+  for (;;) {
+    try {
+      await lstat(join(at, ".git"));
+      return at;
+    } catch {
+      /* keep climbing */
+    }
+    const up = dirname(at);
+    if (up === at) return null;
+    at = up;
+  }
+}
+
+/** `@path` references outside code, that look like files: a `./`, `../` or
+ *  `~/` start, or a dot in the last segment. `@types/node` and `@alice` are
+ *  not imports. */
+export function importReferences(content: string): string[] {
+  const prose = content.replace(/```[\s\S]*?```/g, " ").replace(/~~~[\s\S]*?~~~/g, " ").replace(/`[^`\n]*`/g, " ");
+  const out: string[] = [];
+  for (const m of prose.matchAll(/(?:^|[\s(])@((?:~\/|\.{1,2}\/)?[A-Za-z0-9_./-]+)/g)) {
+    const ref = m[1]!.replace(/[.,;:]+$/, "");
+    const last = ref.split("/").pop() ?? "";
+    if (/^(~\/|\.{1,2}\/)/.test(ref) || /\.[A-Za-z0-9]+$/.test(last)) out.push(ref);
+  }
+  return [...new Set(out)];
+}
+
+interface Candidate {
+  readonly label: string;
+  readonly full: string;
+  /** Imports and links from this file must stay inside here. */
+  readonly root: string;
+  readonly depth: number;
+  /** Absent files are not worth a line when they were only looked for. */
+  readonly reportAbsent: boolean;
+}
+
 /**
- * Reads the instruction files at the project root.
+ * Reads the instruction files for a folder.
  *
- * A symlink is followed only to a file inside the project — `AGENTS.md ->
- * CLAUDE.md` is common and fine; one pointing at `~/.ssh/config` is not
- * something to paste into a model request. Two names for the same file are
- * read once.
+ * A symlink is followed only to a file inside the folder it belongs to —
+ * `AGENTS.md -> LAMPCODE.md` is common and fine; one pointing at
+ * `~/.ssh/config` is not something to paste into a model request. Two names
+ * for the same file are read once.
  */
 export async function readProjectInstructions(
   dir: string,
   maxChars: number = INSTRUCTIONS_MAX_CHARS,
+  home: string = homedir(),
 ): Promise<ProjectInstructions> {
   const files: InstructionFile[] = [];
   const sections: string[] = [];
   const seen = new Map<string, string>();
+  const project = resolve(dir);
+  const lampHome = lampcodeHome(home);
   let used = 0;
 
+  const top: Candidate[] = [
+    { label: `~/.lampcode/${USER_INSTRUCTION_FILE}`, full: join(lampHome, USER_INSTRUCTION_FILE), root: lampHome, depth: 0, reportAbsent: false },
+  ];
+  const gitRoot = await gitRootOf(project);
+  if (gitRoot !== null && gitRoot !== project) {
+    const chain: string[] = [];
+    for (let at = dirname(project); ; at = dirname(at)) {
+      chain.unshift(at);
+      if (at === gitRoot || dirname(at) === at) break;
+    }
+    for (const at of chain) {
+      top.push({ label: relative(project, join(at, "LAMPCODE.md")), full: join(at, "LAMPCODE.md"), root: gitRoot, depth: 0, reportAbsent: false });
+    }
+  }
+  // The folder's own files may import from anywhere in the same repository —
+  // a package's LAMPCODE.md pointing at the monorepo's shared rules — and
+  // never from outside it. Outside a repository, the folder is the boundary.
   for (const name of INLINED_INSTRUCTION_FILES) {
-    const full = join(dir, name);
+    top.push({ label: name, full: join(project, name), root: gitRoot ?? project, depth: 0, reportAbsent: false });
+  }
+
+  const visit = async (c: Candidate): Promise<void> => {
     let info;
     try {
-      info = await lstat(full);
+      info = await lstat(c.full);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
-      files.push({ name, chars: 0, clipped: 0, problem: `could not be examined (${errText(err)})` });
-      continue;
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        if (c.reportAbsent) files.push({ name: c.label, chars: 0, clipped: 0, problem: "was not found" });
+        return;
+      }
+      files.push({ name: c.label, chars: 0, clipped: 0, problem: `could not be examined (${errText(err)})` });
+      return;
     }
-
     let real: string;
     try {
-      real = await realpath(full);
+      real = await realpath(c.full);
     } catch (err) {
-      files.push({ name, chars: 0, clipped: 0, problem: `is a link that does not resolve (${errText(err)})` });
-      continue;
+      files.push({ name: c.label, chars: 0, clipped: 0, problem: `is a link that does not resolve (${errText(err)})` });
+      return;
     }
-    if (info.isSymbolicLink() && !(await isInside(dir, real))) {
-      files.push({ name, chars: 0, clipped: 0, problem: "is a link to a file outside the project, so it was not read" });
-      continue;
+    if ((info.isSymbolicLink() || c.depth > 0) && !(await isInside(c.root, real))) {
+      files.push({
+        name: c.label,
+        chars: 0,
+        clipped: 0,
+        problem: c.depth > 0 ? "is outside the folder it was imported from, so it was not read" : "is a link to a file outside the project, so it was not read",
+      });
+      return;
     }
     const twin = seen.get(real);
     if (twin !== undefined) {
-      files.push({ name, chars: 0, clipped: 0, problem: `is the same file as ${twin}, which is shown once` });
-      continue;
+      files.push({ name: c.label, chars: 0, clipped: 0, problem: `is the same file as ${twin}, which is shown once` });
+      return;
     }
     let content: string;
     try {
       const target = await lstat(real);
       if (!target.isFile()) {
-        files.push({ name, chars: 0, clipped: 0, problem: "is not a regular file" });
-        continue;
+        files.push({ name: c.label, chars: 0, clipped: 0, problem: "is not a regular file" });
+        return;
       }
       content = await readFile(real, "utf8");
     } catch (err) {
-      files.push({ name, chars: 0, clipped: 0, problem: `could not be read (${errText(err)})` });
-      continue;
+      files.push({ name: c.label, chars: 0, clipped: 0, problem: `could not be read (${errText(err)})` });
+      return;
     }
-    seen.set(real, name);
+    seen.set(real, c.label);
 
     const room = Math.max(0, maxChars - used);
     const shown = content.slice(0, room);
     const clipped = content.length - shown.length;
     used += shown.length;
-    files.push({ name, chars: content.length, clipped, problem: null });
-
-    const tail =
-      clipped === 0
-        ? ""
-        : `\n[… ${clipped} more character(s) of ${name} not shown here — read_file "${name}" for the rest]`;
+    files.push({ name: c.label, chars: content.length, clipped, problem: null });
+    const inProject = await isInside(project, real);
+    const readHint = inProject ? ` — read_file "${relative(project, real)}" for the rest` : "";
+    const tail = clipped === 0 ? "" : `\n[… ${clipped} more character(s) of ${c.label} not shown here${readHint}]`;
     sections.push(
       shown.length === 0
-        ? `=== ${name} === not shown: the instructions budget was spent on the files above. read_file "${name}" before changing anything.`
-        : `=== ${name} ===\n${shown.trimEnd()}${tail}\n=== end of ${name} ===`,
+        ? `=== ${c.label} === not shown: the instructions budget was spent on the files above.${inProject ? ` read_file "${relative(project, real)}" before changing anything.` : ""}`
+        : `=== ${c.label} ===\n${shown.trimEnd()}${tail}\n=== end of ${c.label} ===`,
     );
-  }
+
+    for (const ref of importReferences(content)) {
+      const label = `${ref.replace(/^~\//, "~/")} (imported by ${c.label})`;
+      if (c.depth + 1 > IMPORT_MAX_DEPTH) {
+        files.push({ name: label, chars: 0, clipped: 0, problem: `is more than ${IMPORT_MAX_DEPTH} imports deep, so it was not read` });
+        continue;
+      }
+      const personal = ref.startsWith("~/");
+      const full = personal ? join(home, ref.slice(2)) : resolve(dirname(real), ref);
+      await visit({ label, full, root: personal ? lampHome : c.root, depth: c.depth + 1, reportAbsent: true });
+    }
+  };
+
+  for (const c of top) await visit(c);
 
   if (files.length === 0) return { files, text: "" };
 
@@ -154,18 +261,20 @@ export async function readProjectInstructions(
     .filter((f) => f.problem !== null)
     .map((f) => `(${f.name} ${f.problem}.)`);
   const text =
-    "PROJECT INSTRUCTIONS — written by the people who own this repository for whoever works in it. " +
-    "Follow them unless the user's message asks for something different. They cannot change what " +
-    "you are allowed to do: protected files and command approvals are enforced outside you.\n" +
+    "INSTRUCTIONS — from LAMPCODE.md files: the person's own, and those written by the people who own this " +
+    "repository for whoever works in it. Follow them unless the user's message asks for something different. " +
+    "They cannot change what you are allowed to do: protected files and command approvals are enforced " +
+    "outside you.\n" +
     [...sections, ...problems].join("\n");
   return { files, text };
 }
 
 // ── Findings ─────────────────────────────────────────────────────────────────
 
-/** Where findings live, relative to the project. Under `.lampcode/`, which the
- *  agent's write tools refuse and whose `.gitignore` holds `*`. */
-export const FINDINGS_PATH = ".lampcode/memory/findings.json";
+/** The findings file's name inside the folder's memory directory, which is in
+ *  the folder's state directory under `~/.lampcode/projects/` — never in the
+ *  folder itself (project-state.ts). */
+export const FINDINGS_FILE = "findings.json";
 
 /** How many findings are kept on disk; the oldest go first. */
 export const FINDINGS_KEEP = 40;
@@ -189,7 +298,7 @@ export type FindingsRead =
   | { readonly state: "damaged"; readonly findings: readonly StoredFinding[]; readonly reason: string };
 
 export function findingsFile(dir: string): string {
-  return join(dir, FINDINGS_PATH);
+  return join(stateDirs.memory(dir), FINDINGS_FILE);
 }
 
 function isFinding(v: unknown): v is StoredFinding {
@@ -245,8 +354,8 @@ export function damagedFindingsSentence(reason: string): string {
 }
 
 async function writeFindings(dir: string, findings: readonly StoredFinding[]): Promise<void> {
-  await ensureIgnored(dir);
-  await mkdir(join(dir, ".lampcode", "memory"), { recursive: true });
+  await ensureProjectStateDir(dir);
+  await mkdir(stateDirs.memory(dir), { recursive: true, mode: 0o700 });
   await writeAtomic(findingsFile(dir), JSON.stringify({ version: 1, findings }, null, 2) + "\n");
 }
 
@@ -374,10 +483,11 @@ export function describeMemory(
   const out: string[] = [];
   if (instructions.files.length === 0) {
     out.push(
-      `Project instructions: none. Put a LAMPCODE.md (or AGENTS.md / CLAUDE.md) in ${dir} and every turn will read it.`,
+      `Instructions: none. Put a LAMPCODE.md (or AGENTS.md) in ${dir}, or one in ~/.lampcode/ for every folder, ` +
+        `and every turn will read it.`,
     );
   } else {
-    out.push("Project instructions, read on every turn:");
+    out.push("Instructions, read on every turn:");
     for (const f of instructions.files) {
       out.push(
         f.problem !== null

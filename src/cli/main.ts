@@ -25,6 +25,7 @@
  * rule for the same reason.
  */
 
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,7 +37,8 @@ import { installInterruptHandler } from "./interrupt.js";
 import { describeIdentity, localIdentity, type LocalIdentity } from "./identity.js";
 import { buildPreflight, describePreflight, PREFLIGHT_VARS } from "./preflight.js";
 import { describePricing, resolvePricing } from "../agents/model-pricing.js";
-import { createLocalBuildStore, localStoreLimitations } from "./local-build-store.js";
+import { recordLimitations } from "./project-records.js";
+import { describeMigration, migrateLegacyState, projectStateDir } from "../preview/project-state.js";
 import { withRecording } from "./recording-reporter.js";
 import { TerminalReporter } from "./terminal-reporter.js";
 import { describeToolchain, probeToolchain } from "./toolchain.js";
@@ -146,7 +148,11 @@ export async function runCli(argv: readonly string[], io: CliIo = stdio): Promis
   }
 
   const projectDir = resolve(args.dir === "" ? process.cwd() : args.dir);
-  const storeDir = args.store === "" ? join(projectDir, ".lampcode") : resolve(args.store);
+  // Lampcode's records for this folder live OUTSIDE it, in
+  // ~/.lampcode/projects/<folder>-<hash>/ (project-state.ts), the way Claude
+  // Code keeps its own in ~/.claude/projects/. Nothing is written here until a
+  // command that records something runs.
+  const storeDir = projectStateDir(projectDir);
 
   // Configuration is loaded HERE, before any command reads process.env and
   // before any dynamic import pulls `src/server/config.ts` — which validates the
@@ -173,6 +179,13 @@ export async function runCli(argv: readonly string[], io: CliIo = stdio): Promis
 
   if (args.command === "doctor") {
     return doctor({ io, projectDir, storeDir, driverName, config });
+  }
+
+  // Records an older Lampcode left INSIDE the folder move out, once, before
+  // any command that reads or writes them. Never for doctor, config, mcp or
+  // skills, which only report: doctor promises not to create the directory.
+  if (["build", "session", "host", "serve", "undo", "memory"].includes(args.command)) {
+    for (const line of describeMigration(await migrateLegacyState(projectDir), projectDir)) io.err(`! ${line}`);
   }
 
   if (args.command === "undo") {
@@ -214,7 +227,7 @@ export async function runCli(argv: readonly string[], io: CliIo = stdio): Promis
       { io, projectDir, storeDir, driverName, config, port, uiDir: args.ui === "" ? null : resolve(args.ui) },
       {
         readyToBuild: (c) => readyToBuild(c),
-        installPieces: (c, reporter, opts) => installPieces(c, reporter, opts),
+        installPieces: (c, reporter) => installPieces(c, reporter),
       },
     );
   }
@@ -389,7 +402,10 @@ async function doctor(ctx: CommandContext): Promise<number> {
 
   io.out("");
   io.out(`Records ${ctx.storeDir}`);
-  for (const line of localStoreLimitations(ctx.storeDir)) io.out(`  · ${line}`);
+  for (const line of recordLimitations(ctx.storeDir)) io.out(`  · ${line}`);
+  if (existsSync(join(ctx.projectDir, ".lampcode", "checkpoints")) || existsSync(join(ctx.projectDir, ".lampcode", "db"))) {
+    io.out(`  · An older Lampcode left records inside this folder (.lampcode/). The next build moves them to ${ctx.storeDir}.`);
+  }
 
   // The preflight is reported, not enforced, by `doctor`: the whole point of
   // the command is to say what is missing, so it must not stop at the first
@@ -455,6 +471,11 @@ async function readyToBuild(ctx: CommandContext): Promise<number | null> {
 /**
  * Installs the three seams a local build runs on and returns one restore.
  *
+ * It also opens the folder's records — the ONE database the terminal and the
+ * window share (project-records.ts) — and closes them in `restore`. It throws
+ * an error named `LocalDatabaseBusyError` when another Lampcode has the folder
+ * open; every caller prints its message.
+ *
  * Installed ONCE per command rather than once per build: a session runs many
  * builds through the same driver, store and reporter, and re-registering them
  * between turns would mean a window in which the process points at a store
@@ -463,17 +484,38 @@ async function readyToBuild(ctx: CommandContext): Promise<number | null> {
 export async function installPieces<R extends BuildReporter | null>(
   ctx: CommandContext,
   reporter: R,
-  opts: {
-    /** Where build records go. "local" is the terminal's JSON store; "database"
-     *  is the web's Drizzle store over whatever database is installed — the
-     *  desktop engine's PGlite (`serve.ts`). */
-    readonly store?: "local" | "database";
-  } = {},
+): Promise<{ readonly reporter: R; readonly identity: LocalIdentity; readonly restore: () => Promise<void> }> {
+  const { openProjectRecords } = await import("./project-records.js");
+  const records = await openProjectRecords(ctx.projectDir, ctx.io.err);
+  let seams: Awaited<ReturnType<typeof installSeams<R>>>;
+  try {
+    seams = await installSeams(ctx, reporter);
+  } catch (err) {
+    // A database left open would hold the folder's lock until the process exits.
+    await records.close();
+    throw err;
+  }
+  return {
+    reporter: seams.reporter,
+    identity: records.identity,
+    restore: async () => {
+      try {
+        await seams.restore();
+      } finally {
+        await records.close();
+      }
+    },
+  };
+}
+
+async function installSeams<R extends BuildReporter | null>(
+  ctx: CommandContext,
+  reporter: R,
 ): Promise<{ readonly reporter: R; readonly restore: () => Promise<void> }> {
   const { installSandboxDriver } = await import("../preview/driver-selection.js");
   const { setBuildStore } = await import("../server/build-store.js");
   const { setBuildReporter } = await import("../websocket/build-reporter.js");
-  const { setUsageLedger, unrecordedLedger } = await import("../agents/usage-ledger.js");
+  const { setUsageLedger, localDatabaseLedger } = await import("../agents/usage-ledger.js");
 
   // The seam gets the reporter WRAPPED so the conversation is recorded, as
   // the socket server records it on the web; the caller keeps the bare one,
@@ -483,13 +525,12 @@ export async function installPieces<R extends BuildReporter | null>(
   // engine's socket server registers itself and records the conversation as
   // it does on the web.
   const restoreReporter = reporter === null ? () => undefined : setBuildReporter(withRecording(reporter, recordEvent));
-  const restoreStore =
-    opts.store === "database"
-      ? setBuildStore((await import("../server/build-store-postgres.js")).postgresBuildStore)
-      : setBuildStore(createLocalBuildStore({ root: ctx.storeDir }));
-  // No database here, and the user was told no credits are checked or
-  // deducted (localStoreLimitations) — so nothing tries (M5, usage-ledger.ts).
-  const restoreLedger = setUsageLedger(unrecordedLedger);
+  // The web's own store over the folder's database: the same seventeen
+  // operations production runs, so a turn here is a row the window reads.
+  const restoreStore = setBuildStore((await import("../server/build-store-postgres.js")).postgresBuildStore);
+  // Usage is recorded in that database and never billed: `billsLampcode` is
+  // false, so the waitlist and budget gates stay off (usage-ledger.ts).
+  const restoreLedger = setUsageLedger(localDatabaseLedger);
   // The user's own MCP servers (P2). Only on the local driver: the e2b driver
   // generates an app in a remote sandbox, where a server on this machine is
   // the wrong place for its tools to act. Connected lazily, on the first turn,
@@ -542,6 +583,12 @@ export async function installPieces<R extends BuildReporter | null>(
  * — that file is Lampcode's, whatever names it holds. A name the user's shell
  * or the project's .env set for their own app is theirs and still passes.
  */
+/** Another Lampcode has this folder's database open. Matched by name: the
+ *  class lives in a module this file reaches only dynamically. */
+export function isBusy(err: unknown): boolean {
+  return err instanceof Error && err.name === "LocalDatabaseBusyError";
+}
+
 /** The CLI's driver when `--driver` is absent — see the comment at the parse. */
 export const CLI_DEFAULT_DRIVER = "local" as const;
 
@@ -557,12 +604,20 @@ export type TurnRunner = (sessionId: string, projectId: string, prompt: string, 
  * `--help` pulls neither (bite 9).
  */
 export async function turnRunner(driverName: "e2b" | "local"): Promise<TurnRunner> {
-  if (driverName === "local") {
-    const { runLocalAgent } = await import("../build/run-local-agent.js");
-    return runLocalAgent;
-  }
-  const { runFastBuild } = await import("../build/run-fast-build.js");
-  return (sessionId, projectId, prompt, userId) => runFastBuild(sessionId, projectId, prompt, userId, false, true);
+  const run: TurnRunner =
+    driverName === "local"
+      ? (await import("../build/run-local-agent.js")).runLocalAgent
+      : await (async () => {
+          const { runFastBuild } = await import("../build/run-fast-build.js");
+          return (sessionId, projectId, prompt, userId) => runFastBuild(sessionId, projectId, prompt, userId, false, true);
+        })();
+  // A terminal turn has no route in front of it, so it inserts the session
+  // row the route inserts on the web and in the window (project-records.ts).
+  const { startTurnRow } = await import("./project-records.js");
+  return async (sessionId, projectId, prompt, userId) => {
+    await startTurnRow({ userId, projectId }, sessionId, prompt);
+    await run(sessionId, projectId, prompt, userId);
+  };
 }
 
 export async function hiddenFromCommands(config: Pick<LoadedConfig, "sources">): Promise<string[]> {
@@ -628,7 +683,7 @@ function whereLines(ctx: CommandContext, identity: LocalIdentity): string[] {
       : `  builds in a remote E2B sandbox. Your project's files are uploaded to it.`,
     "",
     `Records ${ctx.storeDir}`,
-    ...localStoreLimitations(ctx.storeDir).map((l) => `  · ${l}`),
+    ...recordLimitations(ctx.storeDir).map((l) => `  · ${l}`),
   ];
 }
 
@@ -788,15 +843,24 @@ async function buildInner(
 
   const identity = localIdentity(ctx.projectDir);
   const approver = await terminalApprover(ctx, null);
-  const pieces = await installPieces(
-    ctx,
-    new TerminalReporter({
-      write: ctx.io.out,
-      color: ctx.color,
-      onApprovalRequired: approver.onApprovalRequired,
-      onQuestionAsked: approver.onQuestionAsked,
-    }),
-  );
+  let pieces: Awaited<ReturnType<typeof installPieces<TerminalReporter>>>;
+  try {
+    pieces = await installPieces(
+      ctx,
+      new TerminalReporter({
+        write: ctx.io.out,
+        color: ctx.color,
+        onApprovalRequired: approver.onApprovalRequired,
+        onQuestionAsked: approver.onQuestionAsked,
+      }),
+    );
+  } catch (err) {
+    if (isBusy(err)) {
+      io.err((err as Error).message);
+      return 1;
+    }
+    throw err;
+  }
 
   try {
     for (const line of describeIdentity(identity)) io.out(line);
@@ -861,15 +925,26 @@ async function session(
   const { createInterface } = await import("node:readline/promises");
   const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
   const approver = await terminalApprover(ctx, rl);
-  const pieces = await installPieces(
-    ctx,
-    new TerminalReporter({
-      write: ctx.io.out,
-      color: ctx.color,
-      onApprovalRequired: approver.onApprovalRequired,
-      onQuestionAsked: approver.onQuestionAsked,
-    }),
-  );
+  let pieces: Awaited<ReturnType<typeof installPieces<TerminalReporter>>>;
+  try {
+    pieces = await installPieces(
+      ctx,
+      new TerminalReporter({
+        write: ctx.io.out,
+        color: ctx.color,
+        onApprovalRequired: approver.onApprovalRequired,
+        onQuestionAsked: approver.onQuestionAsked,
+      }),
+    );
+  } catch (err) {
+    rl.close();
+    interrupt.restore();
+    if (isBusy(err)) {
+      io.err((err as Error).message);
+      return 1;
+    }
+    throw err;
+  }
 
   try {
     const runTurn = await turnRunner(ctx.driverName);

@@ -337,7 +337,12 @@ async function runOne(name: string, redisUrl: string, out: string): Promise<void
   const { setBuildStore, buildStore } = await import("../../src/server/build-store.js");
   const { setBuildReporter } = await import("../../src/websocket/build-reporter.js");
   const { setUsageLedger, unrecordedLedger } = await import("../../src/agents/usage-ledger.js");
-  const { createLocalBuildStore } = await import("../../src/cli/local-build-store.js");
+  // A REAL database under the web store, the one the terminal and the window
+  // open (project-records.ts): runFastBuild's direct reads and writes land in
+  // Postgres as they do in production, instead of failing against nothing.
+  const { isolateHome, openTempRecords } = await import("../support/temp-records.js");
+  const { startTurnRow } = await import("../../src/cli/project-records.js");
+  isolateHome("lampcode-e2e-web-home-");
 
   const sandboxes = new Map<string, { kill: () => Promise<void> }>();
   const dirs: string[] = [];
@@ -375,15 +380,17 @@ async function runOne(name: string, redisUrl: string, out: string): Promise<void
   } as never);
   const events: Array<{ m: string; a: string }> = [];
   setBuildReporter(new Proxy({}, { get: (_t, m: string) => (...a: unknown[]) => { events.push({ m, a: JSON.stringify(a).slice(0, 4000) }); } }) as never);
-  setBuildStore(createLocalBuildStore({ root: mkdtempSync(join(tmpdir(), "lampcode-fake-store-")) }));
+  void setBuildStore;
+  const records = await openTempRecords(mkdtempSync(join(tmpdir(), "lampcode-fake-project-")));
   setUsageLedger(unrecordedLedger);
 
   const { runFastBuild } = await import("../../src/build/run-fast-build.js");
   const sessionId = randomUUID();
-  const projectId = `e2e-web-${name}`;
+  const { projectId, userId } = records.identity;
+  await startTurnRow(records.identity, sessionId, SC().prompt);
   await buildStore().markBuildStarted(projectId, sessionId, SC().prompt);
   const t0 = Date.now();
-  await runFastBuild(sessionId, projectId, SC().prompt, "e2e-web-user", false, true);
+  await runFastBuild(sessionId, projectId, SC().prompt, userId, false, true);
   const ms = Date.now() - t0;
   const session = await buildStore().readSession(sessionId);
   const files: Record<string, string> = {};

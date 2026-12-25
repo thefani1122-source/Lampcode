@@ -38,7 +38,7 @@ export const WALK_SKIP_DIRS: ReadonlySet<string> = new Set([
 ]);
 
 /** Files that tell an agent how this project wants to be worked on. */
-export const INSTRUCTION_FILES = ["LAMPCODE.md", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"] as const;
+export const INSTRUCTION_FILES = ["LAMPCODE.md", "AGENTS.md", "CONTRIBUTING.md"] as const;
 
 /** Manifests that say what kind of project this is, besides package.json. */
 const OTHER_MANIFESTS = [
@@ -235,14 +235,14 @@ export async function buildRepoMap(dir: string, options: RepoMapOptions = {}): P
   const present = new Set(all);
   const instructions = INSTRUCTION_FILES.filter((f) => present.has(f));
   if (instructions.length > 0) {
-    // LAMPCODE.md, AGENTS.md and CLAUDE.md are put in front of the model in
-    // full by the task itself (project-memory.ts, M6), so telling it to go and
-    // read them again would spend a round on text it already has.
+    // LAMPCODE.md and AGENTS.md are put in front of the model in full by the
+    // task itself (project-memory.ts, M6), so telling it to go and read them
+    // again would spend a round on text it already has.
     const inlined = instructions.filter((f) => (INLINED_INSTRUCTION_FILES as readonly string[]).includes(f));
     const toRead = instructions.filter((f) => !inlined.includes(f));
     lines.push(
       `Project instructions: ${instructions.join(", ")}.` +
-        (inlined.length > 0 ? ` ${inlined.join(", ")} ${inlined.length === 1 ? "is" : "are"} shown under PROJECT INSTRUCTIONS above.` : "") +
+        (inlined.length > 0 ? ` ${inlined.join(", ")} ${inlined.length === 1 ? "is" : "are"} shown under INSTRUCTIONS above.` : "") +
         (toRead.length > 0
           ? ` Read ${toRead.join(", ")} before changing anything; ${toRead.length === 1 ? "it says" : "they say"} how this project wants to be worked on.`
           : ""),

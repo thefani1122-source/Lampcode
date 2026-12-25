@@ -206,12 +206,12 @@ const big2First = big2.requests.find((r) => r.tools > 0);
 const recordLeftAfterBig2 = existsSync(unfinishedPath);
 const big3 = await run(["build", "continue", "--dir", bigProject, "--yes"], bigEnv);
 
-// Skills (2026-12-24): the repository's own .claude/skills, indexed in the task
+// Skills (2026-12-24): the repository's own .lampcode/skills, indexed in the task
 // and loaded on demand through load_skill.
 const skillProject = mkdtempSync(join(tmpdir(), "lampcode-e2e-skill-"));
-mkdirSync(join(skillProject, ".claude", "skills", "house-style"), { recursive: true });
+mkdirSync(join(skillProject, ".lampcode", "skills", "house-style"), { recursive: true });
 const SKILL_BODY_MARKER = "SKILL-BODY-MARKER: modules are kebab-case here.";
-writeFileSync(join(skillProject, ".claude", "skills", "house-style", "SKILL.md"),
+writeFileSync(join(skillProject, ".lampcode", "skills", "house-style", "SKILL.md"),
   `---\nname: house-style\ndescription: How this repository names its modules\n---\n${SKILL_BODY_MARKER}\n`);
 const skillEnv = { ...env, ...homeVars(mkdtempSync(join(tmpdir(), "lampcode-e2e-skillhome-"))) };
 const sk1 = await run(["build", SKILL_PROMPT, "--dir", skillProject, "--yes"], skillEnv);
@@ -455,7 +455,7 @@ ok("and finishes from there", big2.code === 0 && big2.out.includes(BIG_DONE_REPL
 ok("a plan finished in full clears the record", !recordLeftAfterBig2);
 ok("so a later \"continue\" is not handed finished work again", big3.out.includes(BIG_NOT_RESUMED_REPLY), big3.out.slice(-400));
 
-console.log("── skills: the repository's own .claude/skills ──");
+console.log("── skills: the repository's own .lampcode/skills ──");
 ok("the task lists the repo's skill by name and description, not its body",
   !!sk1First && /## Skills you can load[\s\S]*- project:house-style — "How this repository names its modules"/.test(sk1First.body) &&
   !sk1First.body.slice(0, sk1First.body.indexOf("USER MESSAGE")).includes(SKILL_BODY_MARKER),

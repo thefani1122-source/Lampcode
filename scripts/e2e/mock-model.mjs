@@ -52,7 +52,7 @@ export const TOOL_ABSENT_REPLY = "No tool-writing tool was offered to me.";
 export const BIG_PROMPT = "BIG-BUILD: build the whole level editor.";
 export const BIG_DONE_REPLY = "The level editor is finished: all three steps are done.";
 export const BIG_NOT_RESUMED_REPLY = "I was not told about any unfinished work.";
-// 2026-12-24: a skill the repository keeps in .claude/skills. The mock loads it
+// 2026-12-24: a skill the repository keeps in .lampcode/skills. The mock loads it
 // only when the task's index lists it, and quotes what load_skill returned.
 export const SKILL_PROMPT = "SKILL-USE: follow this repository's house style.";
 export const SKILL_REPLY = "The house-style skill said:";

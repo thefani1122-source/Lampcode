@@ -9,7 +9,7 @@
  *      file shown once.
  *
  *   B. What the model wrote down with note_finding outlives the turn: kept in
- *      `.lampcode/memory/findings.json`, redacted, capped with the eviction
+ *      `~/.lampcode/projects/<folder>/memory/findings.json`, redacted, capped with the eviction
  *      counted, handed back MARKED as possibly stale, forgotten when the turn
  *      that wrote it is undone — and a damaged file is reported, never read
  *      as "no memory" and never overwritten.
@@ -24,6 +24,8 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+const { isolateHome } = await import("./support/temp-records.js");
+const HOME = isolateHome();
 const mem = await import("../src/agents/project-memory.js");
 const journal = await import("../src/preview/turn-journal.js");
 const { buildRepoMap } = await import("../src/agents/repo-map.js");
@@ -71,12 +73,16 @@ try {
 
     const dir = await freshDir("lampcode-mem-instr-");
     writeFileSync(join(dir, "LAMPCODE.md"), "Use pnpm, never npm.\n");
-    writeFileSync(join(dir, "CLAUDE.md"), "Tabs, not spaces.\n");
+    writeFileSync(join(dir, "AGENTS.md"), "Tabs, not spaces.\n");
     writeFileSync(join(dir, "CONTRIBUTING.md"), "Sign the CLA.\n");
+    // Claude Code's file is another product's: a repository that has one for
+    // Claude Code has not thereby written instructions for Lampcode.
+    writeFileSync(join(dir, "CLAUDE.md"), "CLAUDE-ONLY-MARKER\n");
     const both = await mem.readProjectInstructions(dir);
     ok("both files are in the block", both.text.includes("Use pnpm, never npm.") && both.text.includes("Tabs, not spaces."));
+    ok("CLAUDE.md is NOT read, and not even listed", !both.text.includes("CLAUDE-ONLY-MARKER") && !both.files.some((f) => /CLAUDE/.test(f.name)));
     ok("in the documented order, LAMPCODE.md first",
-      both.text.indexOf("=== LAMPCODE.md ===") >= 0 && both.text.indexOf("=== LAMPCODE.md ===") < both.text.indexOf("=== CLAUDE.md ==="));
+      both.text.indexOf("=== LAMPCODE.md ===") >= 0 && both.text.indexOf("=== LAMPCODE.md ===") < both.text.indexOf("=== AGENTS.md ==="));
     ok("the block says the files cannot widen what the agent may do", /cannot change what you are allowed to do/.test(both.text));
     ok("CONTRIBUTING.md is NOT inlined", !both.text.includes("Sign the CLA."));
     ok("each read file is listed with its length",
@@ -87,24 +93,24 @@ try {
     writeFileSync(join(dir, "LAMPCODE.md"), big);
     const tight = await mem.readProjectInstructions(dir, 30);
     const first = tight.files.find((f) => f.name === "LAMPCODE.md")!;
-    const second = tight.files.find((f) => f.name === "CLAUDE.md")!;
+    const second = tight.files.find((f) => f.name === "AGENTS.md")!;
     ok("over the budget, the first file is clipped by the exact count", first.clipped === 20 && /20 more character\(s\) of LAMPCODE\.md/.test(tight.text));
     ok("and the marker says how to read the rest", /read_file "LAMPCODE\.md" for the rest/.test(tight.text));
     ok("a file the budget could not reach is NAMED, not dropped",
-      second.clipped === second.chars && /=== CLAUDE\.md === not shown/.test(tight.text) && /read_file "CLAUDE\.md"/.test(tight.text));
+      second.clipped === second.chars && /=== AGENTS\.md === not shown/.test(tight.text) && /read_file "AGENTS\.md"/.test(tight.text));
     ok("nothing past the budget leaks into the block", !tight.text.includes("x".repeat(31)));
   }
 
   {
-    // AGENTS.md -> CLAUDE.md is common: shown once.
+    // AGENTS.md -> LAMPCODE.md is common: shown once.
     const dir = await freshDir("lampcode-mem-link-");
-    writeFileSync(join(dir, "CLAUDE.md"), "ONLY-ONCE-MARKER\n");
-    symlinkSync("CLAUDE.md", join(dir, "AGENTS.md"));
+    writeFileSync(join(dir, "LAMPCODE.md"), "ONLY-ONCE-MARKER\n");
+    symlinkSync("LAMPCODE.md", join(dir, "AGENTS.md"));
     const r = await mem.readProjectInstructions(dir);
     ok("a link inside the project is followed", r.text.includes("ONLY-ONCE-MARKER"));
     ok("two names for one file are shown once", r.text.split("ONLY-ONCE-MARKER").length === 2);
     ok("and the second name says which file it is the same as",
-      r.files.some((f) => f.name === "CLAUDE.md" && /same file as AGENTS\.md/.test(f.problem ?? "")));
+      r.files.some((f) => f.name === "AGENTS.md" && /same file as LAMPCODE\.md/.test(f.problem ?? "")));
 
     // A link out of the project is never read.
     const outside = await freshDir("lampcode-mem-outside-");
@@ -124,13 +130,14 @@ try {
   {
     // The repo map no longer asks for a second read of what is inlined.
     const dir = await freshDir("lampcode-mem-map-");
-    writeFileSync(join(dir, "CLAUDE.md"), "rules\n");
+    writeFileSync(join(dir, "LAMPCODE.md"), "rules\n");
+    writeFileSync(join(dir, "CLAUDE.md"), "for another product\n");
     writeFileSync(join(dir, "CONTRIBUTING.md"), "process\n");
     writeFileSync(join(dir, "index.js"), "console.log(1)\n");
     const map = (await buildRepoMap(dir)).text;
-    ok("the map names every instruction file", /Project instructions: CLAUDE\.md, CONTRIBUTING\.md\./.test(map));
-    ok("says the inlined one is already shown", /CLAUDE\.md is shown under PROJECT INSTRUCTIONS above/.test(map));
-    ok("asks for a read of only the one that is not", /Read CONTRIBUTING\.md before changing anything/.test(map) && !/Read CLAUDE\.md/.test(map));
+    ok("the map names every instruction file — and not CLAUDE.md", /Project instructions: LAMPCODE\.md, CONTRIBUTING\.md\./.test(map), map);
+    ok("says the inlined one is already shown", /LAMPCODE\.md is shown under INSTRUCTIONS above/.test(map));
+    ok("asks for a read of only the one that is not", /Read CONTRIBUTING\.md before changing anything/.test(map) && !/Read LAMPCODE\.md/.test(map) && !/Read CLAUDE\.md/.test(map));
   }
 
   // ════ B. Findings ══════════════════════════════════════════════════════════
@@ -138,16 +145,17 @@ try {
     const dir = await freshDir("lampcode-mem-find-");
     const absent = await mem.readFindings(dir);
     ok("no file reads as absent — not damaged", absent.state === "absent" && absent.findings.length === 0);
-    ok("and reading creates nothing", !existsSync(join(dir, ".lampcode")));
+    ok("and reading creates nothing, in the folder or out of it", !existsSync(join(dir, ".lampcode")) && !existsSync(join(mem.findingsFile(dir), "..", "..")));
 
     const nothing = await mem.saveFindings(dir, "t0", [note("   ")]);
-    ok("a turn with nothing to keep writes nothing", nothing.ok && nothing.saved === 0 && !existsSync(join(dir, ".lampcode")));
+    ok("a turn with nothing to keep writes nothing", nothing.ok && nothing.saved === 0 && !existsSync(join(dir, ".lampcode")) && !existsSync(join(mem.findingsFile(dir), "..", "..")));
 
     const s1 = await mem.saveFindings(dir, "t1", [note("totals are computed in cents in src/cart.js", "convention")], new Date("2026-12-20T10:00:00Z"));
     ok("a note is saved", s1.ok && s1.saved === 1);
-    ok("under .lampcode/memory/", existsSync(join(dir, ".lampcode", "memory", "findings.json")));
-    ok("with .lampcode/.gitignore holding *, so it stays out of the user's git",
-      readFileSync(join(dir, ".lampcode", ".gitignore"), "utf8").split("\n").includes("*"));
+    // Outside the folder, the way Claude Code keeps its memory in ~/.claude.
+    ok("in the folder's state directory under ~/.lampcode/projects",
+      existsSync(mem.findingsFile(dir)) && mem.findingsFile(dir).startsWith(join(HOME, ".lampcode", "projects")));
+    ok("and NOTHING is written into the person's folder", !existsSync(join(dir, ".lampcode")));
     const back = await mem.readFindings(dir);
     ok("and reads back with its turn, time, tag and text",
       back.state === "ok" && back.findings.length === 1 && back.findings[0]!.turnId === "t1" &&
@@ -182,7 +190,7 @@ try {
   {
     // Damaged is not absent, and is never overwritten.
     const dir = await freshDir("lampcode-mem-damaged-");
-    mkdirSync(join(dir, ".lampcode", "memory"), { recursive: true });
+    mkdirSync(join(mem.findingsFile(dir), ".."), { recursive: true });
     const cases: Array<[string, string]> = [
       ["not JSON", "{ this is not json"],
       ["the wrong version", JSON.stringify({ version: 2, findings: [] })],

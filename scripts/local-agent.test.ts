@@ -38,7 +38,9 @@ const { buildRepoMap } = await import("../src/agents/repo-map.js");
 const local = await import("../src/build/run-local-agent.js");
 const { setBuildStore } = await import("../src/server/build-store.js");
 const { setBuildReporter } = await import("../src/websocket/build-reporter.js");
-const { createLocalBuildStore } = await import("../src/cli/local-build-store.js");
+const { isolateHome, openTempRecords } = await import("./support/temp-records.js");
+const { startTurnRow } = await import("../src/cli/project-records.js");
+isolateHome();
 const { setSandboxDriver } = await import("../src/preview/sandbox-driver.js");
 const { TerminalReporter, summaryAlreadySaid } = await import("../src/cli/terminal-reporter.js");
 const { CLI_DEFAULT_DRIVER, turnRunner } = await import("../src/cli/main.js");
@@ -260,7 +262,7 @@ ok("no history, no history block", !local.localTaskDescription({ history: [], re
 
 // Behavioural: without a folder of the user's, a turn is refused out loud.
 const storeDir = await mkdtemp(join(tmpdir(), "lampcode-local-agent-store-"));
-const restoreStore = setBuildStore(createLocalBuildStore({ root: storeDir }));
+const records = await openTempRecords(storeDir);
 const calls: Array<{ name: string; args: unknown[] }> = [];
 const recorder = new Proxy({}, {
   get: (_t, name) => (...args: unknown[]) => {
@@ -282,18 +284,22 @@ const restoreDriver = setSandboxDriver({
 } as never);
 try {
   const sessionId = "00000000-0000-4000-8000-000000000001";
-  await local.runLocalAgent(sessionId, "local-proj", "do something", "local-user");
+  await startTurnRow(records.identity, sessionId, "do something");
+  await local.runLocalAgent(sessionId, records.identity.projectId, "do something", records.identity.userId);
   const failed = calls.find((c) => c.name === "buildFailed");
   const reason = String((failed?.args[1] as { reason?: string } | undefined)?.reason ?? "");
   ok("without the user's folder the turn FAILS, it does not fall back", failed !== undefined, calls.map((c) => c.name).join(", "));
   ok("and says which driver to use", /--driver local/.test(reason), reason);
   ok("nothing claimed completion", !calls.some((c) => c.name === "buildComplete"));
-  const record = JSON.parse(readFileSync(join(storeDir, "sessions", `${sessionId}.json`), "utf8")) as { status?: string; error?: string };
+  const { db } = await import("../src/db/client.js");
+  const { buildSessions } = await import("../src/db/schema.js");
+  const { eq } = await import("drizzle-orm");
+  const [record = {}] = (await db.select({ status: buildSessions.status, error: buildSessions.error }).from(buildSessions).where(eq(buildSessions.id, sessionId))) as Array<{ status?: string; error?: string | null }>;
   ok("the record reads failed, with the reason", record.status === "failed" && /--driver local/.test(record.error ?? ""), JSON.stringify(record));
 } finally {
   restoreDriver();
   restoreReporter();
-  restoreStore();
+  await records.close();
 }
 
 // ── 6. the terminal ─────────────────────────────────────────────────────────
@@ -306,7 +312,16 @@ ok("the server's own default is unchanged",
 ok("no CLI turn calls the build loop directly any more — it goes through turnRunner",
   (mainCode.match(/runFastBuild\(/g) ?? []).length === 1 && (mainCode.match(/await turnRunner\(/g) ?? []).length === 3,
   `${(mainCode.match(/runFastBuild\(/g) ?? []).length} direct, ${(mainCode.match(/await turnRunner\(/g) ?? []).length} via turnRunner`);
-ok("turnRunner gives the local driver the local agent", (await turnRunner("local")) === local.runLocalAgent);
+{
+  // A terminal turn has no route in front of it, so the runner inserts the
+  // session row the route inserts on the web — then runs the local agent.
+  const runnerSrc = stripComments(readFileSync("src/cli/main.ts", "utf8"));
+  const body = runnerSrc.slice(runnerSrc.indexOf("export async function turnRunner"), runnerSrc.indexOf("export async function hiddenFromCommands"));
+  ok("turnRunner gives the local driver the local agent", /\(await import\("\.\.\/build\/run-local-agent\.js"\)\)\.runLocalAgent/.test(body));
+  const insertAt = body.indexOf("await startTurnRow(");
+  const runAt = body.indexOf("await run(sessionId");
+  ok("and inserts the turn's session row first", insertAt >= 0 && runAt >= 0 && insertAt < runAt, `${insertAt} ${runAt}`);
+}
 ok("the help text says local is the default", /local \(work in this folder, the default\)/.test(readFileSync("src/cli/args.ts", "utf8")));
 
 const printed: string[] = [];

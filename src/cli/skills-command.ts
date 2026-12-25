@@ -41,10 +41,10 @@ export async function skillsLines(projectDir: string, userId: string): Promise<s
     out.push(`  ✗ this project's skills could not be read: ${(err as Error).message}`);
     return [];
   });
-  out.push(`This project's skills (.agents/skills, .claude/skills): ${project.length}`);
+  out.push(`This project's skills (.lampcode/skills, .agents/skills): ${project.length}`);
   for (const s of project) out.push(`  · ${s.name} — ${clip(s.description, 90)}`);
   const personal = await listPersonalSkills(homedir()).catch(() => []);
-  out.push(`Your own skills (~/.agents/skills, ~/.claude/skills): ${personal.length}`);
+  out.push(`Your own skills (~/.lampcode/skills, ~/.agents/skills): ${personal.length}`);
   for (const s of personal) out.push(`  · ${s.name} — ${clip(s.description, 90)}`);
   out.push(`Shipped with Lampcode: ${BUNDLED_SKILLS.length}`);
   for (const s of BUNDLED_SKILLS) out.push(`  · ${s.name} — ${clip(s.description, 90)}`);

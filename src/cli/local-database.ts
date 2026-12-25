@@ -24,6 +24,7 @@
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { LOCAL_SCHEMA_HASH, LOCAL_SCHEMA_SQL } from "../db/local-schema.js";
+import { stateDirs } from "../preview/project-state.js";
 
 export class LocalDatabaseBusyError extends Error {
   constructor(readonly dataDir: string, readonly pid: number) {
@@ -75,9 +76,22 @@ function takeLock(lockPath: string, dataDir: string): () => void {
   throw new Error(`Could not take the lock on ${dataDir}.`);
 }
 
+/** Databases THIS process has open. The lock file cannot say so: it holds a
+ *  pid, and a pid that is this process's own is also what a stale lock left by
+ *  an earlier process with a recycled pid looks like. */
+const openHere = new Set<string>();
+
 export async function openLocalDatabase(dataDir: string): Promise<LocalDatabase> {
   mkdirSync(dirname(dataDir), { recursive: true, mode: 0o700 });
-  const release = takeLock(`${dataDir}.lock`, dataDir);
+  // Another process first, so its refusal names THAT process; then this one.
+  // A second open here must not release the lock: the first open owns it.
+  const releaseLock = takeLock(`${dataDir}.lock`, dataDir);
+  if (openHere.has(dataDir)) throw new LocalDatabaseBusyError(dataDir, process.pid);
+  openHere.add(dataDir);
+  const release = (): void => {
+    openHere.delete(dataDir);
+    releaseLock();
+  };
   try {
     const { PGlite } = await import("@electric-sql/pglite");
     const { drizzle } = await import("drizzle-orm/pglite");
@@ -137,7 +151,7 @@ async function readSchemaHash(pg: import("@electric-sql/pglite").PGlite): Promis
 }
 
 export function localDatabaseDir(projectDir: string): string {
-  return `${projectDir}/.lampcode/db`;
+  return stateDirs.database(projectDir);
 }
 
 

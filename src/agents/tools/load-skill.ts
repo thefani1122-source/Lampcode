@@ -50,8 +50,8 @@ export const loadSkillHandler: ToolHandler = async (
     if (skillName.startsWith(PERSONAL_SKILL_NAME_PREFIX)) {
       const personal = await readPersonalSkill(homedir(), skillName);
       if (!personal) {
-        return 'Error: personal skill "' + skillName + '" is unavailable. It must be ~/.agents/skills/<name>/SKILL.md ' +
-          "or ~/.claude/skills/<name>/SKILL.md with a description in its frontmatter.";
+        return 'Error: personal skill "' + skillName + '" is unavailable. It must be ~/.lampcode/skills/<name>/SKILL.md ' +
+          "or ~/.agents/skills/<name>/SKILL.md with a description in its frontmatter.";
       }
       return untrustedSkill("PERSONAL", personal.name, personal.body);
     }
@@ -124,7 +124,7 @@ export const loadSkillHandler: ToolHandler = async (
     if (!projectSkill) {
       return (
         'Error: project skill "' + skillName + '" is unavailable. Add a valid ' +
-        '".agents/skills/<name>/SKILL.md" or ".claude/skills/<name>/SKILL.md" ' +
+        '".lampcode/skills/<name>/SKILL.md" or ".agents/skills/<name>/SKILL.md" ' +
         "with frontmatter containing a non-empty description, then retry."
       );
     }

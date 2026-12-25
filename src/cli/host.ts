@@ -165,7 +165,17 @@ export async function host(ctx: HostContext, deps: HostDeps): Promise<number> {
 
   const interrupt = deps.installInterruptHandler({ io: ctx.io, exit: (code) => process.exit(code) });
   const identity = deps.identity(ctx.projectDir);
-  const pieces = await deps.installPieces(ctx, reporter);
+  let pieces: Awaited<ReturnType<typeof deps.installPieces>>;
+  try {
+    pieces = await deps.installPieces(ctx, reporter);
+  } catch (err) {
+    interrupt.restore();
+    if (err instanceof Error && err.name === "LocalDatabaseBusyError") {
+      reporter.problem("host", err.message);
+      return 1;
+    }
+    throw err;
+  }
   // Registered only after `installPieces`, for the reason `registerCleanup`
   // states: the sandbox step must come after the module graph holds
   // `e2b-service`, because importing that module cold hangs.

@@ -23,7 +23,9 @@ import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withRecording } from "../src/cli/recording-reporter.js";
-import { createLocalBuildStore } from "../src/cli/local-build-store.js";
+import { isolateHome, openTempRecords } from "./support/temp-records.js";
+import { startTurnRow } from "../src/cli/project-records.js";
+import { buildStore } from "../src/server/build-store.js";
 import { setBuildStore, type BuildStore, type StoredMessage } from "../src/server/build-store.js";
 import {
   loadProjectConversation,
@@ -149,17 +151,19 @@ async function main(): Promise<void> {
     }
   }
 
-  // ── 2. the whole chain, on a real directory ─────────────────────────────
+  // ── 2. the whole chain, on the real database the terminal and window share ─
+  isolateHome();
   const root = await mkdtemp(join(tmpdir(), "lampcode-history-"));
+  const records = await openTempRecords(root);
+  const proj = records.identity.projectId;
   try {
-    const local = createLocalBuildStore({ root });
-    const restore = setBuildStore(local);
-    try {
+    {
       const wrapped = withRecording(recordingInner().reporter, recordEvent);
 
       // Turn one: a question, some reasoning, a tool that found something,
       // and an answer.
-      await local.markBuildStarted("proj", "turn-1", "what routes does this app have");
+      await startTurnRow(records.identity, "turn-1", "what routes does this app have");
+      await buildStore().markBuildStarted(proj, "turn-1", "what routes does this app have");
       recordUserPrompt("turn-1", "what routes does this app have");
       wrapped.thinking("turn-1", { sessionId: "turn-1", text: "Let me look." });
       wrapped.emitToRoom("turn-1", "build:tool_call", { sessionId: "turn-1", tool: "grep", toolCallId: "t1" });
@@ -172,16 +176,15 @@ async function main(): Promise<void> {
       });
       await settleRecorder();
 
-      const rows = JSON.parse(await readFile(join(root, "messages", "turn-1.json"), "utf8")) as StoredMessage[];
-      ok("the turn's rows reached the local store's file",
-        rows.some((r) => r.role === "assistant" && r.content.includes("/api/todos")),
-        JSON.stringify(rows.map((r) => r.role)));
-      ok("every row is attached to the session's project",
-        rows.length > 0 && rows.every((r) => r.projectId === "proj"));
+      const sources = await buildStore().conversationSources(proj, 10);
+      const flat = JSON.stringify(sources);
+      ok("the turn's rows reached the folder's database", flat.includes("/api/todos"), flat.slice(0, 400));
+      ok("and are found through the folder's project", sources.length > 0);
 
       // Turn two asks a follow-up. What it reads back is what the model sees.
-      await local.markBuildStarted("proj", "turn-2", "ok add a delete route to that");
-      const history = await loadProjectConversation("proj", { excludeSessionId: "turn-2" });
+      await startTurnRow(records.identity, "turn-2", "ok add a delete route to that");
+      await buildStore().markBuildStarted(proj, "turn-2", "ok add a delete route to that");
+      const history = await loadProjectConversation(proj, { excludeSessionId: "turn-2" });
       const text = history.map((t) => `${t.role}: ${t.content}`).join("\n");
       ok("the next turn sees the previous QUESTION",
         history.some((t) => t.role === "user" && t.content.includes("what routes does this app have")), text);
@@ -193,10 +196,9 @@ async function main(): Promise<void> {
         !text.includes("ok add a delete route"), text);
       ok("oldest first, as the model reads it",
         history[0]?.role === "user", text);
-    } finally {
-      restore();
     }
   } finally {
+    await records.close();
     await rm(root, { recursive: true, force: true });
   }
 

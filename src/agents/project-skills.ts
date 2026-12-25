@@ -1,13 +1,16 @@
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
-const SKILL_ROOTS = [".agents/skills", ".claude/skills"] as const;
+// Lampcode's own folder first, then the vendor-neutral one. Not `.claude/skills`:
+// that is Claude Code's, and a skill written for another product is not one
+// the person wrote for this one (2026-12-25).
+const SKILL_ROOTS = [".lampcode/skills", ".agents/skills"] as const;
 const MAX_PROJECT_SKILLS = 30;
 const MAX_SKILL_BYTES = 24 * 1024;
 const MAX_INDEX_DESCRIPTION_CHARS = 280;
 const PROJECT_SKILL_PREFIX = "project:";
 const SKILL_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
-const PROJECT_SKILL_PATH_RE = /^(\.agents|\.claude)\/skills\/([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)\/SKILL\.md$/;
+const PROJECT_SKILL_PATH_RE = /^(\.lampcode|\.agents)\/skills\/([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)\/SKILL\.md$/;
 
 export interface ProjectSkill {
   /** Stable tool-facing identifier, e.g. project:frontend-design. */
@@ -265,10 +268,10 @@ export async function readProjectSkill(
 export const PROJECT_SKILL_NAME_PREFIX = PROJECT_SKILL_PREFIX;
 
 /**
- * The person's OWN skills on this machine (2026-12-24): `~/.agents/skills`
- * and `~/.claude/skills`, the same two layouts a project uses, so a skill
- * written for Claude Code or for the agents-skills convention works here
- * unchanged. Terminal and window only — on the web the home directory is the
+ * The person's OWN skills on this machine (2026-12-24): `~/.lampcode/skills`
+ * and `~/.agents/skills`, the same two layouts a project uses. (The installed
+ * library's records live in `~/.lampcode/skills` too, as `<uuid>.json` files;
+ * a skill is a FOLDER holding SKILL.md, so neither reader sees the other's.) Terminal and window only — on the web the home directory is the
  * server's, and load_skill reaches this only through the local library path.
  *
  * Every rule of a project skill applies (folder name is the identifier,

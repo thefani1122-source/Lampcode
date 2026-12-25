@@ -108,8 +108,11 @@ console.log("\n── only the terminal installs another ledger ──");
   ok("and nothing outside src/cli/ does: a server that installed it would stop charging",
     installers.every((f) => f.startsWith("src/cli/")), installers.join(", "));
   const main = code("src/cli/main.ts");
-  ok("the CLI installs the unrecorded ledger with the rest of its pieces",
-    /const restoreLedger = setUsageLedger\(unrecordedLedger\);/.test(main));
+  // Since 2026-12-25 every terminal command that builds opens the folder's
+  // database (project-records.ts), so usage is RECORDED there and still never
+  // billed — the ledger the window's engine already used.
+  ok("the CLI installs the local database ledger with the rest of its pieces",
+    /const restoreLedger = setUsageLedger\(localDatabaseLedger\);/.test(main));
   ok("and puts the previous one back when it is done", /restoreLedger\(\);/.test(main));
   ok("the server entry installs none", !code("src/server/index.ts").includes("setUsageLedger"));
 }

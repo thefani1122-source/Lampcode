@@ -28,10 +28,12 @@
 
 import { readFile, rm, mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { ensureIgnored, writeAtomic } from "../preview/turn-journal.js";
+import { writeAtomic } from "../preview/turn-journal.js";
+import { ensureProjectStateDir, stateDirs } from "../preview/project-state.js";
 import { redactShellOutput } from "../verify/shell-policy.js";
 
-export const UNFINISHED_PATH = ".lampcode/memory/unfinished.json";
+/** Beside findings.json, in the folder's state directory (project-state.ts). */
+export const UNFINISHED_FILE = "unfinished.json";
 
 /** The same three states the plan tool uses. Restated rather than imported:
  *  `tools/plan.ts` reaches the build reporter, and this module must not. */
@@ -64,7 +66,7 @@ const REQUEST_MAX_CHARS = 2_000;
 const CHANGED_MAX = 60;
 
 export function unfinishedFile(dir: string): string {
-  return join(dir, UNFINISHED_PATH);
+  return join(stateDirs.memory(dir), UNFINISHED_FILE);
 }
 
 function isStep(v: unknown): v is UnfinishedStep {
@@ -182,8 +184,8 @@ export async function applyUnfinished(dir: string, decision: UnfinishedDecision)
     await clearUnfinished(dir);
     return;
   }
-  await ensureIgnored(dir);
-  await mkdir(join(dir, ".lampcode", "memory"), { recursive: true });
+  await ensureProjectStateDir(dir);
+  await mkdir(stateDirs.memory(dir), { recursive: true, mode: 0o700 });
   await writeAtomic(unfinishedFile(dir), JSON.stringify({ version: 1, work: decision.work }, null, 2) + "\n");
 }
 
