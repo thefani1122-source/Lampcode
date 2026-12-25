@@ -158,7 +158,7 @@ try {
   await page.click("#memory");
   await waitForResult("memory", 1);
   const mem = await resultsFor("memory");
-  ok("Memory answers from the engine", /Project instructions: none/.test(mem[0] ?? ""), mem[0]);
+  ok("Memory answers from the engine", /^Instructions: none\. Put a LAMPCODE\.md/.test(mem[0] ?? ""), mem[0]);
 
   // ── 3. undo, really ─────────────────────────────────────────────────────
   console.log("── undo ──");

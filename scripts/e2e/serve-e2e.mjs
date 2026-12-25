@@ -89,6 +89,20 @@ function rawGet(url, headers) {
   });
 }
 
+// ── 0. the terminal and the window share ONE store (2026-12-25) ──────────────
+// A turn taken with `lampcode build` BEFORE the engine starts must be in the
+// engine's history afterwards: the same database, outside the folder.
+const TERMINAL_PROMPT = "write a hello page from the terminal";
+const terminalTurn = await new Promise((res) => {
+  const c = spawn(process.execPath, [BIN, "build", TERMINAL_PROMPT, "--dir", project, "--yes"], { env, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  c.stdout.on("data", (d) => (out += d));
+  c.stderr.on("data", (d) => (out += d));
+  c.once("exit", (code) => res({ code, out }));
+});
+ok("a terminal turn runs in the folder first", terminalTurn.code === 0, terminalTurn.out.slice(-1200));
+ok("…and leaves nothing of Lampcode's inside the folder", !existsSync(join(project, ".lampcode")));
+
 const first = startEngine();
 let ready;
 try {
@@ -132,6 +146,23 @@ const row = projects.body?.projects?.find((p) => p.id === ready.projectId);
 ok("GET /api/projects lists this folder as one project", projects.status === 200 && row?.mode === "fast", JSON.stringify(projects.body).slice(0, 300));
 ok("GET /api/projects/:id answers for it", (await call(`/api/projects/${ready.projectId}`)).status === 200);
 ok("/api/local/info names this folder", (await call("/api/local/info")).body?.projectDir === project);
+{
+  const before = await call(`/api/build/${ready.projectId}/sessions`);
+  ok("the window lists the turn the TERMINAL took — one store for both",
+    before.status === 200 && before.body?.sessions?.some((s) => s.prompt === TERMINAL_PROMPT || JSON.stringify(s).includes(TERMINAL_PROMPT)),
+    JSON.stringify(before.body).slice(0, 500));
+  // And while the window holds the folder, the terminal is refused for it —
+  // by name, before it spends anything.
+  const refused = await new Promise((res) => {
+    const c = spawn(process.execPath, [BIN, "build", "anything", "--dir", project, "--yes"], { env, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    c.stdout.on("data", (d) => (out += d));
+    c.stderr.on("data", (d) => (out += d));
+    c.once("exit", (code) => res({ code, out }));
+  });
+  ok("a terminal build on a folder the window has open is refused, naming the engine",
+    refused.code === 1 && /Another Lampcode engine \(process \d+\) has this folder's database open/.test(refused.out), refused.out.slice(-600));
+}
 
 // ── 3. a turn, through POST /api/build/fast and the socket ──────────────────
 const started = await call("/api/build/fast", { method: "POST", body: JSON.stringify({ projectId: ready.projectId, prompt: "add a counter page" }) });

@@ -329,7 +329,7 @@ try {
 
     const prompt = await readFile(new URL("../src/agents/prompt-builder.ts", import.meta.url), "utf8");
     ok("the local prompt tells the model its notes are kept for later turns", /kept for LATER turns in this folder/.test(prompt));
-    ok("and how to treat the two blocks", /PROJECT INSTRUCTIONS[\s\S]{0,200}WHAT YOU FOUND IN EARLIER TURNS/.test(prompt));
+    ok("and how to treat the two blocks", /INSTRUCTIONS \(LAMPCODE\.md[\s\S]{0,200}WHAT YOU FOUND IN EARLIER TURNS/.test(prompt));
 
     // The tool's own description is shared by both surfaces, so it must be
     // true on both: before M6 it promised the terminal's agent a search tool

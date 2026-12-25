@@ -179,7 +179,7 @@ try {
   // ── Memory, Forget ──
   await page.getByRole("button", { name: "Memory" }).first().click();
   await page.getByTestId("local-folder-lines").waitFor({ timeout: 15_000 });
-  ok("Memory shows what each turn is handed here", /Project instructions/.test(await page.getByTestId("local-folder-lines").innerText()));
+  ok("Memory shows what each turn is handed here", /Instructions: none\. Put a LAMPCODE\.md/.test(await page.getByTestId("local-folder-lines").innerText()));
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Forget" }).first().click();
   ok("Forget asks before it forgets", await page.getByText("Forget this folder's memory?").isVisible());

@@ -28,9 +28,10 @@
  * printed, because a summary line is not evidence.
  */
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   BUILD_REPLY, CHECK_FAILURE_TEXT, FINDING_TEXT, INSTALL_COMMAND, INSTALL_REPLY, MCP_ABSENT_REPLY, MCP_PROMPT, MCP_REPLY, NOTE_PROMPT, TOOL_ABSENT_REPLY, TOOL_AGAIN_PROMPT, TOOL_PROMPT, TOOL_REPLY,
@@ -65,6 +66,29 @@ const ok = (name, cond, detail) => {
     console.log(`✘ ${name}${detail ? `\n    ${detail}` : ""}`);
   }
 };
+
+// Lampcode's records for a folder live OUTSIDE it, in
+// <home>/.lampcode/projects/<folder>-<hash>/ (src/preview/project-state.ts).
+// Mirrored here because this script runs the BUILT engine and cannot import
+// TypeScript; a drift shows as a directory that does not exist — a red.
+function stateDirOf(homeDir, projectDir) {
+  const full = resolve(projectDir);
+  const hash = createHash("sha256").update(WINDOWS ? full.toLowerCase() : full).digest("hex").slice(0, 12);
+  const name = basename(full).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+/, "").slice(0, 40) || "folder";
+  return join(homeDir, ".lampcode", "projects", `${name}-${hash}`);
+}
+/** Rows from the folder's database — the one the terminal and the window share. */
+async function queryRecords(homeDir, projectDir, sql) {
+  const dataDir = join(stateDirOf(homeDir, projectDir), "db");
+  if (!existsSync(dataDir)) return null;
+  const { PGlite } = await import("@electric-sql/pglite");
+  const pg = new PGlite(dataDir);
+  try {
+    return (await pg.query(sql)).rows;
+  } finally {
+    await pg.close();
+  }
+}
 
 const mock = await startMockModel();
 const project = mkdtempSync(join(tmpdir(), "lampcode-e2e-project-"));
@@ -158,9 +182,8 @@ const INSTRUCTION_MARKER = "INSTRUCTION-MARKER: indent with tabs in this reposit
 writeFileSync(join(checkedProject, "LAMPCODE.md"), `# How to work here\n${INSTRUCTION_MARKER}\n`);
 const t5 = await run(["build", NOTE_PROMPT, "--dir", checkedProject, "--yes"]);
 writeFileSync(join(home, "turn-5.log"), t5.out);
-const findingsAfterT5 = existsSync(join(checkedProject, ".lampcode", "memory", "findings.json"))
-  ? readFileSync(join(checkedProject, ".lampcode", "memory", "findings.json"), "utf8")
-  : null;
+const findingsPath = join(stateDirOf(home, checkedProject), "memory", "findings.json");
+const findingsAfterT5 = existsSync(findingsPath) ? readFileSync(findingsPath, "utf8") : null;
 const t6 = await run(["build", RECALL_PROMPT, "--dir", checkedProject, "--yes"]);
 writeFileSync(join(home, "turn-6.log"), t6.out);
 // P2: an MCP server from the project's own .mcp.json — the real stdio fixture.
@@ -198,7 +221,7 @@ const bigProject = mkdtempSync(join(tmpdir(), "lampcode-e2e-big-"));
 const bigEnv = { ...env, ...homeVars(mkdtempSync(join(tmpdir(), "lampcode-e2e-bighome-"))) };
 const big1 = await run(["build", BIG_PROMPT, "--dir", bigProject, "--yes"], { ...bigEnv, AGENTIC_MAX_TURNS: "3" });
 writeFileSync(join(home, "turn-big-1.log"), big1.out);
-const unfinishedPath = join(bigProject, ".lampcode", "memory", "unfinished.json");
+const unfinishedPath = join(stateDirOf(bigEnv.HOME, bigProject), "memory", "unfinished.json");
 const kept = existsSync(unfinishedPath) ? JSON.parse(readFileSync(unfinishedPath, "utf8")) : null;
 const big2 = await run(["build", "continue", "--dir", bigProject, "--yes"], bigEnv);
 writeFileSync(join(home, "turn-big-2.log"), big2.out);
@@ -258,7 +281,8 @@ ok("no attempt to reach Redis on localhost", !/6379|ECONNREFUSED/.test(t1.out + 
 ok("the user's .env is byte-identical", readFileSync(join(project, ".env"), "utf8") === USER_ENV);
 ok("no .env.local was written into the user's folder", !existsSync(join(project, ".env.local")));
 ok("no workspace/ folder at the top of the user's folder", !existsSync(join(project, "workspace")));
-ok("the records live under .lampcode/", existsSync(join(project, ".lampcode", "sessions")));
+ok("the records live OUTSIDE the folder, in ~/.lampcode/projects — the folder gets no .lampcode/",
+  existsSync(join(stateDirOf(home, project), "db")) && !existsSync(join(project, ".lampcode")));
 // Phase 2, M1: the user's folder is the workspace.
 // Read before `lampcode undo` below removes it again.
 ok("the built file app/page.tsx is in the user's folder", pageBeforeUndo);
@@ -303,10 +327,8 @@ ok("the turn that answered was sent turn 1's QUESTION",
   answering.some((r) => r.body.includes(FIRST_PROMPT)),
   `${answering.length} tool-carrying request(s)`);
 ok("and turn 1's ANSWER", answering.some((r) => r.body.includes(BUILD_REPLY)));
-const messages = existsSync(join(project, ".lampcode", "messages"))
-  ? readdirSync(join(project, ".lampcode", "messages"))
-  : [];
-ok("both turns left a conversation record", messages.length >= 2, messages.join(", "));
+const messageSessions = (await queryRecords(home, project, "SELECT DISTINCT session_id FROM build_messages")) ?? [];
+ok("both turns left a conversation record in the folder's database", messageSessions.length >= 2, JSON.stringify(messageSessions));
 
 console.log("── turn 3: an install, with no terminal to ask ──");
 ok("the turn finishes and exits 0", t3.code === 0, `exit ${t3.code}`);
@@ -325,12 +347,8 @@ ok("it failed first, and the terminal says so", /✗ npm test failed \(exit 1/.t
 const nudged = t4.requests.find((r) => r.body.includes("do not agree"));
 // What the check said, for the failure detail: a red here on another OS is
 // otherwise one sentence with nothing to act on (bite 32).
-const t4Checks = (() => {
-  const dir = join(checkedProject, ".lampcode", "sessions");
-  if (!existsSync(dir)) return "no records";
-  return readdirSync(dir).filter((f) => f.endsWith(".json"))
-    .map((f) => JSON.stringify(JSON.parse(readFileSync(join(dir, f), "utf8")).buildOutcome?.projectChecks ?? null)).join("\n");
-})();
+const records = (await queryRecords(home, checkedProject, "SELECT status, build_outcome AS \"buildOutcome\" FROM build_sessions")) ?? [];
+const t4Checks = records.length === 0 ? "no records" : records.map((r) => JSON.stringify(r.buildOutcome?.projectChecks ?? null)).join("\n");
 ok("the model was handed the failure with the check's own output",
   nudged !== undefined && nudged.body.includes(CHECK_FAILURE_TEXT) && nudged.body.includes("npm test"),
   `checks: ${t4Checks.slice(0, 1500)}\nterminal: ${t4.out.slice(-1500)}`);
@@ -338,10 +356,6 @@ ok("after the model's fix it passed", /✓ npm test passed/.test(t4.out));
 ok("and the closing line says the change is verified", t4.out.includes("Verified: the project's own checks pass."));
 ok("the check's fix is on disk", existsSync(join(checkedProject, "fixed.txt")));
 ok("the model was asked a bounded number of times", t4.requests.length <= 6, `${t4.requests.length} requests`);
-const sessionsDir = join(checkedProject, ".lampcode", "sessions");
-const records = existsSync(sessionsDir)
-  ? readdirSync(sessionsDir).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(sessionsDir, f), "utf8")))
-  : [];
 const rec = records.find((r) => JSON.stringify(r).includes("projectChecks"));
 const recText = JSON.stringify(rec ?? {});
 ok("the record holds the check's verdict, and the turn is a SUCCESS because it was measured",
@@ -353,8 +367,8 @@ console.log("── memory: instruction files and findings (M6) ──");
 ok("the noting turn finishes and exits 0", t5.code === 0, `exit ${t5.code}\n${t5.out.slice(-1500)}`);
 const t5First = t5.requests.find((r) => r.tools > 0);
 ok("the project's LAMPCODE.md was in front of the model, without a read_file",
-  t5First !== undefined && t5First.body.includes("PROJECT INSTRUCTIONS") && t5First.body.includes(INSTRUCTION_MARKER));
-ok("the finding was kept on disk, under .lampcode/memory/",
+  t5First !== undefined && t5First.body.includes("INSTRUCTIONS — from LAMPCODE.md files") && t5First.body.includes(INSTRUCTION_MARKER));
+ok("the finding was kept on disk, in the folder's state directory — not in the folder",
   findingsAfterT5 !== null && findingsAfterT5.includes(FINDING_TEXT), String(findingsAfterT5).slice(0, 400));
 ok("the terminal said it was kept", /Kept 1 finding\(s\) for later turns/.test(t5.out), t5.out.slice(-1200));
 ok("the next turn exits 0", t6.code === 0, `exit ${t6.code}`);
@@ -378,7 +392,7 @@ ok("the user's README.md and .env are untouched by undo",
   readFileSync(join(project, "README.md"), "utf8") === "# my app\n" && readFileSync(join(project, ".env"), "utf8") === USER_ENV);
 ok("a second undo says there is nothing left", u2.code === 0 && /Nothing to undo/.test(u2.out), u2.out);
 ok("undo asked the model nothing", u1.requests.length === 0 && u2.requests.length === 0);
-ok(".lampcode/ keeps itself out of git", existsSync(join(project, ".lampcode", ".gitignore")));
+ok("nothing of Lampcode's is left in the folder — no .lampcode/ to keep out of git", !existsSync(join(project, ".lampcode")));
 
 console.log("── a quiet terminal, and a log file (M5) ──");
 const allTurns = [t1, t2, t3, t4, t5, t6];
