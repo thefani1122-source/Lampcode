@@ -13181,3 +13181,68 @@ contains the word `lampcode:`, so `indexOf` found the header (bite 27).
 Not done: no real-model run of a skill being chosen for a game or 3D prompt.
 `npm test` 9,005 / 0, typecheck 0, build 0, `e2e:cli` 95/95; the built CLI's
 `lampcode skills` lists the five. Canaries 6/6 red.
+
+## 2026-12-25 — the short list, done in one pass
+
+The owner asked for the remaining small items as one list, done in order. What was done, and
+what each one found.
+
+1. **The E2B account's old sandboxes.** 100 listed, all `paused`, started 2026-06-23 to
+   2026-12-19, none from this session's last two hours; a second page and one id the first loop
+   missed brought the total to **122 deleted**, and the account now lists none, running or
+   paused. Through the API with the proxy's saved key (`DELETE /sandboxes/{id}` → 204), because
+   the SDK refuses a placeholder key before the proxy can replace it. Checked first that nothing
+   breaks: `tryResumeSandbox` catches a connect failure, drops the Redis record and returns null,
+   so a project whose sandbox is gone gets a fresh one — stale ids in Redis are harmless.
+
+2. **An unknown model's price.** With someone's own key the CLI can name any model, and a miss
+   billed at the $1/$4 guess with the ceiling enforced against it — for a $15/$75 model a "$1"
+   limit lets about $19 through. `LLM_PRICE_INPUT_PER_M` / `LLM_PRICE_OUTPUT_PER_M` (and an
+   optional cached rate) now declare the price for the configured model: `Number`, never
+   `parseFloat` (bite 26); NaN, negative and infinite refused by name; zero allowed (a model on
+   the person's own machine); both input and output required; a declaration says nothing about
+   another model, the small one included. It wins over the table on purpose — on Azure the key is
+   the deployment name, and a renamed deployment takes another model's row. The table moved
+   unchanged to `src/agents/model-pricing.ts` so the terminal can read it without the database.
+   `lampcode doctor` prints listed/declared/guessed, and a build on a guessed price says so before
+   any money is spent. Canaries 4/4 red, one of them `Number` → `parseFloat`.
+
+3. **The README** told readers to `npm install -g lampcode`, which installs someone else's
+   package, and said there was no desktop app and one build loop for both surfaces. Rewritten to
+   what is true, with a run-from-a-checkout install until a name is chosen. A case in
+   `package-publish.test.ts` fails on the install line; canary red. Writing the guard found
+   itself first: placed after `main()` it used `await` outside an async body and the whole suite
+   failed to compile, so it moved inside.
+
+4. **The frontend's three missing listeners** — `build:failed` (replay of a finished failed
+   build: reopening one showed an empty chat), `build:preview_failed` (resume-on-open failure:
+   the panel spun to its deadline, reason never shown) and `build:plan`. The frontend repository
+   was attached with push access this time; the change is on its own
+   `claude/gallant-heisenberg-50w0q1` branch, **not merged**. The plan is one chat row per build,
+   updated in place, never rewriting a finished build's plan, and a payload it cannot read is
+   dropped whole. Guarded on both sides: `vibe-coder-suite/scripts/build-events.test.tsx` (10
+   cases, 6 canaries red) and `scripts/socket-events-contract.test.ts` here (4 canaries red) —
+   which pins that the plan's statuses are exactly the three the client knows, because the
+   client drops a plan with any other. Installing the frontend here needed the lockfile's 135
+   mirror URLs (`*-npm.pkg.dev/lovable-core-prod/…`, refused by this network) swapped to
+   npmjs.org for the install only, integrity hashes unchanged, lockfile restored. Its lint has
+   808 pre-existing prettier errors in the touched files; they were left, not reformatted.
+
+5. **The desktop window** started empty on every reopen and could not allow a project's MCP
+   server. Three host commands: `history` (from the same records the next turn is handed, oldest
+   first, 20 turns, 4,000 chars a side), `mcp` (lists without starting anything — `lampcode mcp`
+   connects each server, but a window drawing an approve button must not run unapproved programs
+   to do it; secrets masked) and `mcp_approve`, which carries the fingerprint of the definition
+   the window showed and is refused if `.mcp.json` changed in between, or during a turn. A
+   damaged trust record approves nothing and is not overwritten. Proved in the real page in
+   Chromium with the real engine (`npm run e2e:desktop-page`, 37/37: listing and allowing never
+   ran the server's program; a reload showed the earlier prompt and answer marked as earlier)
+   and in real Electron under Xvfb (23/23). Canaries 9/9 red, two of them through the page e2e.
+
+6. **The merge to `main`.** The branch is 205 commits ahead and 0 behind, so it is a
+   fast-forward. No `drizzle/` change. `REQUIRED_VARS` lost `ANTHROPIC_API_KEY` (the preflight
+   asks for the provider's own credential instead). The engines floor is 22.19.0. The built
+   server booted with no environment at all and answered `/health` 200 on Node 22.23.5. **Not
+   pushed**: Railway deploys from `main`, so that is the owner's go-ahead to give.
+
+`npm test` 9,081 pass / 0 fail across 194 suites; typecheck and build pass.

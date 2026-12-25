@@ -330,7 +330,10 @@ of its output price and `gpt-6-luna` a hundredth, both with unqualified tool cal
 - **A route can be probed with no credential.** A wrong path gives a malformed envelope; the
   right one gives a normal OpenAI-shaped 401.
 - **`MODEL_PRICING` is an exact lookup on `LLM_MODEL_NAME`.** A miss falls to `DEFAULT_PRICING`
-  with only a warning, mispricing every build and the cost guard with it.
+  with only a warning, mispricing every build and the cost guard with it. Since 2026-12-25 the
+  table lives in `src/agents/model-pricing.ts` (no database import, so the terminal reads it),
+  and `LLM_PRICE_INPUT_PER_M` / `LLM_PRICE_OUTPUT_PER_M` declare the price of the CONFIGURED
+  model, winning over the table; `lampcode doctor` says listed, declared or guessed.
 - **`LLM_PROVIDER_MODE=openai` forces every build to this gateway.** Without it the provider is
   chosen PER PLAN, so an admin or paid account silently gets Anthropic. **It also decides which
   credential the boot banner asks for** (2026-12-17): `REQUIRED_VARS` is now the infrastructure
@@ -1531,8 +1534,11 @@ never inherits Lampcode's model key; only credentials (a `${VAR}` value or a
 key/token/secret-named entry) are scrubbed from its output, because scrubbing
 every value hid the error that said why a server failed. Every command awaits
 `restore()`, which waits for the servers' processes to exit. Not done: no
-browser OAuth sign-in for remote MCP servers here (a token goes in `headers`),
-and the desktop window has no approve button for `.mcp.json`.
+browser OAuth sign-in for remote MCP servers here (a token goes in `headers`).
+The window lists the servers and offers an Allow card per unapproved project
+server since 2026-12-25 (`src/desktop/window-commands.ts`): listing starts
+none of them, and an approval carries the fingerprint of the definition shown,
+so an `.mcp.json` edited between the list and the click is refused.
 
 **Self-authored tools on this machine (2026-12-22, P3).** `search_tools`,
 `author_tool` and `run_tool` work on the terminal and the window, ON by
@@ -1638,10 +1644,11 @@ compiler-dependent half into its own module the dispatcher imports
 dynamically — not done.
 
 Two more, named so nobody reports the surface as finished. The package has
-**never been published to npm**, and the root `README.md` is 10 bytes, which is
-exactly what an npm package page would show. And **one real end-to-end build has
-never been run on either new surface** — it spends the owner's money, so it
-waits to be asked for.
+**never been published to npm**; the root `README.md` was rewritten on
+2026-12-25 and a case fails if it tells anyone to `npm install -g lampcode`
+(next paragraph). Real-model turns HAVE run on the terminal since 2026-12-21
+(HISTORY has each one and its cost); **none has run in the desktop window**,
+whose engine is the same but whose page has only met the mock model.
 
 **And the name `lampcode` is ALREADY TAKEN on npm** — checked 2026-12-19:
 version 1.2.4, *"A CLI coding assistant powered by OpenRouter API"*, maintainer
@@ -1821,9 +1828,12 @@ are genuinely unusual:
    are reported only, because their fix is a product decision. Measured on 93 hand-written
    files: 2 findings, both real bugs in the live frontend. (HISTORY, 2026-10-11.)
 
-**None of this is visible to a user today.** The audit card was removed from the UI because its
-language was written for a maintainer. The measurement is unchanged and still stored; only the
-audience is missing. That is the gap worth closing before more infrastructure.
+**It is visible on the web now, and this paragraph used to say it was not.** The frontend renders
+`BuildReceipt` (`vibe-coder-suite/src/components/BuildReceipt.tsx`, mounted in
+`workspace.$projectId.tsx`), which shows the audit's requirements and the checks per build —
+checked 2026-12-25. What is still missing is the other half: **no measurement says the receipt
+is RIGHT.** No eval has compared its "confirmed" against a person checking the app, so it cannot
+yet be claimed as a difference in public. That benchmark is the gap worth closing next.
 
 Verified capability, so nobody re-investigates: the agent can see its own page, type-check, run
 tests, surgically edit, plan long builds, install packages it imports, and drive the GitHub MCP
@@ -1856,7 +1866,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 9,005 cases across 192 suites, costs nothing, needs no credentials
+npm test             # 9,081 cases across 194 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json
