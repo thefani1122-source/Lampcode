@@ -21,7 +21,7 @@
  *
  * WHAT THIS IS NOT, and the CLI says so out loud: it is not a Lampcode
  * account. It authenticates nothing, it is not the identity the web app knows,
- * and a build run here does not appear there. `localStoreLimitations` states
+ * and a build run here does not appear there. `recordLimitations` states
  * the same thing about the records; this states it about the identity.
  */
 

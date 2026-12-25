@@ -26,7 +26,7 @@
  * - Absent is not damaged. A findings file that does not parse, or whose
  *   shape is wrong, is reported as DAMAGED with its path, is not read as
  *   "no memory", and is never overwritten — the user decides (bite 25, and
- *   `LocalStoreCorruptError` in local-build-store.ts).
+ *   `LocalDatabaseBusyError`'s sibling rule: damaged is never read as absent).
  * - Writes are atomic by rename, through the journal's own `writeAtomic`.
  * - Nothing is silently dropped: a cap names what it left out.
  * - Text is redacted before it is stored. A note is the model's prose, and

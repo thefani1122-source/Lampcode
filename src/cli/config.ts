@@ -38,8 +38,8 @@
  *     `describeConfig` tells the person where to put the file instead.
  *
  * A LINE IT CANNOT PARSE IS REPORTED, NOT DROPPED. An unreadable or malformed
- * file is reported as damaged rather than treated as absent, for the reason
- * `LocalStoreCorruptError` exists: those two states have opposite remedies and
+ * file is reported as damaged rather than treated as absent, because
+ * those two states have opposite remedies and
  * a reader that cannot tell them apart sends the person looking in the wrong
  * place (bite #25).
  *

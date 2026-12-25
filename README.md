@@ -144,22 +144,29 @@ An unknown flag is refused by name, never ignored.
 
 ## What it knows between turns
 
-- **Your instructions:** `LAMPCODE.md`, `AGENTS.md` and `CLAUDE.md` in the
-  repository are handed to every turn.
-- **Findings:** what earlier turns wrote down with `note_finding`, kept in
-  `.lampcode/memory/` (redacted, bounded, marked as possibly stale).
+- **Your instructions:** `LAMPCODE.md` works like Claude Code's `CLAUDE.md` —
+  your own `~/.lampcode/LAMPCODE.md` for every folder, the repository's (and
+  each parent folder's inside the same repository), `.lampcode/LAMPCODE.md`,
+  and `AGENTS.md`, with `@path/to/file.md` imports. Every turn is handed them.
+  `CLAUDE.md` is not read: it is another tool's file.
+- **Findings:** what earlier turns wrote down with `note_finding` (redacted,
+  bounded, marked as possibly stale).
 - **Unfinished work:** a turn cut short leaves its plan behind, so "continue"
   picks it up.
 - **Skills:** names and one-line descriptions only, loaded in full when a task
   needs one — skills you install from GitHub (saved only after you approve),
-  the repository's `.agents/skills` and `.claude/skills`, your own
-  `~/.agents/skills` and `~/.claude/skills`, and a few Lampcode ships for this
+  the repository's `.lampcode/skills` and `.agents/skills`, your own
+  `~/.lampcode/skills` and `~/.agents/skills`, and a few Lampcode ships for this
   surface (checking your work, browser games, 3D scenes, LLM apps, CLI tools).
 - **MCP servers:** from `.mcp.json` and `~/.lampcode/mcp.json`, in Claude Code's
   format. A project's server runs only after you approve that exact definition.
 
-Everything Lampcode keeps in a project is under `.lampcode/`, which it gives a
-`.gitignore` of its own, so none of it reaches your repository.
+Lampcode writes nothing of its own into your folder. A folder's records — the
+conversation, undo copies, findings, unfinished work — live in
+`~/.lampcode/projects/<folder>-<id>/`, and the terminal and the desktop window
+read the same ones. `.lampcode/` in your folder is only for what YOU put there
+(skills, a `LAMPCODE.md`). An older Lampcode's `.lampcode/` records are moved
+out the first time you run a command there.
 
 ## Ctrl-C
 

@@ -13457,3 +13457,77 @@ too — a model call per prompt, as on the web. The workspace file is not
 prettier-clean (807 lint errors before this, 816 after) and was not
 reformatted.
 
+
+## 2026-12-25 — Records out of the folder, one store, LAMPCODE.md instead of CLAUDE.md
+
+**The question that started it.** The owner asked whether storage and the rest
+were shaped like Claude Code's, "so I am not fixing it later". Two were not,
+measured before any edit:
+
+- Everything Lampcode kept lived in `<folder>/.lampcode/` — undo copies of the
+  user's files, findings, unfinished work and, since `lampcode serve`, a PGlite
+  database of **40 MB per folder** (cold open 4 s, warm ~0.7 s). Dropbox,
+  OneDrive, a zip or a Docker build context all carry it. Claude Code keeps the
+  same things in `~/.claude/projects`, and the repository holds only what the
+  person wrote.
+- The terminal wrote JSON files (`local-build-store.ts`), the window's engine
+  a database. A conversation in one was not history in the other — the same
+  doubling as the two UIs, in storage.
+
+And the owner's own instruction: Lampcode should not read `CLAUDE.md` (another
+product's file); `LAMPCODE.md` should work the way `CLAUDE.md` does there.
+
+**What changed.**
+
+- `src/preview/project-state.ts`: `~/.lampcode/projects/<name>-<sha256(path)
+  first 12>/` holds `db`, `checkpoints`, `memory`, `workspace`, `scratch`, plus
+  `folder.json` naming the folder. Mode 700.
+- Migration, once, on the first command that needs records: moves exactly the
+  entries Lampcode wrote, never over an existing destination, never while a
+  live pid holds `db.lock`; the old JSON records are kept under
+  `legacy-records/`; the folder is removed only if Lampcode's own `.gitignore`
+  is all that is left. The person's skills and LAMPCODE.md in `.lampcode/` are
+  left and named.
+- One store: every CLI command that needs records opens the folder's PGlite
+  database (`src/cli/project-records.ts`) and uses the web's Drizzle
+  `BuildStore`. A terminal turn inserts its own `build_sessions` row
+  (`startTurnRow`), which on the web the route does. `local-build-store.ts`,
+  its suite and `--store` are deleted.
+- `LAMPCODE.md`: `~/.lampcode/LAMPCODE.md`, then each parent's inside the same
+  git repository (never above it), then the folder's `LAMPCODE.md`,
+  `.lampcode/LAMPCODE.md`, `AGENTS.md`. `@path` imports, five deep, contained
+  to the repository or `~/.lampcode`, cycles read once, a missing one named,
+  `@types/node`, emails and code spans not taken for imports. `CLAUDE.md` and
+  `.claude/skills` are no longer read; skills come from `.lampcode/skills` and
+  `.agents/skills`. The repo's own developer `CLAUDE.md` is untouched — this is
+  about what the PRODUCT reads.
+- A scratch folder outside the project, named in the local task; `view_image`
+  may read it; the `check-your-work` skill puts screenshots there.
+
+**Two bugs the new suite found in the new code.** A package's `LAMPCODE.md`
+could not `@import` the repository's shared rules — imports were bounded by
+the folder, not the repository. And one process could open the same folder's
+database twice: the lock held our own pid, which the stale-lock rule treats as
+reclaimable, and PGlite does not survive two handles. An in-process set now
+refuses the second open, AFTER the other-process check so that refusal still
+names the other process (`serve.test.ts` caught the ordering).
+
+**Proof.** `npm test` 196 suites, 0 failed; typecheck 0; build 0; `e2e:cli`
+107/107 (records read from the database outside the folder; the folder ends
+with no `.lampcode/`), `e2e:serve` 44/44 (a `lampcode build` turn first, then
+the window's engine lists it; a terminal build while the engine holds the
+folder exits 1 naming the engine), `e2e:serve-ui` 29/29, `e2e:desktop-page`
+46/46, `e2e:web` 68/68. No test wrote into the real `~/.lampcode/projects`
+(the first runs did — eleven directories from two suites without
+`isolateHome`, removed, and both suites now isolate HOME).
+
+**Canaries: 10 of 10 red** — overwrite on a clash, a live lock ignored,
+unknown entries deleted, state back inside the folder, imports unbounded, no
+depth limit, no parent LAMPCODE.md, `CLAUDE.md` read again, a double open
+allowed, `.claude/skills` back. Two of them went red by crashing the suite
+rather than printing a ✘; both were checked by hand to fail for the right
+reason.
+
+**Not done.** A folder that is moved or renamed starts a new record (said in
+`recordLimitations`). A migration across devices falls back to copy-then-
+delete, exercised only on one filesystem here. Not run on Windows or macOS.

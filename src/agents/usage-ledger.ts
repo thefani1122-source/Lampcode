@@ -17,7 +17,7 @@
  * does — a server that installed the unrecorded ledger would stop charging.
  *
  * WHY a no-op is honest here (bite 37): the terminal never promised either
- * write. `localStoreLimitations()` already tells the user that no credits are
+ * write. `recordLimitations()` already tells the user that no credits are
  * checked or deducted on this machine, and what a turn cost is recorded on the
  * turn itself (`build_outcome.costUsd` in the local store). Nothing the user
  * was told they have is lost — only an attempt that could never succeed.

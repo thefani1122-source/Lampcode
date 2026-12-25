@@ -1297,7 +1297,7 @@ callers use. Nothing imports a concrete implementation across a seam.
 |---|---|---|---|
 | `src/preview/sandbox-driver.ts` | `SandboxHandle`, 14 members | E2B v2 | `local-driver.ts` |
 | `src/websocket/build-reporter.ts` | `BuildReporter` | `WebSocketServer` | `TerminalReporter`, and `src/desktop/desktop-reporter.ts` for the window |
-| `src/server/build-store.ts` | `BuildStore`, 17 operations | Drizzle + Postgres | `src/cli/local-build-store.ts` |
+| `src/server/build-store.ts` | `BuildStore`, 17 operations | Drizzle + Postgres | the SAME Drizzle store, over PGlite (2026-12-25) |
 | `src/agents/skill-library.ts` (2026-12-24) | `SkillLibrary` — installed skills and plugins | Postgres `user_skills`/`user_plugins`, read by the handlers when nothing is registered | `src/cli/local-skill-library.ts`, `~/.lampcode/skills` and `~/.lampcode/plugins`; only `src/cli/` installs it |
 | `src/agents/usage-ledger.ts` (2026-12-21) | `UsageLedger` — task rows, credit deduction, and `billsLampcode` (whether the waitlist and budget gates apply) | `databaseLedger`, the default when nothing is registered | `unrecordedLedger`, or `localDatabaseLedger` under `lampcode serve`; only `src/cli/` may install either, or the server stops charging |
 | `src/db/client.ts` `setDatabase`, `src/auth/token-verifier.ts`, `src/build/turn-runner.ts`, `src/websocket/event-buffer.ts` (2026-12-25) | the database, who a token belongs to, what `/api/build/fast` runs, where a build's events wait for a late client | `DATABASE_URL`, Supabase, `runFastBuild`, Redis | `lampcode serve` only: PGlite in `<project>/.lampcode/db`, a per-launch token, `runLocalAgent`, memory |
@@ -1307,36 +1307,27 @@ M5). `bin.ts` routes pino and `console.*` to one file per invocation before
 `main` is imported; `LAMPCODE_DEBUG=1` puts them back on the terminal. A failed
 build prints the path. HISTORY, "phase 2, M5".
 
-**`BuildStore` is the one that mattered most, and the reason is the absent
-outcome.** Five of its seventeen operations are read-modify-write, and two of
-them — `failBuild` and `addRepairUsage` — take an OPTIONAL `buildOutcome`. A
-store that writes the field unconditionally nulls a measurement taken
-mid-build, which is bite 25 wearing a different hat. Both implementations
-spread it conditionally, and the property is pinned at the source in
-`build-store.test.ts` **and** behaviourally in `build-store-local.test.ts`,
-where the record is read back off the disk — because the source assertion can
-only see the shape of the code, and the only witness to the value is the file.
+**Where a folder's records live, and why there is ONE store (2026-12-25).**
+Lampcode keeps nothing of its own in the person's folder. The database, undo
+copies, findings, unfinished work and scratch files live in
+`~/.lampcode/projects/<folder-name>-<12 hex of sha256(path)>/`
+(`src/preview/project-state.ts`), the way Claude Code keeps its records in
+`~/.claude/projects`. A moved or renamed folder starts a new record, which
+`recordLimitations()` says. An older `<folder>/.lampcode/` is moved out once,
+on the first command that needs records: never overwriting a destination,
+never moving what Lampcode did not write (skills, a LAMPCODE.md), never while
+a live process holds its database; the folder is removed only if nothing but
+Lampcode's own `.gitignore` is left. Its old JSON records are kept under
+`legacy-records/`, not read and not thrown away.
 
-**The local store honours `userId`; it does not ignore it.** A single-user CLI
-is the obvious place to drop the column, and a shared store with a vestigial
-tenant field is how cross-tenant reads get written later. `attachOutputDir`
-**throws** for a session recorded against a different user, and
-`lastRecoverableOutputDir` skips another owner's row.
-
-**Writes are atomic by rename, and corruption is not read as absence.** A
-partial write looks exactly like an absent record to the next reader, so every
-write goes to a temp file, is `fsync`ed and renamed. `readJson` maps `ENOENT`
-to `null` and a parse failure to **`LocalStoreCorruptError`**, which names the
-path and says the record is damaged rather than missing, and that nothing has
-been overwritten. The temp name carries a monotonic counter as well as the pid
-and the clock, because two writers in the same millisecond chose the same name
-and the loser's `rename` took the whole suite down with it.
-
-**`localStoreLimitations()` RETURNS its four sentences rather than logging
-them** — records live on this machine only, no credits are checked or
-deducted, no history is shared across machines, and nothing serialises two
-builds in one directory. A limitation written to a log is a limitation the
-product does not have (bite 25).
+The terminal and the window's engine open the SAME PGlite database through the
+web's Drizzle `BuildStore` (`src/cli/project-records.ts`), so a turn taken in
+one is history in the other — `npm run e2e:serve` proves it with a terminal
+turn first. The JSON store (`local-build-store.ts`) and `--store` were DELETED:
+two stores is the doubling this file keeps recording. PGlite is one process at
+a time, so a second opener — another process OR this one — is refused with
+`LocalDatabaseBusyError` naming the holder, before anything is spent. The cost
+is a ~40 MB database per folder and a 4 s first open (~0.7 s after).
 
 ### The CLI
 
@@ -1380,7 +1371,7 @@ below). **Bare
 `lampcode` is `session`, not `help`** — a coding agent you have to pass a
 prompt to on every turn is a different product from one you talk to, and
 `--help`/`-h` still wins over everything. Value flags `--dir`,
-`--driver local|e2b`, `--store`, and `--port` / `--ui` for `serve` only; boolean flags `--color` / `--no-color`,
+`--driver local|e2b`, and `--port` / `--ui` for `serve` only; boolean flags `--color` / `--no-color`,
 `--yes`, `--help`/`-h`, `--version`/`-v`. An unknown flag is a REFUSAL naming
 it, never an ignore, and a value flag followed by another flag is refused
 rather than swallowing it — `--dir --driver local` would otherwise set the
@@ -1448,7 +1439,7 @@ back to raw before readline resumes; `turn-undo.test.ts` pins the order.
 
 **Undo and approvals (2026-12-21, phase 2 M3).** On the local driver every
 change the agent makes to the user's folder — through `write_files`,
-`edit_file`, `delete_file` — is written to `<project>/.lampcode/checkpoints/`
+`edit_file`, `delete_file` — is written to the folder's `checkpoints/` (outside it, see above)
 by `src/preview/turn-journal.ts` BEFORE it reaches the file, and a change
 whose record cannot be saved is NOT made. Shell commands that may change the
 folder are recorded before they run, and undo names them as not reversed.
@@ -1457,8 +1448,8 @@ file edited since the turn refuses the whole undo, naming it, unless `force`.
 A damaged or tampered record is refused, never read as "nothing to undo". It
 is a journal and **not git** on purpose: every git mechanism touches the
 user's branch, index or stash, and `stash create` misses untracked files.
-`.lampcode/` gets a `.gitignore` of `*` so copies of the user's files stay out
-of their repository. Approval-tier shell commands are answered from the
+Copies of the user's files never enter their folder, so nothing needs
+keeping out of their git. Approval-tier shell commands are answered from the
 terminal by `src/cli/approvals.ts`: `[y/N]` on a TTY (Enter is no, no answer
 by the deadline is no), `--yes` allows and still prints each one — except an
 action the pipeline marks possibly irreversible (`tier: "strong-approval"`, a
@@ -1472,11 +1463,16 @@ model the chosen LABEL; with no terminal the answer is nothing at once, and
 `--yes` is never an answer to a question. The window's card used to stringify
 option objects — every button read `[object Object]` (`ask-user-surfaces.test.ts`).
 
-**Memory (2026-12-22, phase 2 M6).** Every local turn is handed the
-repository's own `LAMPCODE.md`, `AGENTS.md` and `CLAUDE.md` (12,000 chars,
-clips named, links out of the project never followed) and the findings
-earlier turns wrote with `note_finding`, kept in
-`<project>/.lampcode/memory/findings.json` — redacted, at most 40, marked as
+**Memory (2026-12-22, phase 2 M6; LAMPCODE.md 2026-12-25).** Every local turn
+is handed its instructions — `LAMPCODE.md` works the way `CLAUDE.md` does for
+Claude Code: the person's own `~/.lampcode/LAMPCODE.md`, then each parent
+folder's inside the same git repository, then the folder's `LAMPCODE.md`,
+`.lampcode/LAMPCODE.md` and `AGENTS.md`, with `@path` imports five deep,
+contained to the repository (or `~/.lampcode`) and a missing one named;
+12,000 chars, clips named, links out never followed. **`CLAUDE.md` is NOT
+read** — it is another product's file — and neither is `.claude/skills`. Then
+the findings earlier turns wrote with `note_finding`, kept in the folder's
+`memory/findings.json` — redacted, at most 40, marked as
 possibly stale. A damaged file is reported and never overwritten; `/undo`
 forgets the reversed turn's findings; `/memory` and `/forget` in the session.
 `src/agents/project-memory.ts`; HISTORY, "phase 2, M6".
@@ -1491,7 +1487,7 @@ end of every turn and stopped by a one-shot `lampcode build`. `update_plan`
 keeps a checklist the terminal prints. A local turn gets **60 rounds** unless
 `AGENTIC_MAX_TURNS` is set (the config default of 12 is a web number), and a
 turn cut short or ending with steps open leaves
-`.lampcode/memory/unfinished.json` — the request, the plan, the files — which
+`memory/unfinished.json` — the request, the plan, the files — which
 the next turn is handed and whose plan it restores, so "continue" resumes
 (`src/agents/unfinished-work.ts`, 2026-12-24). `shell` takes `timeout_seconds` (120 s
 default locally, cap 600) and a timeout is REPORTED as one. The local driver
@@ -1584,8 +1580,8 @@ from text in a cloned repo; a record whose content no longer matches its install
 hash is DAMAGED — named, never loaded, never overwritten, and uninstall still
 removes it; another user's record is invisible; an id must be a UUID before it
 reaches a path. The local agent sees a bounded index (4,000 chars) of names and
-descriptions — library skills, plugin skills, and the repo's own `.agents/skills`
-and `.claude/skills` via `projectSkillDir` — and loads a body on demand, the way
+descriptions — library skills, plugin skills, and the repo's own `.lampcode/skills`
+and `.agents/skills` via `projectSkillDir` — and loads a body on demand, the way
 Claude Code does. **The web's built-in skills are NOT offered locally** — they are
 written for its Next.js template — and since 2026-12-24 a built-in NAME is
 refused there: `load_skill` read it relative to the working directory, which is
@@ -1594,7 +1590,7 @@ trusted built-in. What the terminal gets instead: five skills shipped in the
 bundle for this surface (`src/agents/local-skills.ts`, `lampcode:<name>` —
 check-your-work, browser-game, three-d-scene, ai-agent-app, cli-tool; a case
 fails if one names a tool the local agent is not offered), and the person's own
-`~/.agents/skills` and `~/.claude/skills` as `personal:<name>`, under every
+`~/.lampcode/skills` and `~/.agents/skills` as `personal:<name>`, under every
 project-skill rule and served as untrusted data. Not done: plugin commands and agents are loadable
 text, not slash commands or subagents (same as the web); MCP templates are not
 auto-connected; private GitHub repos need a token the terminal does not have.
@@ -1686,8 +1682,8 @@ own `createApp` (`src/server/app.ts`, which `src/server/index.ts` calls with
 `ALLOWED_ORIGINS` and nothing omitted) and production's own
 `createWebSocketServer`, on **127.0.0.1 only**, for ONE folder as one project,
 and prints one JSON ready line `{url, token, projectId}`. Underneath, through
-seams only `src/cli/` installs (table above): PGlite in
-`<project>/.lampcode/db` with the schema `drizzle-kit export` generates
+seams only `src/cli/` installs (table above): PGlite in the folder's
+state directory (`~/.lampcode/projects/…/db`) with the schema `drizzle-kit export` generates
 (`src/db/local-schema.ts`, `npm run db:local-schema`; **the numbered
 `drizzle/` files do not apply in order to an empty database** — four fail),
 a 32-byte token per launch compared in constant time, `runLocalAgent` for a
@@ -1926,7 +1922,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 9,194 cases across 196 suites, costs nothing, needs no credentials
+npm test             # 9,161 cases across 196 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

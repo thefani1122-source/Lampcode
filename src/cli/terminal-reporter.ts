@@ -250,7 +250,7 @@ const RENDERERS: Record<string, (d: Record<string, unknown>) => Line[]> = {
     return [line(`${pct === null ? "  " : `${String(pct).padStart(3)}%`} ${str(d, "message")}`)];
   },
   // No "(N credits)": a terminal build checks and deducts nothing
-  // (`localStoreLimitations`), so printing a credit figure claimed a charge that
+  // (`recordLimitations`), so printing a credit figure claimed a charge that
   // never happened. The real model cost is in the build's own record.
   phase_complete: (d) => [
     line(`✓ ${str(d, "phase")} done${str(d, "nextPhase") ? ` → ${str(d, "nextPhase")}` : ""}`, "green"),

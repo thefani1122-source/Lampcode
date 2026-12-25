@@ -20,7 +20,7 @@
  *
  * ONE BUILD AT A TIME, AND A SECOND REQUEST IS REFUSED RATHER THAN QUEUED. Two
  * builds in one directory have no serialisation between them (that is the first
- * of `localStoreLimitations`' four sentences), so a queue would be a promise
+ * of `recordLimitations`' four sentences), so a queue would be a promise
  * this cannot keep. A refusal says what is already running.
  *
  * THE LINE LOOP MUST NOT AWAIT THE BUILD, and this is the one thing here that

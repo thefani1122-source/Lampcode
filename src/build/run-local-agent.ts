@@ -616,7 +616,7 @@ export async function runLocalAgent(
       status,
       phase: 1,
       outputDir: dir,
-      // No credits on this surface (localStoreLimitations). The real spend is
+      // No credits on this surface (recordLimitations). The real spend is
       // recorded rather than a billed figure, so the number means something.
       creditsUsed: 0,
       usageUsd: result.costUsd,
