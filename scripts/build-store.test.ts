@@ -235,7 +235,8 @@ for (const [op, a, b] of [
 // nothing to do with the build.
 {
   const regIdx = indexCode.indexOf("setBuildStore(postgresBuildStore);");
-  const appIdx = indexCode.indexOf("const app = new Hono();");
+  // `createApp(` since 2026-12-25 (src/server/app.ts); the ordering is the property.
+  const appIdx = indexCode.indexOf("const app = createApp(");
   const serveIdx = indexCode.indexOf("const httpServer = serve(");
   ok("index.ts registers the Postgres store", regIdx > -1);
   ok("before the app is constructed", regIdx > -1 && appIdx > -1 && regIdx < appIdx, `reg ${regIdx} app ${appIdx}`);

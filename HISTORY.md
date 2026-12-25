@@ -13304,3 +13304,76 @@ Electron smoke 23/23. `npm test` 9,120 pass / 0 fail. No model money spent.
 
 **Not proven.** No real model has asked a question on the terminal or in the
 window yet; the mock decides when to ask.
+
+## 2026-12-25 — one UI everywhere, part 1: `lampcode serve`
+
+**Why.** The owner's direction: the desktop window should never have had a UI
+of its own. It had one since the multi-surface branch (2026-12-18), extended on
+12-22 and 12-25 instead of being questioned, and ~2,500 lines of it duplicate
+what the web's React app already does — the question card was right in the
+browser and printed `[object Object]` in the window. The replacement is the
+Claude-desktop shape: the window loads the web app; the engine speaks the web's
+own HTTP and Socket.IO contract. This entry is the engine half (S1). The
+frontend's local mode (S2) and the window loading it (S3, deleting
+`renderer.js`, `host.ts`, `event-protocol.ts`, `desktop-reporter.ts`,
+`window-commands.ts`) are next.
+
+**What was measured before choosing PGlite.** The routes are Drizzle over
+Postgres. A second, local copy of ~40 routes would be bite 4 again, so the
+question was whether the SAME routes can run here. `@electric-sql/pglite`
+0.6.4 with `drizzle-orm/pglite` (already in drizzle-orm 0.45.2) — yes, with one
+catch: the hand-applied `drizzle/*.sql` files do NOT build a database from
+empty. Applied in order: 0006 fails (`user_mcp_connections does not exist`),
+0008 and 0010 fail (foreign key cannot be implemented), 0011 fails. Production
+was patched by hand between them. `drizzle-kit export` from `schema.ts`
+produced 426 lines that applied in 1,794 ms and made all 24 tables. That output
+is committed as `src/db/local-schema.ts` with its hash, and a case fails when
+it no longer matches what drizzle-kit generates.
+
+**The seams** (only `src/cli/` installs any; each defaults to the web):
+`setDatabase`; `setTokenVerifier`, now the one question `requireAuth` and both
+socket middlewares ask (they each called `supabase.auth.getUser` themselves);
+`setRouteTurnRunner` in `/api/build/fast`; `setEventBuffer` for the replay
+buffer, with the Socket.IO server taking `redisAdapter: false`; and
+`UsageLedger.billsLampcode`, which the waitlist and the budget check now
+consult — both exist to bound Lampcode's spend, and the window runs on the
+person's own key. `createApp` was extracted from `src/server/index.ts`; a case
+pins production's 18 mounts, in order, against the list before the move.
+
+**Found by the first run.** The Socket.IO Redis adapter's constructor
+psubscribes on a client that the CLI surface closes, and the process died at
+boot with `Connection is closed.` — the server had only ever started where a
+Redis existed. And `WAITLIST_MODE` defaults on, so the first turn was refused
+with the web's waitlist sentence.
+
+**Found by the e2e, and true on the web too — fixed for both.** When a build
+socket disconnected, `build-handler.ts` swept the session's open approvals and
+questions AT ONCE. A page reload, or a link that drops and returns, is a
+disconnect followed by a reconnect a second later, and the replay hands the
+same card straight back — so the person answered a question already settled as
+"no answer", the server logged `unknown or already-expired toolCallId`, and the
+agent was told they had not replied. Measured: the window answered "Blue", the
+model was told "Answer: none". The sweep now waits `DISCONNECT_GRACE_MS`
+(15 s) and runs only if the session's room is still empty. Both directions are
+in the e2e: a reload mid-question is answered; a window that never comes back
+releases the question after 12–40 s, not at once and not after ten minutes.
+
+**Also.** `local-pipeline.test.ts` read `pgrep` once, right after starting a
+background `sleep`; under a full `npm test` bash had not exec'd it yet and the
+case flaked. It polls for up to 3 s now.
+
+**Numbers.** `scripts/serve.test.ts` 58 checks; `npm run e2e:serve` 40 checks
+on the built engine, the mock model and the real `socket.io-client` (added as a
+dev dependency). Canaries: 15 unit (all red; one first missed by applying to a
+string that occurred 19 times) and 6 e2e. Two e2e canaries were GREEN on the
+first e2e — removing the replay buffer, and removing the reset of a project
+left `building` by a crash — because the e2e only joined after a turn had
+finished (the database answers that) and never killed the engine mid-turn. The
+mid-turn reload and the SIGKILL cases were added; both canaries are red now.
+`npm test` 9,182 / 0. `e2e:cli` 107 / 0.
+
+**Not done, named.** No browser has loaded the web app against this engine yet
+(S2). The rate limiter on this surface fails open on its closed Redis client
+— silently: five authenticated requests wrote no log line (measured) — which
+is acceptable behind loopback and a per-launch token, and means there is no
+request limit at all here. The engine is not yet what the packaged window starts (S3).

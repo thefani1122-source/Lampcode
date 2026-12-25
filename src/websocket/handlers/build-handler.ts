@@ -2,14 +2,13 @@ import { type Namespace, type Socket } from "socket.io";
 import { narrateTool } from "../../agents/tool-narration.js";
 import { eq } from "drizzle-orm";
 import { logger } from "../../server/logger.js";
-import { createRedis } from "../../lib/redis.js";
+import { eventBuffer } from "../event-buffer.js";
 import { db } from "../../db/client.js";
 import { buildSessions } from "../../db/schema.js";
 import { pauseSandbox, ensurePreviewForProject, restorePreviewForProject } from "../../preview/e2b-service.js";
 import { downloadProjectFiles } from "../../storage/project-files.js";
 import { loadMessages } from "../message-recorder.js";
 
-const redis = createRedis();
 import {
   type BuildServerEvents,
   type BuildClientEvents,
@@ -25,6 +24,14 @@ type BuildNamespace = Namespace<BuildClientEvents, BuildServerEvents, object, So
 type BuildSocket = Socket<BuildClientEvents, BuildServerEvents, object, SocketData>;
 
 const SESSION_ROOM = (sessionId: string) => sessionId;
+
+/**
+ * How long a session's open approvals and questions outlive its last socket.
+ * Long enough for a reload or a brief network drop to reconnect (the client
+ * retries at 1–5 s), short enough that a person who closed the tab does not
+ * hold a build for minutes.
+ */
+export const DISCONNECT_GRACE_MS = 15_000;
 
 // ── Pause E2B preview sandbox on disconnect ───────────────────────────────────
 // Sandboxes are billed while running. If everyone navigates away from a build
@@ -93,7 +100,7 @@ function schedulePause(projectId: string, sessionId: string): void {
 async function replayBuffer(socket: BuildSocket, sessionId: string): Promise<number> {
   let buffered: string[];
   try {
-    buffered = await redis.lrange(`buffer:${sessionId}`, 0, -1);
+    buffered = await eventBuffer().read(sessionId);
   } catch (err) {
     logger.warn({ socketId: socket.id, sessionId, err }, "Could not replay buffered build events");
     return 0;
@@ -465,13 +472,21 @@ export function registerBuildHandlers(nsp: BuildNamespace): void {
       const sessionId = activeSessionId;
       if (!sessionId) return;
 
-      // Deny all pending write-action approvals for this session immediately —
-      // the user is gone and can't respond; waiting would leave executeTool()
-      // blocked until the 120 s timeout fires naturally.
-      sweepBySession(sessionId);
-      // Same reasoning for questions: the person is gone and cannot answer,
-      // so release the build now instead of holding it for ten minutes.
-      sweepAnswersBySession(sessionId);
+      // Release the build's open approvals and questions once the person is
+      // really gone — waiting would hold executeTool() until its own 120 s /
+      // ten-minute timeout. But NOT on the disconnect itself: a page reload,
+      // or a link that drops and comes back, is a disconnect followed at once
+      // by a reconnect, and the replay hands the same card straight back. Until
+      // 2026-12-25 the sweep ran here immediately, so that card's answer went
+      // to a toolCallId already settled as "no answer" — the person clicked,
+      // and the agent was told they had not replied. Found by the desktop
+      // engine's e2e, and true on the web for every refresh mid-question.
+      const timer = setTimeout(() => {
+        if ((nsp.adapter.rooms.get(SESSION_ROOM(sessionId))?.size ?? 0) > 0) return;
+        sweepBySession(sessionId);
+        sweepAnswersBySession(sessionId);
+      }, DISCONNECT_GRACE_MS);
+      timer.unref?.();
 
       // Pause this project's preview sandbox after a grace period.
       void resolveProjectId(sessionId).then((projectId) => {

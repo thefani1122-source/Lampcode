@@ -164,7 +164,9 @@ const createBody = serverCode.slice(
     ? serverCode.length
     : serverCode.length,
 );
-const assignIdx = createBody.indexOf("_wsServer = new WebSocketServer(httpServer);");
+// The constructor's arguments are not the property — the assignment is
+// (2026-12-25 it gained an options argument for the desktop engine).
+const assignIdx = createBody.search(/_wsServer = new WebSocketServer\(httpServer[^)]*\);/);
 const registerIdx = createBody.indexOf("setBuildReporter(_wsServer);");
 ok("createWebSocketServer assigns the singleton", assignIdx > -1);
 ok("createWebSocketServer registers it as the reporter", registerIdx > -1);

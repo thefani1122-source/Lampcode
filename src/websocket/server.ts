@@ -4,6 +4,7 @@ import { type ServerType } from "@hono/node-server";
 import { config, ALLOWED_ORIGINS } from "../server/config.js";
 import { logger } from "../server/logger.js";
 import { createRedis } from "../lib/redis.js";
+import { eventBuffer } from "./event-buffer.js";
 import { recordEvent } from "./message-recorder.js";
 import { type StreamChunk } from "../agents/model-gateway.js";
 import { setBuildReporter, type BuildReporter } from "./build-reporter.js";
@@ -105,12 +106,21 @@ export class WebSocketServer implements BuildReporter {
   private readonly userNsp: UserNsp;
   private readonly interviewNsp: InterviewNsp;
   // Dedicated connection for buffering build events (separate from the adapter pub/sub).
-  private readonly bufferRedis = createRedis();
 
-  constructor(httpServer: ServerType) {
+  /** `origins` defaults to ALLOWED_ORIGINS — the same array the HTTP CORS
+   *  middleware matches. The desktop engine passes its own loopback origin. */
+  constructor(
+    httpServer: ServerType,
+    opts: {
+      readonly origins?: readonly string[];
+      /** False for one process with no Redis: the desktop engine. */
+      readonly redisAdapter?: boolean;
+    } = {},
+  ) {
+    const origins = [...(opts.origins ?? ALLOWED_ORIGINS)];
     this.io = new Server(httpServer, {
       cors: {
-        origin: ALLOWED_ORIGINS,
+        origin: origins,
         credentials: true,
       },
       // Ping every 25s, disconnect if no pong within 20s
@@ -134,7 +144,9 @@ export class WebSocketServer implements BuildReporter {
     // and this server streams model output over the socket, so one build is
     // thousands of publishes. Against a Redis billed per command that is the
     // difference between a free tier lasting a month and lasting a week.
-    if (config.SOCKETIO_REDIS_ADAPTER) {
+    if (opts.redisAdapter === false) {
+      logger.info("Socket.IO in-memory adapter — one process on this machine, no Redis.");
+    } else if (config.SOCKETIO_REDIS_ADAPTER) {
       try {
         const pubClient = createRedis({ enableOfflineQueue: true });
         const subClient = createRedis({ enableOfflineQueue: true });
@@ -209,14 +221,8 @@ export class WebSocketServer implements BuildReporter {
     // Format MUST match replayBuffer: { type, payload }. It reads with
     // lrange(key, 0, -1), so we rpush to keep chronological (oldest→newest) order
     // — lpush would replay events in reverse and break file_write→complete ordering.
-    void this.bufferRedis
-      .multi()
-      .rpush(
-        `buffer:${room}`,
-        JSON.stringify({ type: event, payload: data, timestamp: Date.now() }),
-      )
-      .expire(`buffer:${room}`, BUFFER_TTL_SECONDS)
-      .exec()
+    void eventBuffer()
+      .append(room, JSON.stringify({ type: event, payload: data, timestamp: Date.now() }), BUFFER_TTL_SECONDS)
       .catch((err) => logger.warn({ err, room, event }, "Failed to buffer build event"));
   }
 
@@ -461,12 +467,15 @@ export class WebSocketServer implements BuildReporter {
 
 let _wsServer: WebSocketServer | null = null;
 
-export function createWebSocketServer(httpServer: ServerType): WebSocketServer {
+export function createWebSocketServer(
+  httpServer: ServerType,
+  opts: { readonly origins?: readonly string[]; readonly redisAdapter?: boolean } = {},
+): WebSocketServer {
   if (_wsServer !== null) {
     logger.warn("WebSocketServer already initialised — returning existing instance");
     return _wsServer;
   }
-  _wsServer = new WebSocketServer(httpServer);
+  _wsServer = new WebSocketServer(httpServer, opts);
   // Registered HERE, beside the assignment, and deliberately not in index.ts or
   // in a boot step that someone has to remember. A build pipeline whose events
   // go nowhere still builds and says nothing, which is the quietest failure

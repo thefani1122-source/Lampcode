@@ -3,7 +3,7 @@ import { createMiddleware } from "hono/factory";
 import { eq } from "drizzle-orm";
 import { AppError } from "../server/middleware/error-handler.js";
 import { logger } from "../server/logger.js";
-import { getSupabaseAdmin } from "./supabase-server.js";
+import { verifyAccessToken, type VerifiedUser } from "./token-verifier.js";
 import { db } from "../db/client.js";
 import { user as userTable } from "../db/schema.js";
 import { ensureBillingRow } from "../build/credits.js";
@@ -36,8 +36,13 @@ export const requireAuth: MiddlewareHandler = createMiddleware(async (c, next) =
     throw new AppError(401, "Not authenticated", "UNAUTHORIZED");
   }
 
-  const supabase = getSupabaseAdmin();
-  const { data: { user }, error } = await supabase.auth.getUser(token);
+  let user: VerifiedUser | null = null;
+  let error: { message: string } | null = null;
+  try {
+    user = await verifyAccessToken(token);
+  } catch (err) {
+    error = { message: err instanceof Error ? err.message : String(err) };
+  }
 
   if (error || !user || !user.email) {
     logger.warn(

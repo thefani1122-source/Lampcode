@@ -94,11 +94,22 @@ const strip = (src: string): string =>
 const indexSrc = strip(readFileSync(new URL('../src/server/index.ts', import.meta.url), 'utf8'))
 const wsSrc = strip(readFileSync(new URL('../src/websocket/server.ts', import.meta.url), 'utf8'))
 
-ok('the HTTP CORS middleware matches against this array', /ALLOWED_ORIGINS\.includes\(origin\)/.test(indexSrc))
-ok('Socket.IO uses the same array', /origin: ALLOWED_ORIGINS/.test(wsSrc))
+// Since 2026-12-25 the CORS middleware is in createApp (src/server/app.ts),
+// which matches against whatever origins it is given; production gives it
+// ALLOWED_ORIGINS. Socket.IO defaults to the same array when given none, and
+// production gives it none. The desktop engine passes its own loopback origin.
+const appSrc = strip(readFileSync(new URL('../src/server/app.ts', import.meta.url), 'utf8'))
+ok(
+  'the HTTP CORS middleware matches against this array',
+  /origins\.includes\(origin\)/.test(appSrc) && /createApp\(\{\s*origins:\s*ALLOWED_ORIGINS\b/.test(indexSrc),
+)
+ok(
+  'Socket.IO uses the same array',
+  /opts\.origins \?\? ALLOWED_ORIGINS/.test(wsSrc) && /origin: origins/.test(wsSrc) && /createWebSocketServer\(httpServer\)/.test(indexSrc),
+)
 ok(
   'neither file builds an origin list of its own',
-  !/origin:\s*\[\s*["'`]http/.test(indexSrc) && !/origin:\s*\[\s*["'`]http/.test(wsSrc),
+  !/origin:\s*\[\s*["'`]http/.test(indexSrc) && !/origin:\s*\[\s*["'`]http/.test(wsSrc) && !/origin:\s*\[\s*["'`]http/.test(appSrc),
 )
 
 console.log(

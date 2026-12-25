@@ -85,11 +85,21 @@ const importersOfRoute = tsFilesUnder("src")
   .filter((f) => f !== ROUTE)
   .filter((f) => ROUTE_SPECIFIER.test(stripComments(readFileSync(f, "utf8"))));
 
+// Since 2026-12-25 the app's construction lives in src/server/app.ts, which
+// the desktop engine (`lampcode serve`) also builds — that is the point: the
+// window runs the web's ROUTES. What stays forbidden is a terminal or window
+// file importing the route MODULE to reach a build in-process.
 ok(
-  "the HTTP route file is imported by the server entry and nothing else",
+  "the HTTP route file is imported by the server's own two files and nothing else",
   importersOfRoute.sort(),
-  ["src/server/index.ts"],
-  "a terminal or a window reaching a build through a route is the inversion this move undid",
+  ["src/server/app.ts", "src/server/index.ts"],
+  "a terminal or a window reaching a build through a route module is the inversion this move undid",
+);
+ok(
+  "no CLI or desktop file imports a route module",
+  tsFilesUnder("src").filter((f) => /^src[\\/](cli|desktop)[\\/]/.test(f))
+    .filter((f) => /(?:from|import\()\s*["'][^"']*server\/routes\//.test(stripComments(readFileSync(f, "utf8")))),
+  [],
 );
 
 // Vacuity floor on the scan above: it has to be able to SEE an importer. If the

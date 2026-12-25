@@ -44,6 +44,14 @@ export interface UsageLedger {
   fail(taskId: string, error: string): Promise<void>;
   /** Charges the user for a completed dispatch. Never throws. */
   deduct(userId: string, actualCostUsd: number, category: UsageCategory): Promise<void>;
+  /**
+   * Whether this ledger spends LAMPCODE'S money. The waitlist and the budget
+   * check on `POST /api/build/fast` exist to bound that spend, so they apply
+   * exactly when it is true. The desktop engine's ledger is false: the person
+   * runs their own model key, and a waitlist on their own machine would only
+   * lock them out of software they already have.
+   */
+  readonly billsLampcode: boolean;
 }
 
 const tracker = new TokenTracker();
@@ -51,6 +59,7 @@ const tracker = new TokenTracker();
 /** The server's ledger: `agent_tasks` rows and the user's balance, in Postgres. */
 export const databaseLedger: UsageLedger = {
   name: "database",
+  billsLampcode: true,
   begin: (...args) => tracker.begin(...args),
   complete: (taskId, usage) => tracker.complete(taskId, usage),
   fail: (taskId, error) => tracker.fail(taskId, error),
@@ -64,9 +73,25 @@ export const databaseLedger: UsageLedger = {
  */
 export const unrecordedLedger: UsageLedger = {
   name: "unrecorded",
+  billsLampcode: false,
   begin: async () => randomUUID(),
   complete: async () => undefined,
   fail: async () => undefined,
+  deduct: async () => undefined,
+};
+
+/**
+ * The desktop window's engine: its database is this machine's own (PGlite), so
+ * the task rows the web keeps — which dispatch ran, on which model, at what
+ * cost — are recorded there as the web records them. Nothing is CHARGED: the
+ * person pays their own model provider, and Lampcode holds no credits here.
+ */
+export const localDatabaseLedger: UsageLedger = {
+  name: "local-database",
+  billsLampcode: false,
+  begin: (...args) => tracker.begin(...args),
+  complete: (taskId, usage) => tracker.complete(taskId, usage),
+  fail: (taskId, error) => tracker.fail(taskId, error),
   deduct: async () => undefined,
 };
 

@@ -20,7 +20,7 @@
  *    something unrelated.
  */
 
-export type Command = "build" | "doctor" | "config" | "session" | "host" | "undo" | "mcp" | "skills" | "memory" | "help" | "version";
+export type Command = "build" | "doctor" | "config" | "session" | "host" | "serve" | "undo" | "mcp" | "skills" | "memory" | "help" | "version";
 
 export interface ParsedArgs {
   readonly command: Command;
@@ -35,6 +35,10 @@ export interface ParsedArgs {
   readonly color: boolean;
   /** `--yes`: do not stop to confirm anything. */
   readonly assumeYes: boolean;
+  /** `--port` for `serve`, unvalidated here. Empty means "any free port". */
+  readonly port: string;
+  /** `--ui` for `serve`: a built web UI to serve at "/". Empty means none. */
+  readonly ui: string;
 }
 
 export class ArgumentError extends Error {
@@ -44,7 +48,7 @@ export class ArgumentError extends Error {
   }
 }
 
-const VALUE_FLAGS = new Set(["--dir", "--driver", "--store"]);
+const VALUE_FLAGS = new Set(["--dir", "--driver", "--store", "--port", "--ui"]);
 const BOOLEAN_FLAGS = new Set(["--color", "--no-color", "--yes", "--help", "-h", "--version", "-v"]);
 
 export const USAGE = `lampcode — build an app from a prompt, on this machine or in a sandbox
@@ -65,8 +69,11 @@ export const USAGE = `lampcode — build an app from a prompt, on this machine o
                                    and this project's .agents/skills, .claude/skills
   lampcode memory                  what every turn here is told about this folder
   lampcode host                    serve one build at a time over stdin/stdout as
-                                   JSON lines — what the desktop window talks to,
-                                   not meant to be typed
+                                   JSON lines — the older desktop wire, not meant
+                                   to be typed
+  lampcode serve                   run the web product's own server for this
+                                   folder on 127.0.0.1, behind a token printed
+                                   once — what the desktop window talks to
   lampcode --help                  this text
   lampcode --version               the version
 
@@ -78,6 +85,8 @@ Options
   --color             colour the output (off by default, including on a terminal)
   --yes               run commands that would otherwise ask first (installs,
                       deletes). Commands that are refused stay refused.
+  --port <n>          serve: the loopback port (default: any free one)
+  --ui <dir>          serve: a built web UI to serve at "/"
 `;
 
 export function parseArgs(argv: readonly string[]): ParsedArgs {
@@ -88,6 +97,8 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   let store = "";
   let color = false;
   let assumeYes = false;
+  let port = "";
+  let ui = "";
   let askedHelp = false;
   let askedVersion = false;
 
@@ -106,6 +117,8 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
       }
       if (arg === "--dir") dir = value;
       else if (arg === "--driver") driver = value;
+      else if (arg === "--port") port = value;
+      else if (arg === "--ui") ui = value;
       else store = value;
       i += 1;
       continue;
@@ -129,7 +142,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
 
     if (
       command === null &&
-      (arg === "build" || arg === "doctor" || arg === "config" || arg === "session" || arg === "host" || arg === "undo" || arg === "mcp" || arg === "skills" || arg === "memory")
+      (arg === "build" || arg === "doctor" || arg === "config" || arg === "session" || arg === "host" || arg === "serve" || arg === "undo" || arg === "mcp" || arg === "skills" || arg === "memory")
     ) {
       command = arg;
       continue;
@@ -179,13 +192,19 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   }
 
   // Both only read. A word after either would be ignored, so it is refused.
-  if ((command === "skills" || command === "memory") && prompt !== "") {
+  if ((command === "skills" || command === "memory" || command === "serve") && prompt !== "") {
     throw new ArgumentError(`\`lampcode ${command}\` takes nothing. "${prompt}" was not used.\n\n${USAGE}`);
   }
 
-  return { command, prompt, dir, driver, store, color, assumeYes };
+  // Only `serve` listens, so only `serve` takes these; on any other command
+  // they would be ignored, which this parser never does.
+  if ((port !== "" || ui !== "") && command !== "serve") {
+    throw new ArgumentError(`${port !== "" ? "--port" : "--ui"} is only for \`lampcode serve\`.\n\n${USAGE}`);
+  }
+
+  return { command, prompt, dir, driver, store, color, assumeYes, port, ui };
 
   function blank(c: Command): ParsedArgs {
-    return { command: c, prompt: "", dir, driver, store, color, assumeYes };
+    return { command: c, prompt: "", dir, driver, store, color, assumeYes, port, ui };
   }
 }

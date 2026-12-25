@@ -7,7 +7,29 @@ import { config } from "../server/config.js";
 // start and serve /health even when DATABASE_URL is not yet configured.
 let _db: ReturnType<typeof drizzle<typeof schema>> | null = null;
 
+/**
+ * A database put in place of `DATABASE_URL`'s, for one process. Only
+ * `src/cli/serve.ts` installs one: the desktop window's engine runs the web
+ * product's own routes on this machine, against an embedded Postgres (PGlite)
+ * holding the SAME schema — so the routes, their queries and the Drizzle build
+ * store are one copy across the web and the window, not a second local API.
+ *
+ * Typed as the production instance because the two are the same Drizzle
+ * `PgDatabase` surface over the same schema; what differs is the driver
+ * underneath, which no query here names.
+ */
+let _installed: ReturnType<typeof drizzle<typeof schema>> | null = null;
+
+export function setDatabase(instance: unknown): () => void {
+  const previous = _installed;
+  _installed = instance as ReturnType<typeof drizzle<typeof schema>>;
+  return () => {
+    _installed = previous;
+  };
+}
+
 function getDb() {
+  if (_installed !== null) return _installed;
   if (_db !== null) return _db;
 
   if (!config.DATABASE_URL) {

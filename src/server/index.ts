@@ -7,31 +7,11 @@ if (!globalThis.crypto) {
     webcrypto as unknown as Crypto;
 }
 
-import { Hono } from "hono";
-import { cors } from "hono/cors";
-import { secureHeaders } from "hono/secure-headers";
-import { logger as honoLogger } from "hono/logger";
 import { serve } from "@hono/node-server";
 import { config, ALLOWED_ORIGINS } from "./config.js";
 import { logger } from "./logger.js";
-import { errorHandler } from "./middleware/error-handler.js";
-import { rateLimitMiddleware } from "./middleware/rate-limit.js";
-import { authRouter } from "./routes/auth.js";
-import { usersRouter } from "./routes/users.js";
-import { projectsRouter } from "./routes/projects.js";
-import { buildRouter, failRunningBuildsOnShutdown } from "./routes/build.js";
-import { brainRouter } from "./routes/brain.js";
-import { ingestRouter } from "./routes/ingest.js";
-import { settingsRouter, userSettingsRouter } from "./routes/settings.js";
-import { deployRouter } from "./routes/deploy.js";
-import { envRouter } from "./routes/env.js";
-import { billingRouter } from "./routes/billing.js";
-import { contextRouter } from "./routes/context.js";
-import { webhooksRouter } from "./routes/webhooks.js";
-import { integrationsRouter, mcpOAuthCallbackRouter } from "./routes/integrations.js";
-import { adminRouter } from "./routes/admin.js";
-import { inventoryRouter } from "./routes/inventory.js";
-import { skillsRouter } from "./routes/skills.js";
+import { failRunningBuildsOnShutdown } from "./routes/build.js";
+import { createApp } from "./app.js";
 import { createWebSocketServer } from "../websocket/server.js";
 import { setBuildStore } from "./build-store.js";
 import { postgresBuildStore } from "./build-store-postgres.js";
@@ -94,79 +74,7 @@ console.log("ENV CHECK:", {
 // `scripts/build-store.test.ts` fails if this moves below `const app`.
 setBuildStore(postgresBuildStore);
 
-const app = new Hono();
-
-// CORS — allow all configured origins with credentials
-app.use(
-  "*",
-  cors({
-    origin: (origin) => (ALLOWED_ORIGINS.includes(origin) ? origin : null),
-    allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowHeaders: ["Content-Type", "Authorization", "X-Request-ID"],
-    credentials: true,
-  }),
-);
-
-// Security headers
-app.use("*", secureHeaders({
-  xContentTypeOptions: "nosniff",
-  xFrameOptions: "DENY",
-  xXssProtection: "1; mode=block",
-  referrerPolicy: "strict-origin-when-cross-origin",
-}));
-
-// Request logging
-app.use("*", honoLogger((message, ...rest) => logger.info({ msg: message }, ...rest)));
-
-// Rate limiting
-app.use("*", rateLimitMiddleware);
-
-// Health check (public). The commit/pid/uptime fields exist so a stale-binary
-// deploy (old process still holding the port) is provable from one curl instead
-// of a log archaeology session.
-app.get("/health", (c) =>
-  c.json({
-    status: "ok",
-    commit: GIT_COMMIT,
-    pid: process.pid,
-    uptimeSeconds: Math.round((Date.now() - STARTED_AT) / 1000),
-    node: process.version,
-    timestamp: new Date().toISOString(),
-  }),
-);
-
-// API routes
-// authRouter handles custom routes (register/login/logout/me/refresh) and
-// has a catch-all at the bottom that forwards everything else to auth.handler.
-app.route("/api/auth", authRouter);
-app.route("/api/users", usersRouter);
-app.route("/api/projects", projectsRouter);
-app.route("/api/build", buildRouter);
-app.route("/api/projects/:id/brain", brainRouter);
-app.route("/api/projects/:id/ingest", ingestRouter);
-app.route("/api/projects/:id/settings", settingsRouter);
-app.route("/api/projects/:id/deploy", deployRouter);
-app.route("/api/projects/:id/env", envRouter);
-app.route("/api/users/me/settings", userSettingsRouter);
-app.route("/api/users/me/billing", billingRouter);
-app.route("/api/context", contextRouter);
-app.route("/api/webhooks", webhooksRouter);
-app.route("/api/integrations", mcpOAuthCallbackRouter);
-app.route("/api/integrations", integrationsRouter);
-app.route("/api/admin", adminRouter);
-app.route("/api/skills", skillsRouter);
-app.route("/api/inventory", inventoryRouter);
-
-// 404 handler
-app.notFound((c) =>
-  c.json(
-    { error: { message: "Route not found", code: "NOT_FOUND" } },
-    404,
-  ),
-);
-
-// Global error handler
-app.onError(errorHandler);
+const app = createApp({ origins: ALLOWED_ORIGINS, commit: GIT_COMMIT, startedAt: STARTED_AT });
 
 // Start server
 const httpServer = serve(

@@ -145,7 +145,9 @@ try {
         // way — which is how this case first passed with the hook deleted.
         `await h.commands.run("sleep 53.217", { background: true, timeoutMs: 0 });\n` +
         `const { execFileSync } = await import("node:child_process");\n` +
-        `let seen = ""; try { seen = execFileSync("pgrep", ["-f", "sleep 53.217"], { encoding: "utf8" }).trim(); } catch {}\n` +
+        // Polled, not read once: under a full \`npm test\` bash may not have
+        // exec'd the sleep yet when the first look happens (flaked 2026-12-25).
+        `let seen = ""; for (let i = 0; i < 30 && seen === ""; i++) { try { seen = execFileSync("pgrep", ["-f", "sleep 53.217"], { encoding: "utf8" }).trim(); } catch { await new Promise((r) => setTimeout(r, 100)); } }\n` +
         `console.log(seen === "" ? "NOT-RUNNING" : "RUNNING");\n` +
         `process.exit(0);\n`,
     );

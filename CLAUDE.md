@@ -1299,7 +1299,8 @@ callers use. Nothing imports a concrete implementation across a seam.
 | `src/websocket/build-reporter.ts` | `BuildReporter` | `WebSocketServer` | `TerminalReporter`, and `src/desktop/desktop-reporter.ts` for the window |
 | `src/server/build-store.ts` | `BuildStore`, 17 operations | Drizzle + Postgres | `src/cli/local-build-store.ts` |
 | `src/agents/skill-library.ts` (2026-12-24) | `SkillLibrary` — installed skills and plugins | Postgres `user_skills`/`user_plugins`, read by the handlers when nothing is registered | `src/cli/local-skill-library.ts`, `~/.lampcode/skills` and `~/.lampcode/plugins`; only `src/cli/` installs it |
-| `src/agents/usage-ledger.ts` (2026-12-21) | `UsageLedger` — task rows and credit deduction | `databaseLedger`, the default when nothing is registered | `unrecordedLedger`; only `src/cli/` may install it, or the server stops charging |
+| `src/agents/usage-ledger.ts` (2026-12-21) | `UsageLedger` — task rows, credit deduction, and `billsLampcode` (whether the waitlist and budget gates apply) | `databaseLedger`, the default when nothing is registered | `unrecordedLedger`, or `localDatabaseLedger` under `lampcode serve`; only `src/cli/` may install either, or the server stops charging |
+| `src/db/client.ts` `setDatabase`, `src/auth/token-verifier.ts`, `src/build/turn-runner.ts`, `src/websocket/event-buffer.ts` (2026-12-25) | the database, who a token belongs to, what `/api/build/fast` runs, where a build's events wait for a late client | `DATABASE_URL`, Supabase, `runFastBuild`, Redis | `lampcode serve` only: PGlite in `<project>/.lampcode/db`, a per-launch token, `runLocalAgent`, memory |
 
 **The terminal's logs are in `~/.lampcode/logs/`, not on the screen** (2026-12-21,
 M5). `bin.ts` routes pino and `console.*` to one file per invocation before
@@ -1371,14 +1372,15 @@ and from where), `lampcode session` (the interactive loop), `lampcode undo
 and approvals" below), `lampcode mcp [approve <name|all>]` (the user's own
 MCP servers, since 2026-12-22 — see "MCP on this machine" below),
 `lampcode skills` and `lampcode memory` (read only, 2026-12-24; `/skills` and
-`/memory` in a session say the same) and
+`/memory` in a session say the same),
 `lampcode host` (one build at a time over
-stdin/stdout as JSON lines — what the desktop window talks to, not meant to be
-typed). **Bare
+stdin/stdout as JSON lines — the window's OLD wire, to be deleted with it) and
+`lampcode serve` (2026-12-25, `--port`, `--ui`; see "One UI everywhere"
+below). **Bare
 `lampcode` is `session`, not `help`** — a coding agent you have to pass a
 prompt to on every turn is a different product from one you talk to, and
 `--help`/`-h` still wins over everything. Value flags `--dir`,
-`--driver local|e2b`, `--store`; boolean flags `--color` / `--no-color`,
+`--driver local|e2b`, `--store`, and `--port` / `--ui` for `serve` only; boolean flags `--color` / `--no-color`,
 `--yes`, `--help`/`-h`, `--version`/`-v`. An unknown flag is a REFUSAL naming
 it, never an ignore, and a value flag followed by another flag is refused
 rather than swallowing it — `--dir --driver local` would otherwise set the
@@ -1670,6 +1672,37 @@ pick while writing a README. `package.json`'s `name` is unchanged until then.
 Tauri, no installer". That stopped being true on 2026-12-18**, which is the
 next section.
 
+### One UI everywhere — `lampcode serve` (2026-12-25)
+
+**The window below has a UI of its own (`desktop/renderer.js`) and a wire of
+its own (`lampcode host`), and that was the mistake.** Every feature was
+written twice and the copies drifted — the question card was right in the
+browser and broke in the window. The fix in progress is the Claude-desktop
+shape: the window loads the web product's React app, and the app talks to the
+SAME routes and Socket.IO server the web runs, served on this machine.
+
+`lampcode serve` (`src/cli/serve.ts`) is that engine. It builds production's
+own `createApp` (`src/server/app.ts`, which `src/server/index.ts` calls with
+`ALLOWED_ORIGINS` and nothing omitted) and production's own
+`createWebSocketServer`, on **127.0.0.1 only**, for ONE folder as one project,
+and prints one JSON ready line `{url, token, projectId}`. Underneath, through
+seams only `src/cli/` installs (table above): PGlite in
+`<project>/.lampcode/db` with the schema `drizzle-kit export` generates
+(`src/db/local-schema.ts`, `npm run db:local-schema`; **the numbered
+`drizzle/` files do not apply in order to an empty database** — four fail),
+a 32-byte token per launch compared in constant time, `runLocalAgent` for a
+turn, and an in-memory replay buffer. A Host other than this loopback port is
+refused 421 (DNS rebinding); webhooks, admin and billing are not mounted; the
+waitlist and budget gates apply exactly when the ledger `billsLampcode`. One
+engine per folder (a pid lock; a live holder is a refusal naming it), and a
+database another schema version wrote is set aside, never read. What only a
+machine has is `/api/local/*` — undo, memory, forget, MCP list/approve —
+calling the terminal's own functions. `npm run e2e:serve` drives the built
+engine with the mock model and the real Socket.IO client.
+
+**Not done yet:** the frontend's local mode (S2) and the window loading it
+(S3); until then the window below is still what ships.
+
 ### The window (2026-12-18)
 
 `desktop/` is an Electron app: its OWN private package, with a committed
@@ -1871,7 +1904,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 9,120 cases across 195 suites, costs nothing, needs no credentials
+npm test             # 9,182 cases across 196 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

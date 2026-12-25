@@ -20,6 +20,8 @@ import { requireAuth } from "../../auth/middleware.js";
 import { AppError } from "../middleware/error-handler.js";
 import { logger } from "../logger.js";
 import { assertHasBudget } from "../../build/credits.js";
+import { routeTurnRunner } from "../../build/turn-runner.js";
+import { usageLedger } from "../../agents/usage-ledger.js";
 import { isAdmin } from "../../auth/admin.js";
 import { capturePreviewScreenshot, runJourney, killSandbox, type PreviewScreenshotViewport } from "../../preview/e2b-service.js";
 import { config } from "../config.js";
@@ -221,7 +223,10 @@ buildRouter.post("/fast", async (c) => {
   // spends real money on every call — Anthropic tokens and an E2B sandbox. A
   // gate that only exists in the client is not a gate. Admins stay exempt so
   // the product can still be tested while the waitlist is up.
-  if (config.WAITLIST_MODE && !isAdmin(authUser.email)) {
+  // Both gates bound LAMPCODE'S spend; a ledger that does not bill (the
+  // desktop engine, on the person's own key) is past neither.
+  const billsLampcode = usageLedger().billsLampcode;
+  if (billsLampcode && config.WAITLIST_MODE && !isAdmin(authUser.email)) {
     throw new AppError(
       403,
       "Lampcode is not open yet — you're on the waitlist and we'll email you when your access is ready.",
@@ -282,7 +287,7 @@ buildRouter.post("/fast", async (c) => {
   if (adminBypass) {
     console.log("[CREDITS] Admin bypass for:", authUser.email);
   } else {
-    await assertHasBudget(authUser.id);
+    if (billsLampcode) await assertHasBudget(authUser.id);
   }
   console.log(`[FAST t+${Date.now()-t0}ms] budget ${adminBypass ? "bypassed" : "checked"}`);
 
@@ -330,8 +335,16 @@ buildRouter.post("/fast", async (c) => {
       console.warn("[build] project_manifest column missing — run migration 0007_project_manifest.sql");
     }
 
+    // The desktop window's engine installs its own runner (the local agent,
+    // in the person's folder); the web installs none and runs the generator.
+    const installedRunner = routeTurnRunner();
     setImmediate(() => {
       void (async () => {
+        if (installedRunner !== null) {
+          return installedRunner(sessionId, projectId, prompt, userId).catch((err) => {
+            console.error(err);
+          });
+        }
         // No more upfront action-vs-build routing here — the main dispatch
         // inside runFastBuild() now decides for itself (via the MCP connector
         // + request_write_action tool) whether this is a build, an action on

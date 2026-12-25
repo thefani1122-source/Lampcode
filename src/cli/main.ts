@@ -202,6 +202,23 @@ export async function runCli(argv: readonly string[], io: CliIo = stdio): Promis
     return 0;
   }
 
+  if (args.command === "serve") {
+    const port = args.port === "" ? 0 : Number(args.port);
+    // Number, not parseInt: "3000abc" is a typo, not port 3000 (bite #26).
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      io.err(`--port must be a whole number from 0 to 65535; "${args.port}" is not.`);
+      return 2;
+    }
+    const { serve } = await import("./serve.js");
+    return serve(
+      { io, projectDir, storeDir, driverName, config, port, uiDir: args.ui === "" ? null : resolve(args.ui) },
+      {
+        readyToBuild: (c) => readyToBuild(c),
+        installPieces: (c, reporter, opts) => installPieces(c, reporter, opts),
+      },
+    );
+  }
+
   if (args.command === "host") {
     const { host } = await import("./host.js");
     return host(
@@ -443,9 +460,15 @@ async function readyToBuild(ctx: CommandContext): Promise<number | null> {
  * between turns would mean a window in which the process points at a store
  * that has gone away.
  */
-async function installPieces<R extends BuildReporter>(
+export async function installPieces<R extends BuildReporter | null>(
   ctx: CommandContext,
   reporter: R,
+  opts: {
+    /** Where build records go. "local" is the terminal's JSON store; "database"
+     *  is the web's Drizzle store over whatever database is installed — the
+     *  desktop engine's PGlite (`serve.ts`). */
+    readonly store?: "local" | "database";
+  } = {},
 ): Promise<{ readonly reporter: R; readonly restore: () => Promise<void> }> {
   const { installSandboxDriver } = await import("../preview/driver-selection.js");
   const { setBuildStore } = await import("../server/build-store.js");
@@ -456,8 +479,14 @@ async function installPieces<R extends BuildReporter>(
   // the socket server records it on the web; the caller keeps the bare one,
   // because `flush()` and `outcomeFor()` live on it and not on the interface.
   const { recordEvent } = await import("../websocket/message-recorder.js");
-  const restoreReporter = setBuildReporter(withRecording(reporter, recordEvent));
-  const restoreStore = setBuildStore(createLocalBuildStore({ root: ctx.storeDir }));
+  // No reporter: the caller's transport installs its own — the desktop
+  // engine's socket server registers itself and records the conversation as
+  // it does on the web.
+  const restoreReporter = reporter === null ? () => undefined : setBuildReporter(withRecording(reporter, recordEvent));
+  const restoreStore =
+    opts.store === "database"
+      ? setBuildStore((await import("../server/build-store-postgres.js")).postgresBuildStore)
+      : setBuildStore(createLocalBuildStore({ root: ctx.storeDir }));
   // No database here, and the user was told no credits are checked or
   // deducted (localStoreLimitations) — so nothing tries (M5, usage-ledger.ts).
   const restoreLedger = setUsageLedger(unrecordedLedger);

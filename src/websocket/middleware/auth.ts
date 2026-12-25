@@ -1,5 +1,5 @@
 import type { Socket } from "socket.io";
-import { getSupabaseAdmin } from "../../auth/supabase-server.js";
+import { verifyAccessToken } from "../../auth/token-verifier.js";
 import { type SocketData } from "../types.js";
 
 // Embed an HTTP-style code in the Socket.IO error so clients can distinguish
@@ -20,9 +20,8 @@ export async function wsAuthMiddleware(
   }
 
   try {
-    const supabase = getSupabaseAdmin();
-    const { data: { user }, error } = await supabase.auth.getUser(token);
-    if (error || !user) {
+    const user = await verifyAccessToken(token);
+    if (!user) {
       next(new Error("Invalid or expired token"));
       return;
     }
@@ -50,9 +49,8 @@ export async function wsBuildAuthMiddleware(
   }
 
   try {
-    const supabase = getSupabaseAdmin();
-    const { data: { user }, error } = await supabase.auth.getUser(token);
-    if (error || !user) {
+    const user = await verifyAccessToken(token);
+    if (!user) {
       next(authError("Unauthorized", 401));
       return;
     }
