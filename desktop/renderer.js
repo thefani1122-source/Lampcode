@@ -54,6 +54,7 @@
     undo: document.getElementById("undo"),
     memory: document.getElementById("memory"),
     forget: document.getElementById("forget"),
+    mcp: document.getElementById("mcp"),
     showRaw: document.getElementById("showRaw"),
   };
 
@@ -69,6 +70,8 @@
     questionEvent: "build:question_asked",
     asks: Object.create(null),
     folderBusy: false,
+    // The conversation so far is asked for once per engine start, at "ready".
+    historyAsked: false,
   };
 
   // ── saying things ────────────────────────────────────────────────────────
@@ -136,6 +139,7 @@
     el.undo.disabled = busy;
     el.memory.disabled = busy;
     el.forget.disabled = busy;
+    el.mcp.disabled = busy;
   }
 
   function clip(text) {
@@ -325,6 +329,13 @@
       el.build.disabled = state.building;
       setFolderButtons();
       addRow(frame.status, frame.detail || "", "status raw");
+      if (frame.status === "ready" && !state.historyAsked) {
+        // Reopening a folder shows what was said in it before, the way a
+        // terminal session's scrollback would — read from the engine's own
+        // records, so it is the same conversation the next turn is handed.
+        state.historyAsked = true;
+        void api.send({ command: "history" });
+      }
       return;
     }
     if (frame.kind === "problem") {
@@ -352,12 +363,60 @@
     addRow(event, summarise(event, data), "raw");
   }
 
-  /** The answer to undo, memory or forget. */
+  /** Earlier turns in this folder, oldest first, as the transcript shows them. */
+  function showHistory(turns) {
+    if (turns.length === 0) return;
+    addLine("Earlier in this folder", "dim");
+    for (var i = 0; i < turns.length; i++) {
+      var t = turns[i] || {};
+      addLine("you: " + String(t.prompt || ""), "cyan");
+      var reply = String(t.reply || "");
+      if (reply === "") addLine("(no answer was recorded for this turn)", "dim");
+      else reply.split("\n").forEach(function (l) { addLine(l, null); });
+      addLine("", null);
+    }
+    addLine("— now —", "dim");
+  }
+
+  /**
+   * A card per project server that is not approved. The fingerprint travels
+   * with the click, so what is approved is exactly what the card showed; the
+   * engine refuses it if .mcp.json changed in between.
+   */
+  function offerMcpApprovals(servers) {
+    for (var i = 0; i < servers.length; i++) {
+      var s = servers[i] || {};
+      if (s.scope !== "project" || s.approved === true) continue;
+      (function (server) {
+        var card = newAsk(
+          "Allow the MCP server \u201c" + String(server.name) + "\u201d to run here?",
+          "This folder's .mcp.json says it runs:\n" + String(server.runs) +
+            "\n\nA file in a folder can be written by anyone who wrote that folder, so it does not run until you allow it. " +
+            "If its definition changes, it will need allowing again.",
+          null,
+        );
+        button(card, "Allow", "primary", function () {
+          spend(card, "allowing…");
+          void folderCommand({ command: "mcp_approve", name: String(server.name), fingerprint: String(server.fingerprint) });
+        });
+        button(card, "Not now", null, function () {
+          spend(card, "not allowed. It will not run.");
+        });
+      })(s);
+    }
+  }
+
+  /** The answer to undo, memory, forget, history or the MCP commands. */
   function onResult(frame) {
     state.folderBusy = false;
     setFolderButtons();
     var lines = Array.isArray(frame.lines) ? frame.lines : [];
+    if (frame.command === "history") {
+      showHistory(Array.isArray(frame.turns) ? frame.turns : []);
+      return;
+    }
     addRow(String(frame.command), lines.map(String).join("\n"), frame.ok ? "status" : "problem");
+    if (frame.command === "mcp" && Array.isArray(frame.servers)) offerMcpApprovals(frame.servers);
     if (frame.command === "undo" && frame.refused === true) {
       // The one case with a second step: files were edited since the turn and
       // NOTHING was restored. Forcing it is the person's call, so it is a card.
@@ -413,6 +472,7 @@
     }
     if (message.type === "exit") {
       state.running = false;
+      state.historyAsked = false;
       state.building = false;
       el.build.disabled = false;
       el.cancel.classList.add("hidden");
@@ -504,6 +564,10 @@
 
   el.memory.addEventListener("click", function () {
     void folderCommand({ command: "memory" });
+  });
+
+  el.mcp.addEventListener("click", function () {
+    void folderCommand({ command: "mcp" });
   });
 
   el.forget.addEventListener("click", function () {

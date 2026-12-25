@@ -409,8 +409,24 @@ export function sanitiseCommand(raw) {
 
   if (name === "memory") return { command: { command: "memory" } };
   if (name === "forget") return { command: { command: "forget" } };
+  if (name === "history") return { command: { command: "history" } };
+  if (name === "mcp") return { command: { command: "mcp" } };
+
+  if (name === "mcp_approve") {
+    // Both, as strings, as in the host: an approval names the definition the
+    // person was shown, and the engine refuses one that has changed since.
+    const server = obj["name"];
+    const fingerprint = obj["fingerprint"];
+    if (typeof server !== "string" || server === "") return { problem: "mcp_approve needs the server's name" };
+    if (typeof fingerprint !== "string" || fingerprint === "") {
+      return { problem: "mcp_approve needs the fingerprint the window showed — approving without it approves whatever the file says now" };
+    }
+    return { command: { command: "mcp_approve", name: server, fingerprint } };
+  }
 
   return {
-    problem: `there is no ${JSON.stringify(name)} command. Known commands: build, approve, answer, cancel, undo, memory, forget.`,
+    problem:
+      `there is no ${JSON.stringify(name)} command. Known commands: ` +
+      "build, approve, answer, cancel, undo, memory, forget, history, mcp, mcp_approve.",
   };
 }

@@ -56,6 +56,8 @@ type Frame = {
   scope?: string; message?: string; status?: string; detail?: string;
   text?: string; tone?: string | null;
   command?: string; ok?: boolean; refused?: boolean; lines?: string[];
+  turns?: Array<{ prompt: string; reply: string }>;
+  servers?: Array<{ name: string; scope: string; approved: boolean; runs: string; fingerprint: string }>;
 };
 
 /** A line source a case can push to and close, so commands can interleave with a build. */
@@ -116,6 +118,9 @@ interface Harness {
     undo: boolean[];
     memory: number;
     forget: number;
+    history: string[];
+    mcpList: number;
+    mcpApprove: Array<{ name: string; fingerprint: string }>;
   };
   sessionsSeenByCleanup: () => string;
   /** The reporter the host handed to installPieces — the one a real build reports through. */
@@ -136,7 +141,7 @@ function harness(opts: {
   const out: string[] = [];
   const err: string[] = [];
   const order: string[] = [];
-  const calls: Harness["calls"] = { build: [], approve: [], answer: [], stop: [], undo: [], memory: 0, forget: 0 };
+  const calls: Harness["calls"] = { build: [], approve: [], answer: [], stop: [], undo: [], memory: 0, forget: 0, history: [], mcpList: 0, mcpApprove: [] };
   let sessionReader: () => string = () => "<never registered>";
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let installedReporter: any = null;
@@ -191,6 +196,18 @@ function harness(opts: {
     },
     memory: async () => { calls.memory += 1; return ["MEMORY-LINE"]; },
     forget: async () => { calls.forget += 1; return ["FORGET-LINE"]; },
+    history: async (projectId) => {
+      calls.history.push(projectId);
+      return [{ prompt: "earlier ask", reply: "earlier answer" }];
+    },
+    mcpList: async () => {
+      calls.mcpList += 1;
+      return { lines: ["MCP-LINE"], servers: [{ name: "notes", scope: "project", approved: false, runs: "node s.js", fingerprint: "fp1" }] };
+    },
+    mcpApprove: async (_dir, name, fingerprint) => {
+      calls.mcpApprove.push({ name, fingerprint });
+      return { ok: fingerprint === "fp1", lines: [fingerprint === "fp1" ? "APPROVED" : "CHANGED"] };
+    },
     lines: opts.lines,
     isTty: opts.isTty ?? false,
   };
@@ -213,6 +230,10 @@ const cancelLine = JSON.stringify({ v: V, kind: "command", command: "cancel" });
 const undoLine = (force: unknown) => JSON.stringify({ v: V, kind: "command", command: "undo", force });
 const memoryLine = JSON.stringify({ v: V, kind: "command", command: "memory" });
 const forgetLine = JSON.stringify({ v: V, kind: "command", command: "forget" });
+const historyLine = JSON.stringify({ v: V, kind: "command", command: "history" });
+const mcpLine = JSON.stringify({ v: V, kind: "command", command: "mcp" });
+const mcpApproveLine = (name: unknown, fingerprint: unknown) =>
+  JSON.stringify({ v: V, kind: "command", command: "mcp_approve", name, fingerprint });
 
 const hostCode = stripComments(readFileSync("src/cli/host.ts", "utf8"));
 const rawHostCode = readFileSync("src/cli/host.ts", "utf8");
@@ -610,6 +631,63 @@ async function main(): Promise<void> {
     }
     ok("importing host.ts in a fresh process exits on its own",
       threw === "" && out.includes("imported"), threw || out.trim());
+  }
+
+  // ── 16b. history and MCP approval from the window (2026-12-25) ───────────
+  {
+    const f = feeder();
+    const h = harness({ lines: f.lines });
+    const done = host(h.ctx, h.deps);
+    f.send(historyLine);
+    f.send(mcpLine);
+    f.send(mcpApproveLine("notes", "fp1"));
+    f.send(mcpApproveLine("notes", "fp-stale"));
+    f.end();
+    ok("the host exits 0", (await done) === 0);
+    const rs = h.frames().filter((fr) => fr.kind === "result");
+    ok("history, mcp and two approvals are each answered, in order",
+      rs.map((r) => r.command).join(",") === "history,mcp,mcp_approve,mcp_approve", rs.map((r) => r.command).join(","));
+    ok("history is read for THIS folder's project", JSON.stringify(h.calls.history) === '["proj-1"]', JSON.stringify(h.calls.history));
+    ok("and carries the turns themselves, not only a sentence",
+      rs[0]?.turns?.[0]?.prompt === "earlier ask" && rs[0]?.turns?.[0]?.reply === "earlier answer", JSON.stringify(rs[0]));
+    ok("mcp carries the server rows, with the fingerprint the window must send back",
+      rs[1]?.servers?.[0]?.name === "notes" && rs[1]?.servers?.[0]?.fingerprint === "fp1");
+    ok("an approval reaches the dependency with the fingerprint as sent",
+      JSON.stringify(h.calls.mcpApprove) === '[{"name":"notes","fingerprint":"fp1"},{"name":"notes","fingerprint":"fp-stale"}]');
+    ok("a refused approval is not ok and says refused", rs[3]?.ok === false && rs[3]?.refused === true);
+  }
+  {
+    // An approval must name the definition it approves.
+    const f = feeder();
+    const h = harness({ lines: f.lines });
+    const done = host(h.ctx, h.deps);
+    f.send(mcpApproveLine("notes", undefined));
+    f.send(mcpApproveLine(undefined, "fp1"));
+    f.send(mcpApproveLine("notes", ""));
+    f.end();
+    await done;
+    ok("an approval without a name or a fingerprint never runs", h.calls.mcpApprove.length === 0);
+    ok("and each is a problem saying what was missing",
+      h.frames().filter((fr) => fr.kind === "problem" && /mcp_approve needs/.test(fr.message ?? "")).length === 3);
+  }
+  {
+    // Mid-turn: reading is fine, approving is not.
+    const f = feeder();
+    const build = heldBuild();
+    const h = harness({ lines: f.lines, runBuild: async () => build.run() });
+    const done = host(h.ctx, h.deps);
+    f.send(buildLine("make a thing"));
+    await build.started;
+    f.send(historyLine);
+    f.send(mcpApproveLine("notes", "fp1"));
+    await new Promise((r) => setTimeout(r, 50));
+    const during = h.frames().filter((fr) => fr.kind === "result");
+    ok("during a turn, history is still answered", during[0]?.command === "history" && during[0]?.ok === true);
+    ok("but an approval is refused, and never reaches the trust record",
+      during[1]?.command === "mcp_approve" && during[1]?.ok === false && h.calls.mcpApprove.length === 0, JSON.stringify(during));
+    build.release();
+    f.end();
+    await done;
   }
 
   // ── 16. undo, memory and forget from the window (2026-12-22) ──────────────

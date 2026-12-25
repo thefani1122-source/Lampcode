@@ -459,6 +459,19 @@ function started(opts: { driver?: string } = {}): {
   ok("a prompt exactly at the limit is allowed",
     "command" in sanitiseCommand({ command: "build", prompt: "x".repeat(PROMPT_MAX_CHARS) }));
 
+  // An MCP approval names the definition it approves (2026-12-25).
+  const mcpOk = sanitiseCommand({ command: "mcp_approve", name: "notes", fingerprint: "fp", approved: true, dir: "/" });
+  ok("an mcp_approve with a name and fingerprint passes, and only those fields",
+    "command" in mcpOk && JSON.stringify(Object.keys(mcpOk.command).sort()) === JSON.stringify(["command", "fingerprint", "name"]),
+    JSON.stringify(mcpOk));
+  for (const bad of [{ name: "notes" }, { fingerprint: "fp" }, { name: "notes", fingerprint: "" }, { name: 1, fingerprint: "fp" }]) {
+    const refused = sanitiseCommand({ command: "mcp_approve", ...bad });
+    ok(`mcp_approve ${JSON.stringify(bad)} is refused`, "problem" in refused, JSON.stringify(refused));
+  }
+  ok("history and mcp pass with no fields",
+    JSON.stringify(sanitiseCommand({ command: "history", x: 1 })) === '{"command":{"command":"history"}}' &&
+    JSON.stringify(sanitiseCommand({ command: "mcp", x: 1 })) === '{"command":{"command":"mcp"}}');
+
   // The security-shaped one, the same property `parseShellCommand` has: an
   // absent decision is not a grant.
   for (const approved of [undefined, null, "true", 1, "yes", {}]) {

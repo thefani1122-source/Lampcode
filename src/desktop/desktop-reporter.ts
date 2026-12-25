@@ -60,7 +60,7 @@ import type {
   ProgressEvent,
 } from "../websocket/types.js";
 import { DESKTOP_PROTOCOL_VERSION } from "./event-protocol.js";
-import type { FrameTone, HostFrame, ResultFrame, StatusFrame } from "./event-protocol.js";
+import type { FrameTone, HistoryTurn, HostFrame, McpServerRow, ResultFrame, StatusFrame } from "./event-protocol.js";
 import { TerminalReporter } from "../cli/terminal-reporter.js";
 
 /**
@@ -162,7 +162,16 @@ export class DesktopReporter implements BuildReporter {
   }
 
   /** The answer to a window command. See `ResultFrame`. */
-  result(command: ResultFrame["command"], outcome: { ok: boolean; refused?: boolean; lines: readonly string[] }): void {
+  result(
+    command: ResultFrame["command"],
+    outcome: {
+      ok: boolean;
+      refused?: boolean;
+      lines: readonly string[];
+      turns?: readonly HistoryTurn[];
+      servers?: readonly McpServerRow[];
+    },
+  ): void {
     this.send({
       v: DESKTOP_PROTOCOL_VERSION,
       kind: "result",
@@ -172,6 +181,8 @@ export class DesktopReporter implements BuildReporter {
       ok: outcome.ok,
       refused: outcome.refused === true,
       lines: [...outcome.lines],
+      ...(outcome.turns ? { turns: outcome.turns.map((t) => ({ ...t })) } : {}),
+      ...(outcome.servers ? { servers: outcome.servers.map((r) => ({ ...r })) } : {}),
     });
   }
 

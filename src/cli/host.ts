@@ -52,7 +52,7 @@ import { createInterface } from "node:readline";
 import type { LoadedConfig } from "./config.js";
 import type { InterruptHandle } from "./interrupt.js";
 import { DesktopReporter } from "../desktop/desktop-reporter.js";
-import { parseShellCommand } from "../desktop/event-protocol.js";
+import { parseShellCommand, type HistoryTurn, type McpServerRow } from "../desktop/event-protocol.js";
 import type { BuildReporter } from "../websocket/build-reporter.js";
 
 export interface HostIo {
@@ -126,6 +126,16 @@ export interface HostDeps {
   readonly memory: (projectDir: string) => Promise<readonly string[]>;
   /** `forget`: the lines to show. */
   readonly forget: (projectDir: string) => Promise<readonly string[]>;
+  /** `history`: earlier turns in this folder, oldest first. Reads only. */
+  readonly history: (projectId: string) => Promise<readonly HistoryTurn[]>;
+  /** `mcp`: the configured servers. Reads only — starts none of them. */
+  readonly mcpList: (projectDir: string) => Promise<{ lines: readonly string[]; servers: readonly McpServerRow[] }>;
+  /** `mcp_approve`: one project server, exactly as the window showed it. */
+  readonly mcpApprove: (
+    projectDir: string,
+    name: string,
+    fingerprint: string,
+  ) => Promise<{ ok: boolean; lines: readonly string[] }>;
   /** Where the lines come from. Overridable so a test can feed them directly. */
   readonly lines?: AsyncIterable<string>;
   /** True when a person is watching stdout, so the explanatory line is printed. */
@@ -221,6 +231,41 @@ export async function host(ctx: HostContext, deps: HostDeps): Promise<number> {
       }
 
       // command.command === "build"
+      if (command.command === "history" || command.command === "mcp" || command.command === "mcp_approve") {
+        // Reading the conversation or the server list is safe mid-turn, but
+        // an approval is not: the running turn's servers were decided when it
+        // started, and an approval it cannot see reads as one that took.
+        if (command.command === "mcp_approve" && current !== null) {
+          reporter.result("mcp_approve", {
+            ok: false,
+            lines: ["A turn is running. Approve the server when it finishes; the next turn will be able to use it."],
+          });
+          continue;
+        }
+        try {
+          if (command.command === "history") {
+            const turns = await deps.history(identity.projectId);
+            reporter.result("history", {
+              ok: true,
+              lines: turns.length === 0 ? ["No earlier turns in this folder."] : [`${turns.length} earlier turn(s) in this folder.`],
+              turns,
+            });
+          } else if (command.command === "mcp") {
+            const r = await deps.mcpList(ctx.projectDir);
+            reporter.result("mcp", { ok: true, lines: r.lines, servers: r.servers });
+          } else {
+            const r = await deps.mcpApprove(ctx.projectDir, command.name, command.fingerprint);
+            reporter.result("mcp_approve", { ok: r.ok, refused: !r.ok, lines: r.lines });
+          }
+        } catch (err) {
+          reporter.result(command.command, {
+            ok: false,
+            lines: [`${command.command} failed: ${err instanceof Error ? err.message : String(err)}`],
+          });
+        }
+        continue;
+      }
+
       if (command.command === "undo" || command.command === "memory" || command.command === "forget") {
         const which = command.command;
         // Not during a turn: undo would reverse files the running turn is

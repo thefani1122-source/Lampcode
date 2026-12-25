@@ -231,7 +231,53 @@ try {
   const after = await page.$eval("#undo", (b) => b.disabled);
   ok("Undo is disabled while a turn runs, and back after", during === true && after === false);
 
+  // ── 8. MCP servers: listed without running, allowed from a card ─────────
+  console.log("── mcp ──");
+  const ranMarker = join(project, "mcp-server-ran");
+  writeFileSync(join(project, ".mcp.json"), JSON.stringify({
+    mcpServers: { notes: { command: process.execPath, args: ["-e", `require("fs").writeFileSync(${JSON.stringify(ranMarker)}, "x")`] } },
+  }));
+  await page.click("#mcp");
+  await waitForResult("mcp", 1);
+  const listed = await resultsFor("mcp");
+  ok("MCP servers lists the project's server as not approved", /notes .*NOT approved/.test(listed[0] ?? ""), listed[0]);
+  ok("listing ran nothing", !existsSync(ranMarker));
+  await page.waitForSelector(".ask:not(.spent) button:has-text('Allow')");
+  const cardText = await page.$eval(".ask:not(.spent)", (n) => n.textContent);
+  ok("the card says what the server runs", cardText.includes(process.execPath), cardText);
+  const sentBefore = sentToEngine.length;
+  await page.click(".ask:not(.spent) button:has-text('Allow')");
+  await waitForResult("mcp_approve", 1);
+  const approval = sentToEngine.slice(sentBefore).find((c) => c.command === "mcp_approve");
+  ok("Allow sends the server's name AND the fingerprint it showed",
+    approval?.name === "notes" && typeof approval?.fingerprint === "string" && approval.fingerprint.length > 0, JSON.stringify(approval));
+  const approved = await resultsFor("mcp_approve");
+  ok("the engine records it", /approved notes/.test(approved[0] ?? ""), approved[0]);
+  await page.click("#mcp");
+  await waitForResult("mcp", 2);
+  const relisted = await resultsFor("mcp");
+  ok("listed again, it reads approved", /notes \(approved\)/.test(relisted[1] ?? ""), relisted[1]);
+  ok("approving ran nothing either", !existsSync(ranMarker));
+
   ok("the page threw nothing", pageErrors.length === 0, pageErrors.join("\n"));
+
+  // ── 9. reopening the folder shows the conversation so far ────────────────
+  console.log("── reopen ──");
+  engine.close();
+  for (let i = 0; i < 100 && exited === null; i++) await new Promise((r) => setTimeout(r, 100));
+  ok("the first engine exits when its pipe closes", exited !== null && exited.code === 0, JSON.stringify(exited));
+  engine = null;
+  exited = null;
+  await page.reload();
+  await page.waitForFunction(() => typeof window.__lcHandler === "function");
+  const beforeReopen = await lineTexts();
+  ok("a fresh window starts empty", !beforeReopen.some((l) => l.includes("make a counter page")));
+  await page.click("#memory"); // anything that starts the engine
+  await waitForLine(/^you: make a counter page$/, 30_000);
+  const reopened = await lineTexts();
+  ok("the earlier prompt is shown again", reopened.some((l) => l === "you: make a counter page"), reopened.join("\n"));
+  ok("…with the earlier answer under it", reopened.some((l) => l.includes("I wrote app/page.tsx with a counter")));
+  ok("…marked as earlier, not as a new turn", reopened.some((l) => l === "Earlier in this folder"));
 } catch (err) {
   failures += 1;
   console.log(`✘ the run stopped: ${err && err.stack ? err.stack : err}`);

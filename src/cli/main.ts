@@ -231,6 +231,19 @@ export async function runCli(argv: readonly string[], io: CliIo = stdio): Promis
           const { resolveAnswer } = await import("../agents/pending-answers.js");
           return resolveAnswer(toolCallId, sessionId, answer);
         },
+        history: async (projectId) => {
+          const { buildStore } = await import("../server/build-store.js");
+          const { historyTurns, HISTORY_MAX_TURNS } = await import("../desktop/window-commands.js");
+          return historyTurns(await buildStore().conversationSources(projectId, HISTORY_MAX_TURNS));
+        },
+        mcpList: async (dir) => {
+          const { mcpServerList } = await import("../desktop/window-commands.js");
+          return mcpServerList(dir);
+        },
+        mcpApprove: async (dir, name, fingerprint) => {
+          const { approveShownServer } = await import("../desktop/window-commands.js");
+          return approveShownServer(dir, name, fingerprint);
+        },
         // The same three the session's /undo, /memory and /forget call, so the
         // window and the terminal cannot say different things about one folder.
         undo: async (dir, force) => {

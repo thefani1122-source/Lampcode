@@ -92,10 +92,34 @@ export interface ResultFrame {
   kind: "result";
   seq: number;
   at: number;
-  command: "undo" | "memory" | "forget";
+  command: "undo" | "memory" | "forget" | "history" | "mcp" | "mcp_approve";
   ok: boolean;
   refused: boolean;
   lines: string[];
+  /** `history` only: earlier turns in this folder, oldest first. */
+  turns?: HistoryTurn[];
+  /** `mcp` only: the configured servers and whether each may run. */
+  servers?: McpServerRow[];
+}
+
+/** One earlier turn, as the window shows it when a folder is reopened. */
+export interface HistoryTurn {
+  prompt: string;
+  reply: string;
+}
+
+/**
+ * A configured MCP server as the window lists it. `runs` is the command line
+ * or URL with every secret value replaced — never an env or header value.
+ * `fingerprint` is of the definition AS WRITTEN; the window sends it back with
+ * an approval so that what is approved is exactly what was shown.
+ */
+export interface McpServerRow {
+  name: string;
+  scope: "project" | "user";
+  approved: boolean;
+  runs: string;
+  fingerprint: string;
 }
 
 /**
@@ -159,7 +183,31 @@ export type ShellCommand =
   | CancelCommand
   | UndoCommand
   | MemoryCommand
-  | ForgetCommand;
+  | ForgetCommand
+  | HistoryCommand
+  | McpCommand
+  | McpApproveCommand;
+
+export interface HistoryCommand {
+  v: typeof DESKTOP_PROTOCOL_VERSION;
+  kind: "command";
+  command: "history";
+}
+
+export interface McpCommand {
+  v: typeof DESKTOP_PROTOCOL_VERSION;
+  kind: "command";
+  command: "mcp";
+}
+
+export interface McpApproveCommand {
+  v: typeof DESKTOP_PROTOCOL_VERSION;
+  kind: "command";
+  command: "mcp_approve";
+  name: string;
+  /** Of the definition the window showed. Refused if it has changed since. */
+  fingerprint: string;
+}
 
 /** Reverse the last turn's file changes. `force` must be said either way. */
 export interface UndoCommand {
@@ -322,6 +370,21 @@ export function parseShellCommand(line: string): { command: ShellCommand } | { p
       return { command: { v: DESKTOP_PROTOCOL_VERSION, kind: "command", command: "memory" } };
     case "forget":
       return { command: { v: DESKTOP_PROTOCOL_VERSION, kind: "command", command: "forget" } };
+    case "history":
+      return { command: { v: DESKTOP_PROTOCOL_VERSION, kind: "command", command: "history" } };
+    case "mcp":
+      return { command: { v: DESKTOP_PROTOCOL_VERSION, kind: "command", command: "mcp" } };
+    case "mcp_approve": {
+      // Both required: a name alone would approve whatever the file says NOW,
+      // which may not be what the person was shown a moment ago.
+      const name = str("name");
+      const fingerprint = str("fingerprint");
+      if (name === null) return { problem: "mcp_approve needs the server's name" };
+      if (fingerprint === null) {
+        return { problem: "mcp_approve needs the fingerprint the window showed — approving without it approves whatever the file says now" };
+      }
+      return { command: { v: DESKTOP_PROTOCOL_VERSION, kind: "command", command: "mcp_approve", name, fingerprint } };
+    }
     default:
       return { problem: `unknown command ${JSON.stringify(obj["command"])}` };
   }
