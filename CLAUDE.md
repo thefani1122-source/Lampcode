@@ -1463,7 +1463,12 @@ action the pipeline marks possibly irreversible (`tier: "strong-approval"`, a
 connector's delete or rollback), which `--yes` never approves — and with no
 terminal the answer is no AT ONCE — before, every `npm install` waited out the
 two-minute timeout and was then refused. A REFUSED command never reaches an
-approval, so `--yes` cannot reach it.
+approval, so `--yes` cannot reach it. **`ask_user` is offered locally since
+2026-12-25** and answered in the SAME queue as approvals
+(`createApprover().onQuestionAsked`): a TTY lists the options and hands the
+model the chosen LABEL; with no terminal the answer is nothing at once, and
+`--yes` is never an answer to a question. The window's card used to stringify
+option objects — every button read `[object Object]` (`ask-user-surfaces.test.ts`).
 
 **Memory (2026-12-22, phase 2 M6).** Every local turn is handed the
 repository's own `LAMPCODE.md`, `AGENTS.md` and `CLAUDE.md` (12,000 chars,
@@ -1866,7 +1871,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 9,081 cases across 194 suites, costs nothing, needs no credentials
+npm test             # 9,120 cases across 195 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

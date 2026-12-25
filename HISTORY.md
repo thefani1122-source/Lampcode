@@ -13246,3 +13246,61 @@ what each one found.
    pushed**: Railway deploys from `main`, so that is the owner's go-ahead to give.
 
 `npm test` 9,081 pass / 0 fail across 194 suites; typecheck and build pass.
+
+
+## 2026-12-25 — asking and approving, on the terminal and in the window
+
+The owner asked whether the questions and approvals the browser shows also
+reach the desktop window. Traced end to end rather than assumed.
+
+**What already worked.** Every approval site (`askForCommandApproval`, the MCP
+write proxies, self-tool runs, skill installs) emits
+`build:write_action_approval_required`; the window's renderer listens for
+exactly that name and its Approve/Deny reaches `resolveApproval` through the
+host's `approve` command. That path was sound.
+
+**What did not.**
+
+1. **The window's question card was broken for every question with options.**
+   `ask_user` sends options as `{label, description, recommended}` objects and
+   the card did `String(option)`, so every button read "[object Object]" and
+   sent exactly that back as the person's answer. It had never been seen
+   because the local agent was never OFFERED `ask_user` (next point), and the
+   smoke test only answered a question id that did not exist.
+2. **`ask_user` was withheld from the local agent** "until the terminal can
+   answer it", and the terminal never learned to. Offered, every question would
+   have waited out its ten-minute timeout.
+3. **`ask_user`'s deadline was never cleared** once answered — the fault the
+   approval deadline had in P1 — so a one-shot `lampcode build` that got its
+   answer at once stayed open for the rest of the ten minutes.
+
+**What changed.**
+
+- `createApprover` gained `onQuestionAsked`, in the SAME queue as approvals, so
+  a question and the approval that follows it never share the terminal at once.
+  A TTY prints the numbered options (recommended marked); a number is handed to
+  the model as the option's LABEL, other text as the person's own words, Enter
+  as no answer. No terminal: nothing, at once — `ask_user` then tells the model
+  to decide and say what it assumed. `--yes` allows commands; it is not an
+  answer, so a terminal that can ask still asks and one that cannot never
+  invents a choice.
+- `ask_user` is in `LOCAL_AGENT_TOOLS`, with a description for this surface:
+  never for permission, the terminal or the window, what happens with no one to
+  ask.
+- The window: option labels, descriptions and the recommended one; "Let it
+  decide" (an empty answer, which ask_user is built for). Approval cards say
+  "Allow this command?" with `$ <command>` for shell, "Allow <tool> on
+  <server>?" otherwise, and a red "This may not be undoable" line on
+  `tier: "strong-approval"`, whose Allow button is styled as the dangerous one.
+
+**Proof.** `scripts/ask-user-surfaces.test.ts`, 38 checks; canaries 9/9 red.
+`npm run e2e:cli` 107/107 — a no-terminal turn (question answered with nothing,
+install refused, both at once) and a REAL pty turn through `script`, where
+typing `2` handed the model "Green" and the `[y/N]` came after the answer, not
+over it. `npm run e2e:desktop-page` 46/46 — a real turn's question card, the
+click sending "Blue", the approval card showing the command, "Don't allow"
+reaching the model; with the old `String(option)` put back it goes red.
+Electron smoke 23/23. `npm test` 9,120 pass / 0 fail. No model money spent.
+
+**Not proven.** No real model has asked a question on the terminal or in the
+window yet; the mock decides when to ask.
