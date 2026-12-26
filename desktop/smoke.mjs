@@ -173,9 +173,18 @@ void app.whenReady().then(async () => {
     ok(`the smoke run itself threw: ${err && err.message ? err.message : String(err)}`, false);
   }
   await sleep(1500); // let the engine's SIGTERM cleanup finish before the folders go
-  await mock.close();
-  rmSync(project, { recursive: true, force: true });
-  rmSync(home, { recursive: true, force: true });
+  // Cleanup can never decide the verdict. On Windows the running app still
+  // holds files under its own userData (inside `home`), so removing it fails
+  // with EPERM — measured on windows-latest 2026-12-26, where that unhandled
+  // rejection kept the smoke from ever reaching app.exit after 16 of 16 passed.
+  await mock.close().catch(() => undefined);
+  for (const dir of [project, home]) {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (err) {
+      console.log(`· left ${dir} behind (${err && err.code ? err.code : "could not remove it"}); the OS clears its temp folder`);
+    }
+  }
   console.log(failures === 0 ? "\nAll desktop smoke checks passed" : `\n${failures} failure(s)`);
   app.exit(failures === 0 ? 0 : 1);
 });
