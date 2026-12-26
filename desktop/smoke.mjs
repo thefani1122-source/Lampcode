@@ -21,7 +21,7 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { BrowserWindow, app, shell } from "electron";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -41,7 +41,26 @@ async function until(fn, timeoutMs = 30_000) {
   }
 }
 
-const { startMockModel, BUILD_REPLY } = await import(join(HERE, "..", "scripts", "e2e", "mock-model.mjs"));
+// A smoke that cannot finish must FAIL, not hold a runner. Measured on GitHub's
+// windows-latest 2026-12-26: a throw during load left Electron showing "App
+// threw an error during load" and the job sat for 50 minutes until its own
+// timeout cancelled it — which reads as "cancelled", not as the bug it was.
+function die(message) {
+  console.log(`✘ ${message}\n\n1 failure(s)`);
+  app.exit(1);
+  setTimeout(() => process.exit(1), 2_000).unref();
+}
+setTimeout(() => die("the smoke did not finish within 5 minutes"), 5 * 60_000).unref();
+
+// An import() of an absolute PATH is refused on Windows ("Received protocol
+// 'd:'"); it must be a file:// URL there.
+let startMockModel;
+let BUILD_REPLY;
+try {
+  ({ startMockModel, BUILD_REPLY } = await import(pathToFileURL(join(HERE, "..", "scripts", "e2e", "mock-model.mjs")).href));
+} catch (err) {
+  die(`the smoke could not load the mock model: ${err && err.stack ? err.stack : String(err)}`);
+}
 const mock = await startMockModel();
 const home = mkdtempSync(join(tmpdir(), "lampcode-smoke-home-"));
 const project = mkdtempSync(join(tmpdir(), "lampcode-smoke-project-"));
@@ -69,7 +88,12 @@ shell.openExternal = async (url) => {
 // main.mjs quits when its last window closes, which would end this run before
 // it reports; the smoke decides when to exit.
 app.on("will-quit", (e) => e.preventDefault());
-const { describeWindow } = await import("./main.mjs");
+let describeWindow;
+try {
+  ({ describeWindow } = await import("./main.mjs"));
+} catch (err) {
+  die(`main.mjs threw while loading: ${err && err.stack ? err.stack : String(err)}`);
+}
 
 async function run() {
   const win = await new Promise((resolve) => {
