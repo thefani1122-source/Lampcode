@@ -1296,7 +1296,7 @@ callers use. Nothing imports a concrete implementation across a seam.
 | Seam | Interface | Browser implementation | Terminal implementation |
 |---|---|---|---|
 | `src/preview/sandbox-driver.ts` | `SandboxHandle`, 14 members | E2B v2 | `local-driver.ts` |
-| `src/websocket/build-reporter.ts` | `BuildReporter` | `WebSocketServer` | `TerminalReporter`, and `src/desktop/desktop-reporter.ts` for the window |
+| `src/websocket/build-reporter.ts` | `BuildReporter` | `WebSocketServer` | `TerminalReporter`; the window uses the web's `WebSocketServer` through `lampcode serve` |
 | `src/server/build-store.ts` | `BuildStore`, 17 operations | Drizzle + Postgres | the SAME Drizzle store, over PGlite (2026-12-25) |
 | `src/agents/skill-library.ts` (2026-12-24) | `SkillLibrary` — installed skills and plugins | Postgres `user_skills`/`user_plugins`, read by the handlers when nothing is registered | `src/cli/local-skill-library.ts`, `~/.lampcode/skills` and `~/.lampcode/plugins`; only `src/cli/` installs it |
 | `src/agents/usage-ledger.ts` (2026-12-21) | `UsageLedger` — task rows, credit deduction, and `billsLampcode` (whether the waitlist and budget gates apply) | `databaseLedger`, the default when nothing is registered | `unrecordedLedger`, or `localDatabaseLedger` under `lampcode serve`; only `src/cli/` may install either, or the server stops charging |
@@ -1364,9 +1364,7 @@ and approvals" below), `lampcode mcp [approve <name|all>]` (the user's own
 MCP servers, since 2026-12-22 — see "MCP on this machine" below),
 `lampcode skills` and `lampcode memory` (read only, 2026-12-24; `/skills` and
 `/memory` in a session say the same),
-`lampcode host` (one build at a time over
-stdin/stdout as JSON lines — the window's OLD wire, to be deleted with it) and
-`lampcode serve` (2026-12-25, `--port`, `--ui`; see "One UI everywhere"
+and `lampcode serve` (2026-12-25, `--port`, `--ui`; see "One UI everywhere"
 below). **Bare
 `lampcode` is `session`, not `help`** — a coding agent you have to pass a
 prompt to on every turn is a different product from one you talk to, and
@@ -1539,7 +1537,7 @@ every value hid the error that said why a server failed. Every command awaits
 `restore()`, which waits for the servers' processes to exit. Not done: no
 browser OAuth sign-in for remote MCP servers here (a token goes in `headers`).
 The window lists the servers and offers an Allow card per unapproved project
-server since 2026-12-25 (`src/desktop/window-commands.ts`): listing starts
+server since 2026-12-25 (`src/mcp/local-server-list.ts`, behind `/api/local/mcp`): listing starts
 none of them, and an approval carries the fingerprint of the definition shown,
 so an `.mcp.json` edited between the list and the click is refused.
 
@@ -1670,12 +1668,14 @@ next section.
 
 ### One UI everywhere — `lampcode serve` (2026-12-25)
 
-**The window below has a UI of its own (`desktop/renderer.js`) and a wire of
+**The window used to have a UI of its own (`desktop/renderer.js`) and a wire of
 its own (`lampcode host`), and that was the mistake.** Every feature was
 written twice and the copies drifted — the question card was right in the
-browser and broke in the window. The fix in progress is the Claude-desktop
-shape: the window loads the web product's React app, and the app talks to the
-SAME routes and Socket.IO server the web runs, served on this machine.
+browser and broke in the window. Both were DELETED on 2026-12-25 (S3). The
+window is now the Claude-desktop shape: it loads the web product's React app,
+and the app talks to the SAME routes and Socket.IO server the web runs, served
+on this machine. A feature written for the website is a feature in the window;
+do not add a page of the window's own.
 
 `lampcode serve` (`src/cli/serve.ts`) is that engine. It builds production's
 own `createApp` (`src/server/app.ts`, which `src/server/index.ts` calls with
@@ -1718,9 +1718,6 @@ runs as a new session, so the server rejected them and after the first turn
 no question or approval could be answered; and a workspace opened with no
 session spun on "Thinking..." for ever.
 
-**Not done yet:** the window loading this build (S3); until then the window
-below is still what ships.
-
 ### The window (2026-12-18)
 
 `desktop/` is an Electron app: its OWN private package, with a committed
@@ -1732,74 +1729,51 @@ in `scripts/desktop-engine.test.ts` assert exactly that separation.
 **The engine runs as a separate PROCESS, and `ELECTRON_RUN_AS_NODE` is why the
 user installs one thing.** Electron ships its own Node — 24.24.0, over the
 22.19.0 floor of bite 13 — so with that variable set `process.execPath` behaves
-as `node` and the window starts `lampcode host` on a runtime it already
-shipped. A desktop app that says "please install Node 22 first" is a terminal
-with extra steps. Three measured reasons for the separate process, all in
-`src/desktop/event-protocol.ts`: Electron pins its own V8 ABI, a crashed build
-must not take down the window that explains the crash, and the contract can be
-driven by `npm test` with no Electron and no display.
+as `node` and the window starts `lampcode serve --dir <folder> --ui <ui>` on a
+runtime it already shipped. A desktop app that says "please install Node 22
+first" is a terminal with extra steps. A crashed turn must not take down the
+window that explains it, and the engine is exactly the `serve` a test can start.
 
-**The split is `engine.mjs` versus `main.mjs`, and it is what makes this
-testable at all.** Everything that can be wrong in a way a launch would not show
-— assembling frames across chunk boundaries, resynchronising after an
-unreadable line, refusing a protocol version, finding or honestly failing to
-find the engine — lives in `desktop/engine.mjs`, which imports NOTHING and which
-the backend's own suite drives directly. `main.mjs` is window plumbing.
+**Since S3 (2026-12-25) the window shows the web app.** `main.mjs` picks the
+folder (`--folder`, else the last one, else a dialog; File → Open Folder…),
+starts `serve`, waits for its ready line and loads
+`http://127.0.0.1:<port>/#lampcode-token=<token>` — the token in the FRAGMENT,
+which no request carries. Everything that can be wrong in a way a launch would
+not show lives in `desktop/engine.mjs`, which imports NOTHING and which
+`scripts/desktop-engine.test.ts` drives with no Electron — including the REAL
+`dist/bin.js` serve: finding the engine and the UI with a named-but-missing
+path REFUSED rather than passed over, a ready line refused unless its URL is
+exactly loopback `http://127.0.0.1:<port>` (the window will put it in its
+address bar), a first line bounded and a 90 s deadline, and stopping with
+stdin-close + SIGTERM and SIGKILL only after the grace.
 
-**The chunk boundary is the defect class here.** `child.stdout` hands over
-whatever arrived, which splits a frame in the middle and joins several into one,
-so a reader that calls `JSON.parse` per `data` event works perfectly until the
-first build whose output fills a pipe buffer — and it cannot be seen by watching
-a running window, because small frames arrive whole.
-
-**The renderer is the LESS trusted side**, because it displays text a language
-model wrote. `contextIsolation` on, `nodeIntegration` off, `sandbox` on, a
-preload exposing a closed list of seven functions, and **nothing in the page ever
-assigns `innerHTML`** — every value goes in through `textContent`, with
-`default-src 'none'` as the second line of defence rather than the first. Every
-command is re-checked in the main process by `sanitiseCommand`, which forwards a
-WHITELIST of fields, and `approved` must be a boolean there as it is in
-`parseShellCommand`: an absent decision is not a grant. `openPreview` takes **no
-argument** — the page cannot name a URL, the main process opens the http(s) one
-the ENGINE reported.
-
-Which of the three `webPreferences` flags actually keeps node out of the page
-was MEASURED, by canarying them one at a time: with `contextIsolation: true` the
-page cannot see `require` even with `sandbox: false` and `nodeIntegration: true`.
-So isolation is what the behavioural smoke pins; the other two cannot be
-observed from inside the page, and the source assertion is the only guard they
-have.
+**The page is the LESS trusted side**, because it displays text a language
+model wrote. `contextIsolation` on, `nodeIntegration` off, `sandbox` on, and
+**no preload and no IPC at all** — the page reaches nothing of Electron's; it
+talks to the engine over HTTP like the website. Navigation goes through
+`navigationDecision`: the engine's own origin stays, any other http(s) page
+opens in the person's real browser (never beside the token), everything else
+(`file:`, `javascript:`, custom schemes) is denied; `window.open` always
+denies; every permission request is refused. Which flag keeps node out of the
+page was measured by canary: isolation is what the smoke pins (the page sees no
+`require` and no bridge); the other two are guarded only at the source.
 
 **Closing the window signals rather than kills.** `src/cli/interrupt.ts` handles
 SIGTERM and its first cleanup step stops the sandbox; an E2B sandbox left running
 bills until its own 30-minute idle timeout, so SIGKILL on close would quietly
 cost the user money. A force-kill follows only after a grace period.
 
-**`desktop/smoke.mjs` proves the whole chain in both directions, and spends
-nothing.** It imports the REAL `main.mjs`, so the window, the preload, the IPC
-handlers and the engine spawn are the ones that ship — deliberately no test-only
-hook was added to the app, because an env var in `main.mjs` that auto-starts a
-build would be a backdoor wearing a test's clothes. Measured under Xvfb,
-2026-12-22: **23 of 23 checks, exit 0**, including a `ready` frame from
-`lampcode host` arriving in the page's DOM, an approval travelling down the
-pipe with its answer coming back, and a memory and an undo answered by the real
-engine. No `build` command is ever sent; the return
-channel is proved with an `approve` for a tool call that does not exist, whose
-honest answer — "no approval is waiting for that" — travels the entire path for
-free. The smoke sets its OWN nonsense `LLM_*` values (it set none until
-2026-12-22, so on a clean machine the host refused to start).
-
-**What the window shows is the terminal's own lines** (2026-12-22). The host
-sends `line` frames — the exact lines `lampcode build` prints, from the same
-`TerminalReporter` table through its `writeLine` sink, with a tone name instead
-of ANSI — and those are the page's main view; raw events sit behind "Show raw
-events". Do not add a second presentation of an event in `renderer.js`: it
-would drift from the terminal's. The window also sends `undo` (with a REQUIRED
-boolean `force`, refused on both sides of the pipe when absent), `memory` and
-`forget`; the host answers each with a `result` frame and refuses all three
-while a turn runs. `npm run e2e:desktop-page` drives the real page in Chromium
-against the real built engine and the mock model — opt-in, because Playwright
-is not a dependency of this repo.
+**`desktop/smoke.mjs` proves the whole chain in a real Electron window, and
+spends nothing.** It imports the REAL `main.mjs` with `--folder` (how an OS
+"open with" hands one over — no test-only hook in the app) and the repo's mock
+model, and measured under Xvfb 2026-12-25, **16 of 16**: the window loads the
+engine's loopback page, the web app opens on the folder and strips the token
+from the address, the page reaches no node and no bridge, an outside page and
+`window.open` go to the browser while `file:` is refused, **one turn typed into
+the website's own composer** writes into the folder and its reply appears,
+Memory answers from the engine, and closing the window ends the engine
+PROCESS. It needs `LAMPCODE_UI` (the frontend's desktop build) or a staged
+`desktop/ui`.
 
 **`npm install` in `desktop/` sometimes skips Electron's download step** rather
 than failing it, which looks exactly like a broken install. The remedy is
@@ -1810,11 +1784,16 @@ stopped being true on 2026-12-18. `desktop/scripts/stage-engine.mjs` plus the
 `build` field of `desktop/package.json` make `npm run package:dir|linux|mac|win`,
 and a Linux directory build was actually produced in this container rather than
 reasoned about: **exit 0, 440 MB unpacked**, `resources/app.asar` holding exactly
-the seven files the allow-list names, and `process.resourcesPath` resolving to a
-directory that really contains `engine/bin.js`.
+the files the allow-list names (since S3: `main.mjs`, `engine.mjs`,
+`package.json` — re-measured 2026-12-25), and `process.resourcesPath` resolving
+to a directory that really contains `engine/bin.js` and `ui/_shell.html`.
 
-**Two things travel beside the app, and leaving either out produces an app that
-starts and then cannot build.** `dist/bin.js` dynamically imports a HASHED
+**Three things travel beside the app, and leaving any out produces an app that
+starts and then cannot work.** The web app's desktop build goes to
+`resources/ui/` (2.3 MB): `stage-engine.mjs` REFUSES to stage without one
+(`--ui <dir>` or `LAMPCODE_UI_BUILD`, which must hold `_shell.html`), and the
+release workflow builds it from `vibe-coder-suite` at a commit PINNED in
+`UI_REF` — bump it when the frontend's desktop build changes. `dist/bin.js` dynamically imports a HASHED
 sibling, so the whole of `dist/` is copied to `resources/engine/`; and tsup
 externalises `dependencies`, so the bundle still imports `hono`, `drizzle-orm`,
 `e2b` and the rest by bare specifier and needs a real `node_modules` beside it —
@@ -1843,8 +1822,8 @@ the nsis `.exe` on `windows-latest`, and a `.dmg` on `macos-latest` (Apple silic
 and `macos-15-intel` — on every push touching `desktop/`, `src/`, the lockfile or
 `scripts/e2e/`, and by hand. After the upload each job runs, on that machine,
 `desktop/scripts/check-packaged.mjs` (the engine inside the app, started by the
-app's own Electron: its esbuild binary, `--version`, `doctor`, `host`'s ready
-frame), the terminal e2e twice (on `dist/`, then through the packaged engine via
+app's own Electron: its esbuild binary, `--version`, `doctor`, and `serve --ui` with
+the bundled UI answering its page), the terminal e2e twice (on `dist/`, then through the packaged engine via
 `LAMPCODE_E2E_EXEC`/`LAMPCODE_E2E_BIN`), and the window's smoke. **That workflow
 had never run before** — a job-level `if` read `matrix`, which GitHub rejects
 before any job starts — and `desktop-packaging.test.ts` now carries that rule.
@@ -1922,7 +1901,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 9,161 cases across 196 suites, costs nothing, needs no credentials
+npm test             # 8,900 cases across 194 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

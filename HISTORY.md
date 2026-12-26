@@ -13531,3 +13531,59 @@ reason.
 **Not done.** A folder that is moved or renamed starts a new record (said in
 `recordLimitations`). A migration across devices falls back to copy-then-
 delete, exercised only on one filesystem here. Not run on Windows or macOS.
+
+## 2026-12-25 — S3: the window shows the web app; its own UI and wire are deleted
+
+**Why.** The window had a renderer of its own (`desktop/renderer.js`, a preload
+exposing seven functions) and a wire of its own (`lampcode host`, one JSON object
+per line, `src/desktop/event-protocol.ts` + `desktop-reporter.ts` +
+`window-commands.ts`). Every feature was written twice and drifted: the question
+card was right in the browser and read `[object Object]` in the window. S1 put
+production's routes and socket on this machine (`lampcode serve`), S2 made the web
+app run against it; S3 points the window at it and deletes the second copy.
+
+**What the window is now.** `desktop/main.mjs` chooses the folder (`--folder`, the
+remembered one if it still exists, else a dialog; File → Open Folder…), starts
+`ELECTRON_RUN_AS_NODE=1 <electron> bin.js serve --dir <folder> --ui <ui>`, reads its
+first stdout line and loads `http://127.0.0.1:<port>/#lampcode-token=<token>`.
+`desktop/engine.mjs` (imports nothing) holds every decision a launch would not
+show: engine and UI found or REFUSED by name (a named path that is wrong never
+falls through to another), the ready line refused unless its URL is exactly
+loopback http on a port with a 40+ char URL-safe token, a 64 KiB bound on the
+first line and a 90 s deadline, `navigationDecision` (engine origin stays; other
+http(s) → the person's browser; `file:`/`javascript:`/custom schemes denied), and
+`stop()` = close stdin + SIGTERM, SIGKILL only if still alive after the grace.
+No preload, no IPC; `window.open` denies; every permission request is refused.
+
+**Moved, not deleted.** The MCP list and fingerprint-checked approval went from
+`src/desktop/window-commands.ts` to `src/mcp/local-server-list.ts` (served at
+`/api/local/mcp`). The window's restored-history code had no caller left once the
+web app reads history through the same routes as the website.
+
+**Packaging.** `build.files` is `main.mjs`, `engine.mjs`, `package.json`; the web
+app's desktop build ships as `resources/ui` (2.3 MB). `stage-engine.mjs` refuses
+to stage without a UI. The release workflow checks out `vibe-coder-suite` at the
+pinned `UI_REF` (204d015), builds it with bun + `vite.desktop.config.ts`, and hands
+it to the stage. `check-packaged.mjs` now starts `serve --ui` inside the packaged
+app and fetches its page. Measured here: `package:dir` exit 0, app.asar holds the
+three files, `check-packaged` 8/8.
+
+**Proof (no model money).** `desktop/smoke.mjs` in real Electron under Xvfb: 16/16
+— the loopback page loads, the app opens on the folder with the token stripped,
+the page sees no `require`/`process`/bridge, an outside link and `window.open` go
+to the browser with no second window, `file:` is refused, one turn typed into the
+website's own composer writes `app/page.tsx` and its reply appears, Memory answers,
+closing the window ends the engine process. `scripts/desktop-engine.test.ts` 94/94
+including the REAL `dist/bin.js serve` started through `startServe` (loopback
+page, serves the given UI, API refuses without the token, stops without the
+SIGKILL grace). `npm test` 8,900 pass / 0 fail (194 suites — three suites of the
+deleted wire went, one renamed); e2e cli 107, serve 44, serve-ui 29. Canaries
+11/11 red: non-loopback url accepted, token in the query, any http "stays",
+`file:` external, positional folder read, named UI falling through, SIGKILL at
+once, no ready deadline, unescaped status page, a preload back, permissions
+granted.
+
+**Not done.** No real-model turn in the window. Not run on Windows or macOS (the
+release workflow will, on its next run). `UI_REF` must be bumped by hand when the
+frontend's desktop build changes — nothing checks that the pinned commit is the
+latest.
