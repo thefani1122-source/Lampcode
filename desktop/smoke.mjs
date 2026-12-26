@@ -21,7 +21,7 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { BrowserWindow, app, shell } from "electron";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -41,7 +41,8 @@ async function until(fn, timeoutMs = 30_000) {
   }
 }
 
-const { startMockModel, BUILD_REPLY } = await import(join(HERE, "..", "scripts", "e2e", "mock-model.mjs"));
+const mockModelUrl = pathToFileURL(join(HERE, "..", "scripts", "e2e", "mock-model.mjs")).href;
+const { startMockModel, BUILD_REPLY } = await import(mockModelUrl);
 const mock = await startMockModel();
 const home = mkdtempSync(join(tmpdir(), "lampcode-smoke-home-"));
 const project = mkdtempSync(join(tmpdir(), "lampcode-smoke-project-"));

@@ -247,8 +247,14 @@ const askEnv = { ...env, ...homeVars(mkdtempSync(join(tmpdir(), "lampcode-e2e-as
 const ask1 = await run(["build", ASK_PROMPT, "--dir", askProject], askEnv);
 const askPty = !WINDOWS && existsSync("/usr/bin/script") ? await new Promise((resolveRun) => {
     const started = Date.now();
-    const cmd = [EXEC, BIN, "build", ASK_PROMPT, "--dir", askProject].map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
-    const child = spawn("/usr/bin/script", ["-qec", cmd, "/dev/null"], { env: askEnv, stdio: ["pipe", "pipe", "pipe"] });
+    const command = [EXEC, BIN, "build", ASK_PROMPT, "--dir", askProject];
+    // util-linux (Linux) accepts -c COMMAND; macOS's BSD script does not.
+    // BSD script takes the output file first, then the command and its argv.
+    // Pass argv directly there: no shell quoting, and spaces in paths remain safe.
+    const scriptArgs = process.platform === "darwin"
+      ? ["-q", "-e", "/dev/null", ...command]
+      : ["-qec", command.map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" "), "/dev/null"];
+    const child = spawn("/usr/bin/script", scriptArgs, { env: askEnv, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
     let answered = false;
     let declined = false;
