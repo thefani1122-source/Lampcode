@@ -245,16 +245,21 @@ writeFileSync(join(askProject, ".env"), USER_ENV);
 // Its own HOME, so these two runs' log files do not change the count below.
 const askEnv = { ...env, ...homeVars(mkdtempSync(join(tmpdir(), "lampcode-e2e-askhome-"))) };
 const ask1 = await run(["build", ASK_PROMPT, "--dir", askProject], askEnv);
-const askPty = !WINDOWS && existsSync("/usr/bin/script") ? await new Promise((resolveRun) => {
+const askPty = !WINDOWS && (existsSync("/usr/bin/script") || process.platform === "darwin") ? await new Promise((resolveRun) => {
     const started = Date.now();
     const cmd = [EXEC, BIN, "build", ASK_PROMPT, "--dir", askProject].map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
-    // util-linux `script` takes the command after -c; the BSD one macOS ships
-    // has no -c and runs whatever follows its log file. Measured on GitHub's
-    // macOS runners 2026-12-26: `-qec` there is "illegal option -- c".
-    const scriptArgs = process.platform === "darwin"
-      ? ["-q", "/dev/null", "/bin/sh", "-c", cmd]
-      : ["-qec", cmd, "/dev/null"];
-    const child = spawn("/usr/bin/script", scriptArgs, { env: askEnv, stdio: ["pipe", "pipe", "pipe"] });
+    // util-linux `script` makes the terminal on Linux. macOS's BSD `script`
+    // cannot be used from here — measured on GitHub's runners 2026-12-26 it
+    // has no -c, and given the command another way it fails on
+    // "tcgetattr/ioctl: Operation not supported on socket", because it wants
+    // its OWN stdin to be a terminal and ours is a pipe. Python's pty.spawn
+    // tolerates a pipe, so macOS (and LAMPCODE_E2E_PTY=python, which is how
+    // this branch is exercised on Linux) uses that instead.
+    const viaPython = process.platform === "darwin" || process.env["LAMPCODE_E2E_PTY"] === "python";
+    const child = viaPython
+      ? spawn("python3", ["-c", "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(['/bin/sh','-c',sys.argv[1]])))", cmd],
+        { env: askEnv, stdio: ["pipe", "pipe", "pipe"] })
+      : spawn("/usr/bin/script", ["-qec", cmd, "/dev/null"], { env: askEnv, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
     let answered = false;
     let declined = false;
