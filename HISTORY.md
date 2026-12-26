@@ -13630,3 +13630,14 @@ in Windows PowerShell 5.1 on its next run. `lampcode.dev/install.sh` and
 `/install.ps1` need redirects to the release assets; nothing in this repository
 controls that domain. `latest/download` excludes drafts, so the URLs answer only
 once a release is PUBLISHED. No signing, no auto-update.
+
+**Windows, same day: the window's smoke "cancelled" was a hang, not a runner problem.**
+Two Windows jobs read `cancelled`. The log says why: `smoke.mjs` imported the mock
+model as `await import(join(…))`, and Node on Windows refuses an absolute PATH
+there (`ERR_UNSUPPORTED_ESM_URL_SCHEME … Received protocol 'd:'`). Electron then
+stayed open on "App threw an error during load" until the 60-minute job timeout.
+Fixed with `pathToFileURL`, and the smoke now fails fast: a load failure exits red
+with its stack, and a run past five minutes exits red naming the hang (canary: a
+missing module → exit 1 in 0 s). The same run proved the TERMINAL installer on
+real Windows: `install.ps1` under Windows PowerShell 5.1 installed the archive and
+the whole terminal e2e passed through the installed copy.
