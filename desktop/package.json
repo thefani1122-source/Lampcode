@@ -84,7 +84,8 @@
         "nsis"
       ]
     },
-    "publish": null
+    "publish": null,
+    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}"
   },
   "overrides": {
     "tar": "^8.0.2",

@@ -374,6 +374,18 @@ if (existsSync(releaseWorkflowPath)) {
   // release decision is the owner's, so a workflow that publishes on a button
   // press is a workflow that publishes a mistake.
   ok("the workflow publishes nothing", !/npm publish|action-gh-release|publish: always/.test(wf));
+  // Since 2026-12-26 it can make a DRAFT release — only when run by hand with a
+  // tag — so the owner presses Publish. Every release call must be a draft, and
+  // nothing may turn one public.
+  const releaseCalls = wf.split("\n").filter((l) => /\bgh release\b/.test(l) && !l.trim().startsWith("#"));
+  ok("a release is only ever a DRAFT", releaseCalls.length >= 1 &&
+    wf.includes("--notes-file notes.md --draft") && !/--draft=false|gh release edit|--latest|make_latest/.test(wf), releaseCalls.join(" | "));
+  ok("and only on a run by hand that names a tag, after the installers were proved",
+    /needs: package\n\s+if: \$\{\{ !cancelled\(\) && github\.event_name == 'workflow_dispatch' && inputs\.release_tag != '' \}\}/.test(wf));
+  ok("only that job may write to the repository", (wf.match(/contents: write/g) ?? []).length === 1 && /^permissions:\n  contents: read/m.test(wf));
+  ok("a tag that is not desktop-v<version> is refused", /desktop-v\[0-9\]\*\) ;; \*\) echo "release_tag must look like/.test(wf));
+  ok("a run that proved nothing makes no release", wf.includes('no installer was produced, so no release is made"; exit 1'));
+  ok("the two Mac installers cannot share a file name", (desktopPkg.build as { artifactName?: string }).artifactName === "${productName}-${version}-${os}-${arch}.${ext}");
 
   // Same hard floor as everywhere else (bite 13): below it the engine cannot
   // boot, so a runner on an older default Node would package an app that dies

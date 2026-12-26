@@ -71,6 +71,11 @@ name: Desktop installers
 # Nothing here gates a merge; CI (typecheck, npm test, build) does that.
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'To make a DRAFT GitHub Release from this run, a tag such as desktop-v0.1.0 (empty: build and prove only)'
+        required: false
+        default: ''
   push:
     paths:
       - 'desktop/**'
@@ -254,3 +259,50 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: desktop
         run: npm run smoke:headless
+
+  # ── a DRAFT release, only when asked for one ─────────────────────────────
+  # Run by hand (Actions → Desktop installers → Run workflow) with a tag. It
+  # collects whatever installers this run proved and attaches them to a DRAFT
+  # release; nothing is public until the owner presses Publish on GitHub. A
+  # platform whose job failed or never got a runner is named in the notes
+  # rather than holding back the others — and a run where nothing was proved
+  # makes no release at all.
+  release:
+    name: Draft GitHub Release
+    needs: package
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.release_tag != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lampcode-desktop-*
+          path: installers
+          merge-multiple: true
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          case "$TAG" in desktop-v[0-9]*) ;; *) echo "release_tag must look like desktop-v0.1.0, got '$TAG'"; exit 1 ;; esac
+          shopt -s nullglob
+          files=(installers/*.AppImage installers/*.deb installers/*.dmg installers/*.exe)
+          if [ ${#files[@]} -eq 0 ]; then echo "no installer was produced, so no release is made"; exit 1; fi
+          have() { compgen -G "installers/$1" > /dev/null && echo "yes" || echo "MISSING (its job failed or got no runner)"; }
+          {
+            echo "Lampcode desktop — built and checked on each platform by run ${GITHUB_RUN_ID}."
+            echo
+            echo "- Windows (.exe): $(have '*.exe')"
+            echo "- macOS Apple silicon (.dmg): $(have '*arm64*.dmg')"
+            echo "- macOS Intel (.dmg): $(have '*x64*.dmg')"
+            echo "- Linux (.AppImage / .deb): $(have '*.AppImage')"
+            echo
+            echo "Not signed with a certificate: macOS asks for System Settings → Privacy & Security → Open Anyway,"
+            echo "and Windows shows a SmartScreen warning (More info → Run anyway)."
+          } > notes.md
+          gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Lampcode desktop ${TAG#desktop-v}" --notes-file notes.md --draft
+          echo "draft release $TAG created with ${#files[@]} file(s)"
