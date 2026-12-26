@@ -238,8 +238,10 @@ async function main(): Promise<void> {
     ok("and the caller keeps the bare reporter, whose flush and outcomeFor it needs",
       /return \{\s*reporter,\s*restore:/.test(mainSrc));
     const settles = (mainSrc.match(/await settleHistory\(\);/g) ?? []).length;
-    ok("history is settled at all three places a build ends: build, session, host",
-      settles === 3, `${settles} sites`);
+    // The window's turns run through `lampcode serve`'s route, which records
+    // its own messages, as the web does.
+    ok("history is settled at both places a terminal build ends: build and session",
+      settles === 2, `${settles} sites`);
     ok("the session settles BEFORE the next prompt can be typed",
       /pieces\.reporter\.flush\(\);\s*await settleHistory\(\);\s*const code = exitCodeForBuild\(pieces\.reporter, turn\.sessionId[^}]*\n\s*return code;/.test(mainSrc));
     ok("the settle is bounded, so a stuck write cannot hold the terminal",

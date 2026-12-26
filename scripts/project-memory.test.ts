@@ -324,8 +324,10 @@ try {
       /EngineeringMemoryManager\.recordDecision\(/.test(disp));
 
     const main = await src("src/cli/main.ts");
+    const localRoutes = await src("src/cli/serve-local-routes.ts");
     ok("all three undo doors — the shell, the session and the window — forget the turn's findings",
-      (main.match(/undoTurnWithMemory\(/g) ?? []).length === 3 && !/undoLastTurn\(/.test(main));
+      (main.match(/undoTurnWithMemory\(/g) ?? []).length === 2 && !/undoLastTurn\(/.test(main) &&
+        (localRoutes.match(/undoTurnWithMemory\(/g) ?? []).length === 1 && !/undoLastTurn\(/.test(localRoutes));
 
     const prompt = await readFile(new URL("../src/agents/prompt-builder.ts", import.meta.url), "utf8");
     ok("the local prompt tells the model its notes are kept for later turns", /kept for LATER turns in this folder/.test(prompt));

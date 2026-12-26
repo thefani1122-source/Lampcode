@@ -1,18 +1,12 @@
 /**
- * The desktop window's history and MCP commands, against a real temp folder
- * and a real temp HOME (2026-12-25). See src/desktop/window-commands.ts.
+ * The MCP panel's list and approve (`/api/local/mcp`), against a real temp
+ * folder and a real temp HOME. See src/mcp/local-server-list.ts.
  */
 import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  approveShownServer,
-  historyTurns,
-  HISTORY_MAX_TURNS,
-  HISTORY_TURN_CHARS,
-  mcpServerList,
-} from "../src/desktop/window-commands.js";
+import { approveShownServer, mcpServerList } from "../src/mcp/local-server-list.js";
 
 let failures = 0;
 function ok(name: string, cond: boolean, detail = ""): void {
@@ -24,25 +18,6 @@ function ok(name: string, cond: boolean, detail = ""): void {
 }
 
 async function main(): Promise<void> {
-  // ── history ───────────────────────────────────────────────────────────────
-  {
-    const rows = [
-      { id: "3", prompt: "third", assistant: "answer three" },
-      { id: "2", prompt: "  ", assistant: "orphan reply" },
-      { id: "1", prompt: "first", assistant: "" },
-    ];
-    const turns = historyTurns(rows);
-    ok("turns come back oldest first", turns.map((t) => t.prompt).join(",") === "first,third", JSON.stringify(turns));
-    ok("a turn with no prompt is dropped, a turn with no reply is kept", turns.length === 2 && turns[0]?.reply === "");
-    const many = Array.from({ length: HISTORY_MAX_TURNS + 5 }, (_, i) => ({ id: String(i), prompt: `p${i}`, assistant: "r" }));
-    const kept = historyTurns(many);
-    ok("at most HISTORY_MAX_TURNS, and the NEWEST are the ones kept",
-      kept.length === HISTORY_MAX_TURNS && kept[kept.length - 1]?.prompt === "p0" && kept[0]?.prompt === `p${HISTORY_MAX_TURNS - 1}`,
-      JSON.stringify(kept.map((t) => t.prompt)));
-    const long = historyTurns([{ id: "x", prompt: "q", assistant: "a".repeat(HISTORY_TURN_CHARS + 50) }]);
-    ok("a long reply is clipped and the clip is named", /50 more characters not shown/.test(long[0]?.reply ?? ""));
-  }
-
   // ── MCP: list and approve ─────────────────────────────────────────────────
   const home = await mkdtemp(join(tmpdir(), "lc-win-home-"));
   const dir = await mkdtemp(join(tmpdir(), "lc-win-proj-"));
@@ -112,6 +87,6 @@ async function main(): Promise<void> {
 }
 
 void main().catch((err) => {
-  console.error("window-commands test crashed:", err);
+  console.error("local-server-list test crashed:", err);
   process.exit(1);
 });

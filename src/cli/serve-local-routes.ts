@@ -60,7 +60,7 @@ export function localRouter(projectDir: string, projectId: string): Hono {
   // Listing starts no server; an approval carries the fingerprint of the
   // definition that was shown, and an edited .mcp.json is refused.
   router.get("/mcp", async (c) => {
-    const { mcpServerList } = await import("../desktop/window-commands.js");
+    const { mcpServerList } = await import("../mcp/local-server-list.js");
     const { lines, servers } = await mcpServerList(projectDir);
     return c.json({ ok: true, lines, servers });
   });
@@ -68,7 +68,7 @@ export function localRouter(projectDir: string, projectId: string): Hono {
   router.post("/mcp/approve", async (c) => {
     const parsed = approveBody.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ ok: false, lines: ["An approval needs the server's name and the fingerprint that was shown."] }, 400);
-    const { approveShownServer } = await import("../desktop/window-commands.js");
+    const { approveShownServer } = await import("../mcp/local-server-list.js");
     const out = await approveShownServer(projectDir, parsed.data.name, parsed.data.fingerprint);
     return c.json(out, out.ok ? 200 : 409);
   });

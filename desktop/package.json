@@ -31,11 +31,7 @@
     },
     "files": [
       "main.mjs",
-      "preload.cjs",
       "engine.mjs",
-      "renderer.html",
-      "renderer.css",
-      "renderer.js",
       "package.json"
     ],
     "extraResources": [
@@ -56,6 +52,13 @@
       {
         "from": "engine-runtime/package.json",
         "to": "engine/package.json"
+      },
+      {
+        "from": "ui",
+        "to": "ui",
+        "filter": [
+          "**/*"
+        ]
       }
     ],
     "asar": true,

@@ -28,12 +28,13 @@
 # PROOF, NOT JUST ARTIFACTS. Each job then runs, ON its own platform:
 #   * `check-packaged.mjs` — the engine inside the app's resources, started by
 #     the app's own Electron as node: its esbuild binary, `--version`, `doctor`,
-#     and the `ready` frame of `host`, which is what the window talks to;
+#     and `serve --ui` with the bundled web app, which is what the window starts;
 #   * the terminal end-to-end run (`scripts/e2e/cli-e2e.mjs`, the free mock
 #     model) twice — once on the checkout's dist/, once THROUGH the packaged
 #     engine — which is the first time the local agent, undo, MCP and the
 #     self-authored tools run on a real Windows or macOS machine at all;
-#   * the window's own smoke (`desktop/smoke.mjs`), with a real display.
+#   * the window's own smoke (`desktop/smoke.mjs`), with a real display: the
+#     real main.mjs loads the web app from the engine and runs one turn in it.
 # They come AFTER the upload, so a failing check never hides an installer that
 # was produced — but they fail the job, because a green run whose shipped
 # engine cannot start is the thing this project keeps finding.
@@ -86,6 +87,15 @@ concurrency:
 
 permissions:
   contents: read
+
+# The window shows the web product's own app (S3, 2026-12-25), built from
+# thefani1122-source/vibe-coder-suite as its desktop version. PINNED to a
+# commit, so an installer is reproducible from this file alone: bump it when
+# the frontend's desktop build changes. (That repository is public, so the
+# checkout needs no token.)
+env:
+  UI_REPO: thefani1122-source/vibe-coder-suite
+  UI_REF: 204d015626335bb5de9a79697f24093fc26e2641
 
 jobs:
   package:
@@ -152,6 +162,25 @@ jobs:
       - name: Check the built engine answers on this platform
         run: node dist/bin.js --version
 
+      # ── the window's page ──────────────────────────────────────────────────
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UI_REPO }}
+          ref: ${{ env.UI_REF }}
+          path: ui-src
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install the web app's dependencies
+        working-directory: ui-src
+        run: bun install --frozen-lockfile
+
+      - name: Build the web app's desktop version
+        working-directory: ui-src
+        run: node node_modules/vite/bin/vite.js build --config vite.desktop.config.ts
+        env:
+          VITE_LAMPCODE_SURFACE: desktop
+
       - name: Install Electron and the packager
         working-directory: desktop
         run: npm ci
@@ -168,6 +197,7 @@ jobs:
         working-directory: desktop
         run: npm run ${{ matrix.script }}
         env:
+          LAMPCODE_UI_BUILD: ${{ github.workspace }}/ui-src/dist/client
           # See the note at the top: this is "do not attempt to sign", not
           # "signing is handled". Remove it the day a certificate exists.
           CSC_IDENTITY_AUTO_DISCOVERY: false

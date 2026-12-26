@@ -8,10 +8,10 @@
  * "[object Object]" and sent exactly that back as the answer.
  *
  * Each case below says what one edit would turn it red. The end-to-end runs
- * (`npm run e2e:cli`, `npm run e2e:desktop-page`) drive the real engine; this
+ * (`npm run e2e:cli`, `npm run e2e:serve-ui`) drive the real engine; this
  * suite pins the decisions with no browser and no pty.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 let failures = 0;
 function ok(name: string, cond: boolean, detail?: string): void {
@@ -173,13 +173,12 @@ console.log("── ask_user's deadline ──");
 }
 
 // ── 6. the window's cards ───────────────────────────────────────────────────
+// Since S3 (2026-12-25) the window shows the web app, so its question and
+// approval cards ARE the website's — tested in vibe-coder-suite and driven end
+// to end by `npm run e2e:serve-ui`. What is pinned here is that no second copy
+// of them has come back.
 console.log("── the window ──");
-const renderer = readFileSync("desktop/renderer.js", "utf8")
-  .split("\n").filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l)).join("\n");
-ok("the window's renderer survived comment stripping", renderer.length > 10_000 && renderer.includes("function askQuestion"), `${renderer.length}`);
-ok("no option is ever stringified whole (that is what read [object Object])", !/String\(option\)/.test(renderer));
-ok("an option's answer is its label", /answer: option\.label/.test(renderer));
-ok("an irreversible action is marked as such on its card", /data\.tier === "strong-approval"/.test(renderer) && /may not be undoable/.test(renderer));
+ok("the window has no cards of its own to drift", !existsSync("desktop/renderer.js") && !existsSync("desktop/preload.cjs"));
 
 console.log(failures === 0 ? "\nAll ask-user surface checks passed" : `\n${failures} ask-user surface check(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);

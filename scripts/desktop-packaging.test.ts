@@ -110,14 +110,12 @@ const files = build?.files ?? [];
 ok("files is an allow-list, not a set of exclusions", files.length > 0 && !files.some((f) => f.startsWith("!")));
 
 const mainSrc = readFileSync(join(DESKTOP, "main.mjs"), "utf8");
-const rendererHtml = readFileSync(join(DESKTOP, "renderer.html"), "utf8");
-// Everything main.mjs joins onto APP_DIR, plus everything it imports locally,
-// plus everything the page's own markup asks the browser to fetch.
+// Everything main.mjs imports locally. Since S3 the window has no page of its
+// own: what it shows is the web app, which ships as a RESOURCE (below).
 const needed = new Set<string>();
 for (const m of mainSrc.matchAll(/APP_DIR,\s*"([^"]+)"/g)) needed.add(m[1] as string);
 for (const m of mainSrc.matchAll(/from\s+"\.\/([^"]+)"/g)) needed.add(m[1] as string);
-for (const m of rendererHtml.matchAll(/(?:src|href)="\.\/([^"]+)"/g)) needed.add(m[1] as string);
-ok("the window's own file references were found", needed.size >= 4, `${needed.size} found`);
+ok("the window's own file references were found", needed.has("engine.mjs"), `${[...needed].join(", ")}`);
 const missing = [...needed].filter((f) => !files.includes(f));
 ok(
   "every file the window loads is in the packaged allow-list",
@@ -474,7 +472,14 @@ ok("  with the hardened runtime off, which ad-hoc signing needs to launch", desk
   const checkSrc = stripComments(readFileSync(join(DESKTOP, "scripts", "check-packaged.mjs"), "utf8"));
   ok("the check starts the engine with the app's own Electron acting as node",
     /ELECTRON_RUN_AS_NODE: "1"/.test(checkSrc) && /spawnSync\(exec, \[bin, \.\.\.args\]/.test(checkSrc));
-  ok("and waits for the window's own ready frame", /frame\.kind === "status" && frame\.status === "ready"/.test(checkSrc));
+  ok("and starts what the window starts — serve, with the bundled UI — and fetches its page",
+    /\[bin, "serve", "--dir", project, "--ui", ui\]/.test(checkSrc) && /line\?\.lampcode !== "serve"/.test(checkSrc) && /fetch\(`\$\{line\.url\}\/`\)/.test(checkSrc));
+  const wfSrc = readFileSync(join(ROOT, ".github", "workflows", "desktop-release.yml"), "utf8");
+  ok("the workflow builds the web app's desktop version, from a PINNED commit",
+    /UI_REF: [0-9a-f]{40}\n/.test(wfSrc) && /VITE_LAMPCODE_SURFACE: desktop/.test(wfSrc) && /vite\.desktop\.config\.ts/.test(wfSrc));
+  ok("and hands it to the stage, which refuses to package without one",
+    /LAMPCODE_UI_BUILD: \$\{\{ github\.workspace \}\}\/ui-src\/dist\/client/.test(wfSrc) &&
+      /no UI was given/.test(readFileSync(join(DESKTOP, "scripts", "stage-engine.mjs"), "utf8")));
 }
 
 // The end-to-end run, portable: a HOME-only environment points ~/.lampcode at

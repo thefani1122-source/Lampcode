@@ -57,6 +57,22 @@ if (!existsSync(distBin)) {
 // 2. The expected platform, when one is named. npm resolves esbuild's prebuilt
 //    binary by the machine it runs on, so this is the one thing a cross-platform
 //    release can get silently wrong.
+// The window's page: the web app's desktop build (vibe-coder-suite,
+// VITE_LAMPCODE_SURFACE=desktop). Required, because an app without it opens a
+// window that can show nothing but an error. Copied to desktop/ui/, which the
+// packager carries to resources/ui and main.mjs finds there.
+const uiFrom = flag("--ui") ?? process.env.LAMPCODE_UI_BUILD;
+if (uiFrom === undefined || uiFrom.trim() === "") {
+  die(
+    "no UI was given. Build the web app's desktop version in vibe-coder-suite " +
+      "(VITE_LAMPCODE_SURFACE=desktop npx vite build --config vite.desktop.config.ts) and pass " +
+      "--ui <its dist/client>, or set LAMPCODE_UI_BUILD.",
+  );
+}
+if (!existsSync(join(uiFrom, "_shell.html"))) {
+  die(`${uiFrom} has no _shell.html, so it is not the web app's desktop build. Nothing has been staged.`);
+}
+
 const expect = flag("--expect-platform");
 if (expect !== undefined && expect !== process.platform) {
   die(
@@ -129,5 +145,10 @@ if (!existsSync(join(STAGE, "node_modules"))) {
 // 6. The lockfile has done its job; leaving it in the app would invite someone
 //    to run an install inside a user's application directory.
 rmSync(join(STAGE, "package-lock.json"), { force: true });
+
+const UI = join(DESKTOP, "ui");
+rmSync(UI, { recursive: true, force: true });
+cpSync(uiFrom, UI, { recursive: true });
+process.stdout.write(`stage-engine: UI from ${uiFrom} at ${UI}\n`);
 
 process.stdout.write(`stage-engine: ready at ${STAGE}\n`);

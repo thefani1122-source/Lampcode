@@ -24,6 +24,7 @@ scripts/audit-probe/fixture/probe-results.json
 # and `release/` is what electron-builder writes. Both are generated; neither is
 # reproducible from a commit without running the stage, which is the point.
 desktop/engine-runtime/
+desktop/ui/
 desktop/release/
 
 # Test-run logs. `npm test > gate7.log 2>&1` is the documented way to keep the

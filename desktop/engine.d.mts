@@ -8,57 +8,54 @@
  * `tsc -p tsconfig.scripts.json` rather than through `any`.
  */
 
-export declare const WINDOW_PROTOCOL_VERSION: 1;
-export declare const MAX_LINE_BYTES: number;
+export declare const READY_VERSION: 1;
+export declare const TOKEN_PARAM: "lampcode-token";
+export declare const MAX_READY_BYTES: number;
+export declare const READY_TIMEOUT_MS: number;
 
-export interface ReadResult {
-  readonly frames: Record<string, unknown>[];
-  readonly problems: string[];
-}
-
-export declare class FrameReader {
-  push(chunk: string): ReadResult;
-  flush(): ReadResult;
-}
-
-export type EnginePath =
+export type Found =
   | { readonly kind: "found"; readonly path: string; readonly how: string }
   | { readonly kind: "problem"; readonly message: string; readonly tried: string[] };
 
-export declare function resolveEnginePath(opts: {
+export interface Where {
   readonly env: Record<string, string | undefined>;
   readonly exists: (path: string) => boolean;
   readonly appDir: string;
   readonly resourcesDir?: string;
-}): EnginePath;
-
-export declare const APPROVAL_EVENT: "build:write_action_approval_required";
-export declare const QUESTION_EVENT: "build:question_asked";
-export declare const PROMPT_MAX_CHARS: number;
-
-export type SanitisedCommand =
-  | { readonly command: Record<string, unknown> }
-  | { readonly problem: string };
-
-export declare function sanitiseCommand(raw: unknown): SanitisedCommand;
-
-export interface EngineHandle {
-  send(command: Record<string, unknown>): boolean;
-  alive(): boolean;
-  close(): void;
-  kill(signal?: string): void;
-  readonly child: unknown;
 }
 
-export declare function startEngine(opts: {
+export declare function resolveEnginePath(opts: Where): Found;
+export declare function resolveUiDir(opts: Where): Found;
+
+export interface Ready {
+  readonly url: string;
+  readonly token: string;
+  readonly projectId: string;
+  readonly projectDir: string;
+}
+
+export declare function parseReadyLine(line: string): { ok: true; ready: Ready } | { ok: false; problem: string };
+export declare function windowUrl(ready: Ready): string;
+export declare function navigationDecision(target: string, engineUrl: string): "stay" | "external" | "deny";
+export declare function chooseStartFolder(opts: {
+  readonly argv: string[];
+  readonly remembered: string | null;
+  readonly isDir: (path: string) => boolean;
+}): { folder: string; how: string } | { folder: null; problem?: string };
+
+export declare function startServe(opts: {
   readonly enginePath: string;
+  readonly uiDir: string;
   readonly projectDir: string;
   readonly execPath: string;
   readonly env: Record<string, string | undefined>;
-  readonly spawn: (...args: never[]) => unknown;
-  readonly onFrame: (frame: Record<string, unknown>) => void;
+  readonly spawn: (...args: any[]) => any;
+  readonly onReady: (ready: Ready) => void;
   readonly onProblem: (message: string) => void;
-  readonly onStderr: (text: string) => void;
-  readonly onExit: (code: number | null, signal: string | null) => void;
-  readonly driver?: string;
-}): EngineHandle;
+  readonly onExit: (code: number | null, signal: string | null, stderrTail: string) => void;
+  readonly readyTimeoutMs?: number;
+  readonly setTimer?: (fn: () => void, ms: number) => unknown;
+  readonly clearTimer?: (t: unknown) => void;
+}): { alive: () => boolean; stop: (graceMs: number) => void; child: unknown };
+
+export declare function statusPage(msg: { title: string; lines: string[] }): string;

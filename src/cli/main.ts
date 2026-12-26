@@ -184,7 +184,7 @@ export async function runCli(argv: readonly string[], io: CliIo = stdio): Promis
   // Records an older Lampcode left INSIDE the folder move out, once, before
   // any command that reads or writes them. Never for doctor, config, mcp or
   // skills, which only report: doctor promises not to create the directory.
-  if (["build", "session", "host", "serve", "undo", "memory"].includes(args.command)) {
+  if (["build", "session", "serve", "undo", "memory"].includes(args.command)) {
     for (const line of describeMigration(await migrateLegacyState(projectDir), projectDir)) io.err(`! ${line}`);
   }
 
@@ -228,61 +228,6 @@ export async function runCli(argv: readonly string[], io: CliIo = stdio): Promis
       {
         readyToBuild: (c) => readyToBuild(c),
         installPieces: (c, reporter) => installPieces(c, reporter),
-      },
-    );
-  }
-
-  if (args.command === "host") {
-    const { host } = await import("./host.js");
-    return host(
-      { io, projectDir, storeDir, driverName, config },
-      {
-        readyToBuild,
-        installPieces,
-        registerCleanup,
-        installInterruptHandler,
-        identity: localIdentity,
-        runBuild: async (sessionId, projectId, prompt, userId) => {
-          const runTurn = await turnRunner(driverName);
-          try {
-            return await runTurn(sessionId, projectId, prompt, userId);
-          } finally {
-            await settleHistory();
-          }
-        },
-        // Both approval modules are import-safe — plain Maps and timers, no
-        // config and no transport — but they are reached the same dynamic way
-        // as everything else here, so that printing `--help` pulls nothing.
-        resolveApproval: async (toolCallId, sessionId, approved) => {
-          const { resolveApproval } = await import("../agents/pending-approvals.js");
-          return resolveApproval(toolCallId, sessionId, approved);
-        },
-        resolveAnswer: async (toolCallId, sessionId, answer) => {
-          const { resolveAnswer } = await import("../agents/pending-answers.js");
-          return resolveAnswer(toolCallId, sessionId, answer);
-        },
-        history: async (projectId) => {
-          const { buildStore } = await import("../server/build-store.js");
-          const { historyTurns, HISTORY_MAX_TURNS } = await import("../desktop/window-commands.js");
-          return historyTurns(await buildStore().conversationSources(projectId, HISTORY_MAX_TURNS));
-        },
-        mcpList: async (dir) => {
-          const { mcpServerList } = await import("../desktop/window-commands.js");
-          return mcpServerList(dir);
-        },
-        mcpApprove: async (dir, name, fingerprint) => {
-          const { approveShownServer } = await import("../desktop/window-commands.js");
-          return approveShownServer(dir, name, fingerprint);
-        },
-        // The same three the session's /undo, /memory and /forget call, so the
-        // window and the terminal cannot say different things about one folder.
-        undo: async (dir, force) => {
-          const { undoTurnWithMemory } = await import("../agents/project-memory.js");
-          const { result, lines } = await undoTurnWithMemory(dir, { force });
-          return { lines, refused: result.refused, failed: result.failure !== null };
-        },
-        memory: async (dir) => (await import("../agents/project-memory.js")).memoryLines(dir),
-        forget: async (dir) => (await import("../agents/project-memory.js")).forgetLines(dir),
       },
     );
   }

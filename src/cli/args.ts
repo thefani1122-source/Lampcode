@@ -20,7 +20,7 @@
  *    something unrelated.
  */
 
-export type Command = "build" | "doctor" | "config" | "session" | "host" | "serve" | "undo" | "mcp" | "skills" | "memory" | "help" | "version";
+export type Command = "build" | "doctor" | "config" | "session" | "serve" | "undo" | "mcp" | "skills" | "memory" | "help" | "version";
 
 export interface ParsedArgs {
   readonly command: Command;
@@ -66,9 +66,6 @@ export const USAGE = `lampcode — build an app from a prompt, on this machine o
   lampcode skills                  the skills a turn here can load: installed ones
                                    and this project's .lampcode/skills, .agents/skills
   lampcode memory                  what every turn here is told about this folder
-  lampcode host                    serve one build at a time over stdin/stdout as
-                                   JSON lines — the older desktop wire, not meant
-                                   to be typed
   lampcode serve                   run the web product's own server for this
                                    folder on 127.0.0.1, behind a token printed
                                    once — what the desktop window talks to
@@ -137,7 +134,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
 
     if (
       command === null &&
-      (arg === "build" || arg === "doctor" || arg === "config" || arg === "session" || arg === "host" || arg === "serve" || arg === "undo" || arg === "mcp" || arg === "skills" || arg === "memory")
+      (arg === "build" || arg === "doctor" || arg === "config" || arg === "session" || arg === "serve" || arg === "undo" || arg === "mcp" || arg === "skills" || arg === "memory")
     ) {
       command = arg;
       continue;

@@ -310,7 +310,9 @@ ok("only an ABSENT --driver defaults; a present one is still validated",
 ok("the server's own default is unchanged",
   /export const DEFAULT_DRIVER: DriverName = "e2b";/.test(readFileSync("src/preview/driver-selection.ts", "utf8")));
 ok("no CLI turn calls the build loop directly any more — it goes through turnRunner",
-  (mainCode.match(/runFastBuild\(/g) ?? []).length === 1 && (mainCode.match(/await turnRunner\(/g) ?? []).length === 3,
+  // build and session; the window's turns arrive through `lampcode serve`'s
+  // route, which takes its runner from the same turnRunner (serve.ts).
+  (mainCode.match(/runFastBuild\(/g) ?? []).length === 1 && (mainCode.match(/await turnRunner\(/g) ?? []).length === 2,
   `${(mainCode.match(/runFastBuild\(/g) ?? []).length} direct, ${(mainCode.match(/await turnRunner\(/g) ?? []).length} via turnRunner`);
 {
   // A terminal turn has no route in front of it, so the runner inserts the

@@ -14,7 +14,8 @@
  *      binary in them is for THIS os and cpu;
  *   2. `--version` answers the root package's version, not `unknown`;
  *   3. `doctor` runs its chain to the end on this platform;
- *   4. `host` — the window's own protocol — sends its `status: ready` frame.
+ *   4. `serve --ui` — what the window starts — prints its ready line and serves
+ *      the bundled web app's page.
  *
  * Nothing here talks to a model: the settings are nonsense on purpose, so a
  * check that reached one would fail rather than spend.
@@ -132,9 +133,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     `exit ${doctor.status} ${doctor.error ?? ""}\n${doctorText.slice(-3000)}`,
   );
 
-  // The window's protocol: one JSON object per line, among them `{kind: "status", status: "ready"}`.
+  // What the window starts: `serve --ui` with the UI bundled in this app. Its
+  // first stdout line is the ready line; the page it serves must answer.
+  const ui = join(resources, "ui");
+  ok("the window's UI is in the app's resources", existsSync(join(ui, "_shell.html")), ui);
   const ready = await new Promise((resolveReady) => {
-    const child = spawn(exec, [bin, "host", "--dir", project], { env, stdio: ["pipe", "pipe", "pipe"], cwd: project });
+    const child = spawn(exec, [bin, "serve", "--dir", project, "--ui", ui], { env, stdio: ["pipe", "pipe", "pipe"], cwd: project });
     let out = "";
     let err = "";
     let settled = false;
@@ -143,27 +147,36 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       settled = true;
       clearTimeout(timer);
       child.stdin.end();
-      child.kill();
+      setTimeout(() => child.kill(), 3_000).unref();
       resolveReady(result);
     };
-    const timer = setTimeout(() => finish({ ok: false, detail: `no ready frame in 60 s\n${out}${err}` }), 60_000);
+    const timer = setTimeout(() => finish({ ok: false, detail: `no ready line in 90 s\n${out}${err}` }), 90_000);
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (d) => {
       out += d;
-      for (const line of out.split("\n").slice(0, -1)) {
-        try {
-          const frame = JSON.parse(line);
-          if (frame && frame.kind === "status" && frame.status === "ready") finish({ ok: true, detail: line });
-        } catch {
-          // not a frame; the host's contract says nothing else reaches stdout, so keep it for the failure detail
-        }
+      const cut = out.indexOf("\n");
+      if (cut === -1) return;
+      let line;
+      try {
+        line = JSON.parse(out.slice(0, cut));
+      } catch {
+        return finish({ ok: false, detail: `the first line was not JSON: ${out.slice(0, cut)}` });
       }
+      if (line?.lampcode !== "serve" || !/^http:\/\/127\.0\.0\.1:\d+$/.test(String(line.url))) {
+        return finish({ ok: false, detail: `not a serve ready line: ${out.slice(0, cut)}` });
+      }
+      fetch(`${line.url}/`)
+        .then(async (r) => {
+          const html = await r.text();
+          finish({ ok: r.status === 200 && /<html/i.test(html), detail: `GET / → ${r.status}, ${html.length} bytes` });
+        })
+        .catch((e) => finish({ ok: false, detail: `GET / failed: ${e}` }));
     });
     child.stderr.on("data", (d) => (err += d));
     child.on("error", (e) => finish({ ok: false, detail: String(e) }));
-    child.on("exit", (code) => finish({ ok: false, detail: `host exited ${code} before ready\n${out}${err}` }));
+    child.on("exit", (code) => finish({ ok: false, detail: `serve exited ${code} before ready\n${out}${err}` }));
   });
-  ok("`host`, which the window talks to, sends its ready frame", ready.ok, ready.detail);
+  ok("`serve --ui`, which the window starts, is ready and serves the web app's page", ready.ok, ready.detail);
 
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `exec=${exec}\nbin=${bin}\n`);
 

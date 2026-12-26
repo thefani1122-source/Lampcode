@@ -1,47 +1,29 @@
 /**
- * What the desktop window can ask the engine about a folder beyond undo and
- * memory (2026-12-25): the conversation so far, and the MCP servers it may
- * run. Kept out of `host.ts` so it runs under `npm test` with a temp folder and
- * a temp HOME, and imports nothing that reaches a database or a network.
+ * The MCP servers a folder may run, for the window's MCP panel
+ * (`/api/local/mcp`, which `lampcode serve` mounts). Kept import-safe — no
+ * database, no network — so it runs under `npm test` with a temp folder and a
+ * temp HOME. Moved here from src/desktop/window-commands.ts when the window's
+ * own UI was deleted (S3, 2026-12-25).
  *
  * Two rules decide the shape:
  *
  * - **Listing never starts a server.** `lampcode mcp` CONNECTS each one,
- *   because it answers "why does the agent not have my tools". A window
- *   listing them to offer an approve button must not run programs someone
- *   else wrote just to draw the list — least of all the unapproved ones.
- * - **An approval names what it approves.** The window sends back the
+ *   because it answers "why does the agent not have my tools". A panel listing
+ *   them to offer an approve button must not run programs someone else wrote
+ *   just to draw the list — least of all the unapproved ones.
+ * - **An approval names what it approves.** The page sends back the
  *   fingerprint of the definition it showed, and an edited `.mcp.json`
  *   between the list and the click is REFUSED, not approved as it now reads.
- *   Same doctrine as `approved` having to be a boolean: what nobody saw,
- *   nobody decided.
  */
-import type { ConversationSource } from "../server/build-store.js";
-import type { HistoryTurn, McpServerRow } from "./event-protocol.js";
 
-/** At most this many earlier turns are restored, newest kept. */
-export const HISTORY_MAX_TURNS = 20;
-/** And at most this much of each side of a turn. */
-export const HISTORY_TURN_CHARS = 4_000;
-
-function clip(text: string): string {
-  const t = text.trim();
-  if (t.length <= HISTORY_TURN_CHARS) return t;
-  return `${t.slice(0, HISTORY_TURN_CHARS)}\n… ${t.length - HISTORY_TURN_CHARS} more characters not shown`;
+export interface McpServerRow {
+  name: string;
+  scope: "project" | "user";
+  approved: boolean;
+  runs: string;
+  fingerprint: string;
 }
 
-/** Newest-first store rows in, oldest-first turns out. A turn with no prompt is dropped. */
-export function historyTurns(sources: readonly ConversationSource[]): HistoryTurn[] {
-  const out: HistoryTurn[] = [];
-  for (const s of sources.slice(0, HISTORY_MAX_TURNS)) {
-    const prompt = s.prompt.trim();
-    if (prompt === "") continue;
-    out.push({ prompt: clip(prompt), reply: clip(s.assistant) });
-  }
-  return out.reverse();
-}
-
-/** The servers in this folder's and this machine's MCP files, and the lines describing them. */
 export async function mcpServerList(
   projectDir: string,
   home?: string,
@@ -100,7 +82,7 @@ export async function approveShownServer(
   if (server.fingerprint !== fingerprint) {
     return {
       ok: false,
-      lines: [`"${name}" in .mcp.json changed after the window listed it, so it was NOT approved. List the servers again and look at what it runs now.`],
+      lines: [`"${name}" in .mcp.json changed after the list was shown, so it was NOT approved. List the servers again and look at what it runs now.`],
     };
   }
   try {
