@@ -79,6 +79,7 @@ on:
   push:
     paths:
       - 'desktop/**'
+      - 'install/**'
       - 'src/**'
       - 'package.json'
       - 'package-lock.json'
@@ -224,6 +225,14 @@ jobs:
             \( -name '*.AppImage' -o -name '*.deb' -o -name '*.dmg' -o -name '*.exe' \) \
             -exec ls -lh {} + || { echo "no installer file in release/"; exit 1; }
 
+      # The TERMINAL app: the same engine plus the Node running this job, as
+      # lampcode-cli-<os>-<arch>.tar.gz (.zip on Windows) with a .sha256 — what
+      # install/install.sh and install/install.ps1 download. --check unpacks it
+      # somewhere else and asks its launcher for --version.
+      - name: Pack the terminal app, and unpack it to check it
+        working-directory: desktop
+        run: node scripts/pack-cli.mjs --check
+
       - uses: actions/upload-artifact@v4
         with:
           name: lampcode-desktop-${{ matrix.key }}
@@ -234,6 +243,7 @@ jobs:
             desktop/release/*.deb
             desktop/release/*.dmg
             desktop/release/*.exe
+            desktop/release/lampcode-cli-*
 
       # ── proof, on this platform ────────────────────────────────────────────
       - name: Run the engine inside the packaged app
@@ -249,6 +259,35 @@ jobs:
         env:
           LAMPCODE_E2E_EXEC: ${{ steps.packaged.outputs.exec }}
           LAMPCODE_E2E_BIN: ${{ steps.packaged.outputs.bin }}
+
+      # The terminal app as a person gets it: through its own installer, from
+      # the archive above, then the whole terminal end-to-end run through THAT
+      # copy. Windows runs the installer the way a person does, `irm | iex` in
+      # Windows PowerShell 5.1, with PATH left alone on the runner.
+      - name: Install the terminal app with install.sh
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          home="$RUNNER_TEMP/cli-home"
+          mkdir -p "$home"
+          HOME="$home" LAMPCODE_ARCHIVE_DIR="$PWD/desktop/release" sh install/install.sh
+          "$home/.local/bin/lampcode" --version
+          echo "LAMPCODE_E2E_EXEC=$home/.lampcode/cli/node/node" >> "$GITHUB_ENV"
+          echo "LAMPCODE_E2E_BIN=$home/.lampcode/cli/lib/bin.js" >> "$GITHUB_ENV"
+
+      - name: Install the terminal app with install.ps1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:LAMPCODE_ARCHIVE_DIR = Join-Path $PWD 'desktop\release'
+          $env:LAMPCODE_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'cli-install'
+          $env:LAMPCODE_NO_PATH = '1'
+          Get-Content -Raw .\install\install.ps1 | Invoke-Expression
+          "LAMPCODE_E2E_EXEC=$env:LAMPCODE_INSTALL_DIR\node\node.exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "LAMPCODE_E2E_BIN=$env:LAMPCODE_INSTALL_DIR\lib\bin.js" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Terminal end-to-end, through the installed terminal app
+        run: node scripts/e2e/cli-e2e.mjs
 
       - name: The window's smoke, with a real display
         if: runner.os != 'Linux'
@@ -276,6 +315,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: install
       - uses: actions/download-artifact@v4
         with:
           pattern: lampcode-desktop-*
@@ -289,8 +331,9 @@ jobs:
           set -euo pipefail
           case "$TAG" in desktop-v[0-9]*) ;; *) echo "release_tag must look like desktop-v0.1.0, got '$TAG'"; exit 1 ;; esac
           shopt -s nullglob
-          files=(installers/*.AppImage installers/*.deb installers/*.dmg installers/*.exe)
-          if [ ${#files[@]} -eq 0 ]; then echo "no installer was produced, so no release is made"; exit 1; fi
+          files=(installers/*.AppImage installers/*.deb installers/*.dmg installers/*.exe installers/lampcode-cli-* install/install.sh install/install.ps1)
+          built=(installers/*)
+          if [ ${#built[@]} -eq 0 ]; then echo "no installer was produced, so no release is made"; exit 1; fi
           have() { compgen -G "installers/$1" > /dev/null && echo "yes" || echo "MISSING (its job failed or got no runner)"; }
           {
             echo "Lampcode desktop — built and checked on each platform by run ${GITHUB_RUN_ID}."
@@ -299,6 +342,13 @@ jobs:
             echo "- macOS Apple silicon (.dmg): $(have '*arm64*.dmg')"
             echo "- macOS Intel (.dmg): $(have '*x64*.dmg')"
             echo "- Linux (.AppImage / .deb): $(have '*.AppImage')"
+            echo
+            echo "Terminal app — macOS and Linux: curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/install.sh | sh"
+            echo "Terminal app — Windows (PowerShell): irm https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/install.ps1 | iex"
+            echo "- terminal, Linux x64: $(have 'lampcode-cli-linux-x64.tar.gz')"
+            echo "- terminal, macOS Apple silicon: $(have 'lampcode-cli-mac-arm64.tar.gz')"
+            echo "- terminal, macOS Intel: $(have 'lampcode-cli-mac-x64.tar.gz')"
+            echo "- terminal, Windows x64: $(have 'lampcode-cli-win-x64.zip')"
             echo
             echo "Not signed with a certificate: macOS asks for System Settings → Privacy & Security → Open Anyway,"
             echo "and Windows shows a SmartScreen warning (More info → Run anyway)."
