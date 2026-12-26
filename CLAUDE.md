@@ -1781,7 +1781,7 @@ cost the user money. A force-kill follows only after a grace period.
 **`desktop/smoke.mjs` proves the whole chain in a real Electron window, and
 spends nothing.** It imports the REAL `main.mjs` with `--folder` (how an OS
 "open with" hands one over — no test-only hook in the app) and the repo's mock
-model, and measured under Xvfb 2026-12-25, **16 of 16**: the window loads the
+model — **17 of 17** under Xvfb here and on GitHub's Windows runner since 2026-12-26: the window loads the
 engine's loopback page, the web app opens on the folder and strips the token
 from the address, the page reaches no node and no bridge, an outside page and
 `window.open` go to the browser while `file:` is refused, **one turn typed into

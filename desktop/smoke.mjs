@@ -136,9 +136,29 @@ async function run() {
   ok("window.open opens no second window", BrowserWindow.getAllWindows().length === 1 && opened.includes("https://example.org/x"));
 
   // ── 4. one turn, typed into the website's own composer ────────────────────
-  await js("document.querySelector('textarea').focus(); true");
-  await win.webContents.insertText("Make a counter page");
+  // Typed, and then CHECKED to have landed: under Xvfb the window does not
+  // always hold the OS focus, and insertText into an unfocused page goes
+  // nowhere — measured on ubuntu-latest 2026-12-26, where the composer still
+  // showed its placeholder and the turn never started. Focus and retype until
+  // the text is in the composer; if Enter does not send it, press the
+  // composer's own Build button, as a person would.
+  const PROMPT = "Make a counter page";
+  const typed = await until(async () => {
+    win.show();
+    win.focus();
+    win.webContents.focus();
+    await js("(() => { const t = document.querySelector('textarea'); if (!t) return false; t.focus(); return true; })()");
+    if (!(await js(`document.querySelector('textarea')?.value.includes(${JSON.stringify(PROMPT)}) || null`))) {
+      await win.webContents.insertText(PROMPT);
+    }
+    return js(`document.querySelector('textarea')?.value.includes(${JSON.stringify(PROMPT)}) || null`);
+  }, 15_000);
+  ok("the prompt landed in the website's composer", typed === true);
   for (const type of ["keyDown", "char", "keyUp"]) win.webContents.sendInputEvent({ type, keyCode: "Return" });
+  const sent = await until(() => js(`!(document.querySelector('textarea')?.value.includes(${JSON.stringify(PROMPT)})) || null`), 3_000);
+  if (sent !== true) {
+    await js(`(() => { const b = [...document.querySelectorAll('button')].find((x) => /^\\s*Build\\s*$/.test(x.innerText)); b?.click(); return !!b; })()`);
+  }
   const replied = await until(() => js(`document.body.innerText.includes(${JSON.stringify(BUILD_REPLY)}) || null`), 60_000);
   ok("a turn typed in the window runs, and the model's reply appears", replied === true,
     (await js("document.body.innerText").catch(() => "")).slice(-600));

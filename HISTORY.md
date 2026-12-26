@@ -13641,3 +13641,13 @@ with its stack, and a run past five minutes exits red naming the hang (canary: a
 missing module → exit 1 in 0 s). The same run proved the TERMINAL installer on
 real Windows: `install.ps1` under Windows PowerShell 5.1 installed the archive and
 the whole terminal e2e passed through the installed copy.
+
+**Then two smoke-only defects, both in the TEST, fixed the same day.** On Windows
+all 16 checks passed and the run still failed: removing the temp home threw EPERM
+(the running app holds files under its own userData there), the rejection was
+unhandled, `app.exit` was never reached, and the five-minute deadline fired.
+Cleanup is best-effort now and never decides the verdict. On Linux, once, the
+prompt never reached the composer — under Xvfb the window does not always hold OS
+focus and `insertText` into an unfocused page goes nowhere. The smoke now focuses,
+types and CHECKS the text landed (a new case, 17 in all), then presses Enter and
+falls back to the composer's own Build button. Twice 17/17 here.
