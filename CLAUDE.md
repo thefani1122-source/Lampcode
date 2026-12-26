@@ -1656,11 +1656,26 @@ version 1.2.4, *"A CLI coding assistant powered by OpenRouter API"*, maintainer
 `applelamps`. Two consequences, and the second is the one that matters.
 `npm publish` from this manifest would be refused outright. But before that:
 anyone told to run `npm i -g lampcode` today installs **a different product**,
-and the `lampcode` binary on their PATH is someone else's CLI. So the install
-instruction cannot be written until the published name is decided — a scope
+and the `lampcode` binary on their PATH is someone else's CLI. So an `npm install` line
+cannot be written until a published name is decided — a scope
 (`@lampcode/cli`, which also needs an npm organization) or a different name
-(`lampcode-cli`). That is a naming decision for the owner, not something to
-pick while writing a README. `package.json`'s `name` is unchanged until then.
+(`lampcode-cli`) — and `package.json`'s `name` is unchanged until then.
+
+**The terminal installs WITHOUT npm since 2026-12-26**, which is why that
+decision no longer blocks anyone. `install/install.sh` (macOS, Linux) and
+`install/install.ps1` (Windows PowerShell 5.1) download
+`lampcode-cli-<os>-<arch>` (`.tar.gz`, `.zip` on Windows) from the latest
+GitHub release, check it against its `.sha256` — a mismatch or a missing
+checksum installs NOTHING — and unpack it into `~/.lampcode/cli`
+(`%LOCALAPPDATA%\Lampcode\cli`), replacing an old copy only once the new one
+is fully unpacked; the command goes in `~/.local/bin` (Windows: the user PATH,
+never the machine's), and a different `lampcode` earlier on PATH — npm's — is
+named. The archive is the window's engine plus the release job's own Node,
+packed by `desktop/scripts/pack-cli.mjs`, which refuses a Node under the floor.
+Each platform's job packs it, installs it with its own installer and runs the
+whole terminal e2e through the installed copy; `scripts/cli-installer.test.ts`
+drives `install.sh` for real against fake archives. `lampcode.dev/install.sh`
+needs a redirect to the release asset — the domain is the owner's to point.
 
 **This paragraph used to say "there is no desktop app at all — no Electron, no
 Tauri, no installer". That stopped being true on 2026-12-18**, which is the
@@ -1827,9 +1842,12 @@ the bundled UI answering its page), the terminal e2e twice (on `dist/`, then thr
 `LAMPCODE_E2E_EXEC`/`LAMPCODE_E2E_BIN`), and the window's smoke. **That workflow
 had never run before** — a job-level `if` read `matrix`, which GitHub rejects
 before any job starts — and `desktop-packaging.test.ts` now carries that rule.
-Linux, Windows and Intel macOS are green end to end; the Apple-silicon job has not
-yet been given a runner (GitHub drops it for capacity), so **no arm64 `.dmg` has
-been produced**. The Mac app is ad-hoc signed (`"identity": "-"`, hardened runtime
+Linux, Windows and Intel macOS are green end to end, and Apple silicon since
+2026-12-26 (its first runner; GitHub had dropped it for capacity before) — the
+two Mac jobs found that BSD `script` cannot make the e2e's terminal from a pipe,
+so on macOS the e2e uses Python's `pty.spawn`. Run by hand with `release_tag`
+(`desktop-v<version>`), the workflow attaches whatever it proved to a **DRAFT**
+release — the owner presses Publish; nothing is public before that. The Mac app is ad-hoc signed (`"identity": "-"`, hardened runtime
 off): unsigned, Apple silicon calls a downloaded app "damaged" with no override.
 There is **no certificate signing and no notarisation**, so macOS needs Open
 Anyway and the `.exe` warns through SmartScreen; a real release needs an Apple
@@ -1901,7 +1919,7 @@ states stops being true.
 npm run dev          # tsx watch, loads .env
 npm run build        # tsup → dist/
 npm run typecheck    # THREE projects: src/, scripts/, and e2b-template/ (since 2026-12-18)
-npm test             # 8,900 cases across 194 suites, costs nothing, needs no credentials
+npm test             # 8,934 cases across 195 suites, costs nothing, needs no credentials
 npm run db:generate  # drizzle-kit generate (needs a real TTY)
 npm run eval -- --tier smoke --label x    # REAL builds, real money
 npm run eval:report -- --diff old.json new.json

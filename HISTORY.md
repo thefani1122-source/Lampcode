@@ -13587,3 +13587,46 @@ granted.
 release workflow will, on its next run). `UI_REF` must be bumped by hand when the
 frontend's desktop build changes — nothing checks that the pinned commit is the
 latest.
+
+## 2026-12-26 — downloads: a draft release, and a terminal installer that needs no npm
+
+**Mac jobs, two defects nothing on Linux could show.** After S3 merged, both macOS
+installer jobs failed in the terminal e2e's real-terminal turn. First: BSD `script`
+has no `-c` ("illegal option -- c"). Second, given the command its own way: it
+wants ITS stdin to be a terminal and ours is a pipe ("tcgetattr/ioctl: Operation
+not supported on socket"). Python's `pty.spawn` tolerates a pipe, so macOS — and
+`LAMPCODE_E2E_PTY=python` on Linux, which is how that branch was run here, 107/107 —
+uses it. Apple silicon then got a runner for the first time and passed end to end,
+so the first arm64 `.dmg` exists. Intel failed once on `fetch failed` downloading
+Electron (network, not code) and passed on re-run.
+
+**Draft release.** `desktop-release.yml` takes a `release_tag` input; run by hand
+with `desktop-v<version>`, a `release` job (the only one with `contents: write`,
+after `package`, `!cancelled()`) attaches whatever installers the run proved to a
+DRAFT release and names any platform that is missing. Installer files carry
+`${os}-${arch}` so the two Mac builds cannot share a name. Canaries 4/4.
+
+**The terminal installer.** The owner asked why the CLI could not have an installer
+when the npm name is someone else's. It can: the name only blocks `npm install`.
+`install/install.sh` and `install/install.ps1` download `lampcode-cli-<os>-<arch>`
+from the latest release, check the `.sha256`, unpack into `~/.lampcode/cli`, and
+write `~/.local/bin/lampcode` (a two-line script with the install path in it, so
+it survives a symlink and a path with a space or a quote) or add the user PATH on
+Windows. The archive (`desktop/scripts/pack-cli.mjs`) is `dist/` + the staged
+production `node_modules` + the job's own Node (22.19.0, floor-checked) + a
+launcher; 76 MB for linux-x64. Measured here: packed, unpacked and `--version`
+1.0.0; installed with `install.sh` into a fresh HOME under `it's my apps/lampcode
+cli`, `doctor` ran its chain and refused for want of a model key; the whole
+terminal e2e through the INSTALLED copy 107/107; a wrong checksum installed nothing
+and left the old copy answering. `scripts/cli-installer.test.ts` 24 cases; canaries
+8 of 9 red — the one that stayed green replaced the unpack-beside-then-swap with a
+delete-then-move, which no test here can tell apart (it only matters if the move
+fails half way), so that ordering is unguarded and said so. A first canary for "a
+missing checksum is tolerated" was itself vacuous (`fail` exits from inside
+`fetch`, so `|| fallback` never ran); redone properly it went red twice.
+
+**Not done.** `install.ps1` has not run on Windows yet — the release workflow runs it
+in Windows PowerShell 5.1 on its next run. `lampcode.dev/install.sh` and
+`/install.ps1` need redirects to the release assets; nothing in this repository
+controls that domain. `latest/download` excludes drafts, so the URLs answer only
+once a release is PUBLISHED. No signing, no auto-update.

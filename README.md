@@ -50,9 +50,35 @@ failing.
 
 ## Install
 
-**Not published yet.** The name `lampcode` on npm belongs to an unrelated
-package, so `npm install -g lampcode` installs **someone else's CLI**. Do not run
-it. Until a published name is chosen, run from a checkout:
+**The terminal app** — it brings its own Node, so nothing needs installing first:
+
+```bash
+curl -fsSL https://github.com/thefani1122-source/Lampcode/releases/latest/download/install.sh | sh
+```
+
+```powershell
+irm https://github.com/thefani1122-source/Lampcode/releases/latest/download/install.ps1 | iex
+```
+
+The first is for macOS and Linux: it puts the program in `~/.lampcode/cli` and
+the `lampcode` command in `~/.local/bin`. The second is Windows PowerShell: it
+uses `%LOCALAPPDATA%\Lampcode\cli` and adds that folder's `bin` to your user
+PATH. Both check the download against its published SHA-256 and install
+nothing if it does not match. (`install/install.sh` and `install/install.ps1`
+in this repository are those two scripts.)
+
+**Do not run `npm install -g lampcode`.** That name on npm belongs to an
+unrelated package, so it installs **someone else's CLI**. The installers above
+do not use npm at all, and say so if another `lampcode` comes first on your
+PATH.
+
+**The desktop app** — `.exe` (Windows), `.dmg` (macOS, Apple silicon and
+Intel), `.AppImage`/`.deb` (Linux) — is on the same release page. Both are built
+and tested on each operating system by `.github/workflows/desktop-release.yml`.
+Neither is code-signed yet, so macOS asks you to choose Open Anyway and Windows
+shows a SmartScreen warning. See `desktop/README.md`.
+
+**From a checkout**, for working on Lampcode itself:
 
 ```bash
 git clone https://github.com/thefani1122-source/Lampcode.git
@@ -61,11 +87,6 @@ npm ci
 npm run build
 npm link        # puts `lampcode` on your PATH from this checkout
 ```
-
-The desktop app is built per operating system by
-`.github/workflows/desktop-release.yml` (AppImage and .deb, .exe, .dmg). The
-builds are not code-signed yet, so macOS asks you to choose Open Anyway and
-Windows shows a SmartScreen warning. See `desktop/README.md`.
 
 Then check the machine before you spend anything:
 
